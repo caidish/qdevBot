@@ -24,7 +24,17 @@ export function activate(context: vscode.ExtensionContext): void {
     envAdapterPath: process.env.QDEVBOT_ADAPTER_PATH,
     extensionMode: context.extensionMode as number,
   });
-  const router = new WorkbenchCommandRouter({ command, args, expectedBuildId: installedBuildId(context) });
+  const router = new WorkbenchCommandRouter({
+    command,
+    args,
+    expectedBuildId: installedBuildId(context),
+    windowsPipeAttestationExecutable: vscode.Uri.joinPath(
+      context.extensionUri,
+      "adapter",
+      "desktop",
+      "qdevbot-windows-sandbox-host.exe",
+    ).fsPath,
+  });
   router.register(context);
 }
 

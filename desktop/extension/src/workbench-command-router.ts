@@ -10,6 +10,7 @@ export interface WorkbenchCommandRouterOptions {
   command: string;
   args: string[];
   expectedBuildId: string;
+  windowsPipeAttestationExecutable?: string;
 }
 
 function attachmentInput(value: unknown): { windowId: string; generation: number } {
@@ -35,6 +36,7 @@ export class WorkbenchCommandRouter implements vscode.Disposable {
       args: options.args,
       expectedSchemaVersion: SCHEMA_VERSION,
       expectedBuildId: options.expectedBuildId,
+      windowsPipeAttestationExecutable: options.windowsPipeAttestationExecutable,
       onEvent: (event) => this.publish({ channel: "desktop-event", event }),
       onDiagnostics: (diagnostics) => this.onDiagnostics(diagnostics),
     });

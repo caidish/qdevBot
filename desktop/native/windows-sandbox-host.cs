@@ -2,11 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.IO.Pipes;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 internal static class QDevBotWindowsSandboxHost
 {
@@ -20,6 +24,16 @@ internal static class QDevBotWindowsSandboxHost
     private const int StdOutputHandle = -11;
     private const int StdErrorHandle = -12;
     private const uint DuplicateSameAccess = 0x00000002;
+    private const uint OwnerSecurityInformation = 0x00000001;
+    private const uint DaclSecurityInformation = 0x00000004;
+    private const uint ProtectedDaclSecurityInformation = 0x80000000;
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint ReadControl = 0x00020000;
+    private const uint WriteDac = 0x00040000;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagOverlapped = 0x40000000;
+    private const int SeKernelObject = 6;
     private const int JobObjectBasicUiRestrictionsClass = 4;
     private const int JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitProcessTime = 0x00000002;
@@ -209,6 +223,63 @@ internal static class QDevBotWindowsSandboxHost
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint serverProcessId);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint GetSecurityInfo(
+        IntPtr handle,
+        int objectType,
+        uint securityInformation,
+        out IntPtr owner,
+        out IntPtr group,
+        out IntPtr dacl,
+        out IntPtr sacl,
+        out IntPtr securityDescriptor);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(
+        string stringSecurityDescriptor,
+        uint stringSDRevision,
+        out IntPtr securityDescriptor,
+        IntPtr securityDescriptorSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetSecurityDescriptorDacl(
+        IntPtr securityDescriptor,
+        out bool daclPresent,
+        out IntPtr dacl,
+        out bool daclDefaulted);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(
+        IntPtr handle,
+        int objectType,
+        uint securityInformation,
+        IntPtr owner,
+        IntPtr group,
+        IntPtr dacl,
+        IntPtr sacl);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFile(
+        string fileName,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WaitNamedPipe(string name, uint timeout);
+
+    [DllImport("advapi32.dll")]
+    private static extern uint GetSecurityDescriptorLength(IntPtr securityDescriptor);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
@@ -449,6 +520,355 @@ internal static class QDevBotWindowsSandboxHost
         GrantFile(sid, options.Executable, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
     }
 
+    private sealed class PipeAttestation
+    {
+        public uint ServerProcessId;
+    }
+
+    private static NamedPipeClientStream OpenPipe(string pipePath, int timeoutMilliseconds)
+    {
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMilliseconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            int remaining = Math.Max(1, (int)(deadline - DateTime.UtcNow).TotalMilliseconds);
+            if (WaitNamedPipe(pipePath, (uint)remaining))
+            {
+                IntPtr handle = CreateFile(
+                    pipePath,
+                    GenericRead | GenericWrite | ReadControl | WriteDac,
+                    0,
+                    IntPtr.Zero,
+                    OpenExisting,
+                    FileFlagOverlapped,
+                    IntPtr.Zero);
+                if (handle != new IntPtr(-1))
+                {
+                    SafePipeHandle safeHandle = new SafePipeHandle(handle, true);
+                    try
+                    {
+                        return new NamedPipeClientStream(PipeDirection.InOut, true, true, safeHandle);
+                    }
+                    catch
+                    {
+                        safeHandle.Dispose();
+                        throw;
+                    }
+                }
+                int createError = Marshal.GetLastWin32Error();
+                if (createError != 2 && createError != 231)
+                {
+                    throw new Win32Exception(createError, "CreateFileW named pipe failed");
+                }
+            }
+            else
+            {
+                int waitError = Marshal.GetLastWin32Error();
+                if (waitError != 2 && waitError != 121 && waitError != 231)
+                {
+                    throw new Win32Exception(waitError, "WaitNamedPipeW failed");
+                }
+            }
+            Thread.Sleep(20);
+        }
+        throw new TimeoutException("named-pipe proxy connection timed out");
+    }
+
+    private static void ApplyPrivatePipeAcl(IntPtr pipe)
+    {
+        WindowsIdentity identity = WindowsIdentity.GetCurrent();
+        if (identity.User == null) throw new InvalidOperationException("current Windows user SID is unavailable");
+        IntPtr securityDescriptor = IntPtr.Zero;
+        try
+        {
+            string sddl = "D:P(A;;GA;;;" + identity.User.Value + ")";
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1, out securityDescriptor, IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertStringSecurityDescriptorToSecurityDescriptorW failed");
+            }
+            bool daclPresent;
+            bool daclDefaulted;
+            IntPtr dacl;
+            if (!GetSecurityDescriptorDacl(securityDescriptor, out daclPresent, out dacl, out daclDefaulted) || !daclPresent)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetSecurityDescriptorDacl failed");
+            }
+            uint result = SetSecurityInfo(
+                pipe,
+                SeKernelObject,
+                DaclSecurityInformation | ProtectedDaclSecurityInformation,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                dacl,
+                IntPtr.Zero);
+            if (result != 0) throw new Win32Exception(unchecked((int)result), "SetSecurityInfo named pipe failed");
+        }
+        finally
+        {
+            if (securityDescriptor != IntPtr.Zero) LocalFree(securityDescriptor);
+        }
+    }
+
+    private static PipeAttestation ReadPipeAttestation(IntPtr pipe)
+    {
+        uint serverProcessId;
+        Require(GetNamedPipeServerProcessId(pipe, out serverProcessId), "GetNamedPipeServerProcessId");
+
+        IntPtr securityDescriptor = IntPtr.Zero;
+        try
+        {
+            IntPtr owner;
+            IntPtr group;
+            IntPtr dacl;
+            IntPtr sacl;
+            uint securityResult = GetSecurityInfo(
+                pipe,
+                SeKernelObject,
+                OwnerSecurityInformation | DaclSecurityInformation,
+                out owner,
+                out group,
+                out dacl,
+                out sacl,
+                out securityDescriptor);
+            if (securityResult != 0 || securityDescriptor == IntPtr.Zero)
+            {
+                throw new Win32Exception(unchecked((int)securityResult), "GetSecurityInfo named pipe failed");
+            }
+            uint descriptorLength = GetSecurityDescriptorLength(securityDescriptor);
+            if (descriptorLength == 0 || descriptorLength > 1024 * 1024)
+            {
+                throw new InvalidOperationException("named-pipe security descriptor is invalid");
+            }
+            byte[] descriptorBytes = new byte[descriptorLength];
+            Marshal.Copy(securityDescriptor, descriptorBytes, 0, descriptorBytes.Length);
+            RawSecurityDescriptor descriptor = new RawSecurityDescriptor(descriptorBytes, 0);
+            WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            SecurityIdentifier currentUser = identity.User;
+            SecurityIdentifier tokenOwner = identity.Owner;
+            if (currentUser == null || descriptor.Owner == null ||
+                (!descriptor.Owner.Equals(currentUser) && (tokenOwner == null || !descriptor.Owner.Equals(tokenOwner))) ||
+                (descriptor.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0 || descriptor.DiscretionaryAcl == null)
+            {
+                throw new InvalidOperationException("named pipe owner is outside the current token boundary or its DACL is unprotected");
+            }
+            bool grantsCurrentUser = false;
+            foreach (GenericAce genericAce in descriptor.DiscretionaryAcl)
+            {
+                QualifiedAce ace = genericAce as QualifiedAce;
+                if (ace == null)
+                {
+                    throw new InvalidOperationException("named pipe contains an unknown access rule");
+                }
+                if (ace.AccessMask == 0) continue;
+                if (ace.AceQualifier == AceQualifier.AccessAllowed)
+                {
+                    if (!ace.SecurityIdentifier.Equals(currentUser))
+                    {
+                        throw new InvalidOperationException("named pipe grants access to another principal");
+                    }
+                    grantsCurrentUser = true;
+                }
+                else if (ace.AceQualifier != AceQualifier.AccessDenied)
+                {
+                    throw new InvalidOperationException("named pipe contains an unknown access rule");
+                }
+            }
+            if (!grantsCurrentUser) throw new InvalidOperationException("named pipe does not grant the current user access");
+            return new PipeAttestation { ServerProcessId = serverProcessId };
+        }
+        finally
+        {
+            if (securityDescriptor != IntPtr.Zero) LocalFree(securityDescriptor);
+        }
+    }
+
+    private static PipeAttestation AttestConnectedPipe(IntPtr pipe)
+    {
+        Exception lastError = null;
+        for (int attempt = 0; attempt < 200; attempt += 1)
+        {
+            try
+            {
+                return ReadPipeAttestation(pipe);
+            }
+            catch (InvalidOperationException error)
+            {
+                lastError = error;
+            }
+            if (attempt < 199) Thread.Sleep(10);
+        }
+        throw new InvalidOperationException(
+            "named pipe did not acquire a protected current-user-only DACL",
+            lastError);
+    }
+
+    private static byte[] ReadPrivatePipeKey(string path, uint expectedServerProcessId)
+    {
+        string fullPath = Path.GetFullPath(path);
+        if (!Path.GetFileName(fullPath).Equals("qdevbot-desktop-pipe.key", StringComparison.Ordinal) ||
+            (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidOperationException("named-pipe key path is unsafe");
+        }
+        FileSecurity security = File.GetAccessControl(fullPath, AccessControlSections.Owner | AccessControlSections.Access);
+        WindowsIdentity identity = WindowsIdentity.GetCurrent();
+        SecurityIdentifier currentUser = identity.User;
+        SecurityIdentifier tokenOwner = identity.Owner;
+        IdentityReference owner = security.GetOwner(typeof(SecurityIdentifier));
+        if (currentUser == null || owner == null ||
+            (!owner.Equals(currentUser) && (tokenOwner == null || !owner.Equals(tokenOwner))) ||
+            !security.AreAccessRulesProtected)
+        {
+            throw new InvalidOperationException("named-pipe key owner or DACL boundary is invalid");
+        }
+        bool grantsCurrentUser = false;
+        AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType != AccessControlType.Allow || rule.FileSystemRights == 0) continue;
+            if (!rule.IdentityReference.Equals(currentUser))
+            {
+                throw new InvalidOperationException("named-pipe key grants access to another principal");
+            }
+            grantsCurrentUser = true;
+        }
+        if (!grantsCurrentUser) throw new InvalidOperationException("named-pipe key does not grant the current user access");
+
+        string[] lines = File.ReadAllText(fullPath, Encoding.UTF8).Split('\n');
+        uint keyProcessId;
+        if (lines.Length != 4 || lines[0] != "qdevbot.named-pipe-key/1" ||
+            !UInt32.TryParse(lines[1], out keyProcessId) || keyProcessId != expectedServerProcessId ||
+            lines[2].Length != 64 || lines[3] != "")
+        {
+            throw new InvalidOperationException("named-pipe key identity is invalid");
+        }
+        byte[] key = new byte[32];
+        for (int index = 0; index < key.Length; index += 1)
+        {
+            byte value;
+            if (!Byte.TryParse(lines[2].Substring(index * 2, 2), System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out value))
+            {
+                throw new InvalidOperationException("named-pipe key encoding is invalid");
+            }
+            key[index] = value;
+        }
+        return key;
+    }
+
+    private static string ReadBoundedUtf8Line(Stream stream)
+    {
+        MemoryStream line = new MemoryStream();
+        for (int index = 0; index < 4096; index += 1)
+        {
+            int value = stream.ReadByte();
+            if (value < 0) throw new EndOfStreamException("named pipe closed during authentication");
+            if (value == '\n') return Encoding.UTF8.GetString(line.ToArray());
+            line.WriteByte((byte)value);
+        }
+        throw new InvalidOperationException("named-pipe authentication response is oversized");
+    }
+
+    private static void AuthenticatePipe(
+        NamedPipeClientStream pipe,
+        PipeAttestation attestation,
+        string keyPath)
+    {
+        byte[] key = ReadPrivatePipeKey(keyPath, attestation.ServerProcessId);
+        byte[] nonceBytes = new byte[32];
+        using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(nonceBytes);
+        string nonce = BitConverter.ToString(nonceBytes).Replace("-", "").ToLowerInvariant();
+        string payload = "qdevbot.named-pipe-auth/1\n" + attestation.ServerProcessId.ToString() + "\n" + nonce;
+        string mac;
+        using (HMACSHA256 hmac = new HMACSHA256(key))
+        {
+            mac = BitConverter.ToString(hmac.ComputeHash(Encoding.UTF8.GetBytes(payload))).Replace("-", "").ToLowerInvariant();
+        }
+        string evidence = "{\"schemaVersion\":\"qdevbot.named-pipe-auth/1\",\"serverPid\":" +
+            attestation.ServerProcessId.ToString() + ",\"nonce\":\"" + nonce + "\",\"mac\":\"" + mac + "\"}\n";
+        byte[] evidenceBytes = Encoding.UTF8.GetBytes(evidence);
+        pipe.Write(evidenceBytes, 0, evidenceBytes.Length);
+        pipe.Flush();
+        string expected = "{\"schemaVersion\":\"qdevbot.named-pipe-auth/1\",\"acceptedNonce\":\"" + nonce + "\"}";
+        if (ReadBoundedUtf8Line(pipe) != expected)
+        {
+            throw new InvalidOperationException("named-pipe server did not authenticate possession of the private key");
+        }
+    }
+
+    private static int ProxyPipe(string[] arguments)
+    {
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int index = 1; index < arguments.Length; index += 2)
+        {
+            if (index + 1 >= arguments.Length || !arguments[index].StartsWith("--", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("invalid named-pipe attestation option");
+            }
+            values[arguments[index]] = arguments[index + 1];
+        }
+        int timeoutMilliseconds;
+        string prefix = "\\\\.\\pipe\\";
+        string pipePath;
+        if (arguments.Length != 7 || !values.ContainsKey("--pipe-name") || !values.ContainsKey("--key-path") ||
+            !values.ContainsKey("--connect-timeout-ms") ||
+            !Int32.TryParse(values["--connect-timeout-ms"], out timeoutMilliseconds) ||
+            timeoutMilliseconds < 50 || timeoutMilliseconds > 30000)
+        {
+            throw new ArgumentException("named-pipe proxy options are invalid");
+        }
+        pipePath = values["--pipe-name"];
+        if (!pipePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("named-pipe proxy endpoint is invalid");
+        }
+        string pipeName = pipePath.Substring(prefix.Length);
+        const string qdevbotPrefix = "qdevbot-desktop-";
+        if (!pipeName.StartsWith(qdevbotPrefix, StringComparison.Ordinal) || pipeName.Length != qdevbotPrefix.Length + 24)
+        {
+            throw new ArgumentException("named-pipe proxy endpoint is outside the QDevBot namespace");
+        }
+        for (int index = qdevbotPrefix.Length; index < pipeName.Length; index += 1)
+        {
+            char value = pipeName[index];
+            if (!((value >= '0' && value <= '9') || (value >= 'a' && value <= 'f')))
+            {
+                throw new ArgumentException("named-pipe proxy endpoint identity is invalid");
+            }
+        }
+
+        try
+        {
+            using (NamedPipeClientStream pipe = OpenPipe(pipePath, timeoutMilliseconds))
+            {
+                ApplyPrivatePipeAcl(pipe.SafePipeHandle.DangerousGetHandle());
+                PipeAttestation attestation = AttestConnectedPipe(pipe.SafePipeHandle.DangerousGetHandle());
+                AuthenticatePipe(pipe, attestation, values["--key-path"]);
+                Console.Error.WriteLine("{\"serverPid\":" + attestation.ServerProcessId.ToString() + ",\"privateAcl\":true}");
+                Console.Error.Flush();
+
+                Stream input = Console.OpenStandardInput();
+                Stream output = Console.OpenStandardOutput();
+                Task toServer = input.CopyToAsync(pipe);
+                Task fromServer = pipe.CopyToAsync(output);
+                Task.WaitAny(toServer, fromServer);
+                return 0;
+            }
+        }
+        catch (TimeoutException)
+        {
+            return 2;
+        }
+        catch (IOException error)
+        {
+            int windowsError = error.HResult & 0xffff;
+            if (windowsError == 2 || windowsError == 121 || windowsError == 231)
+            {
+                return 2;
+            }
+            throw;
+        }
+    }
+
     private static int Run(Options options, IntPtr appContainerSid)
     {
         SecurityIdentifier sid = new SecurityIdentifier(appContainerSid);
@@ -606,6 +1026,10 @@ internal static class QDevBotWindowsSandboxHost
         IntPtr sid = IntPtr.Zero;
         try
         {
+            if (arguments.Length > 0 && arguments[0] == "--proxy-pipe")
+            {
+                return ProxyPipe(arguments);
+            }
             sid = AppContainerSid();
             SecurityIdentifier identifier = new SecurityIdentifier(sid);
             if (arguments.Length == 1 && arguments[0] == "--self-test")

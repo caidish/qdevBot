@@ -8,7 +8,7 @@
  * become ambiguous after a disconnect are rejected and are never replayed.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -24,6 +24,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createConnection, type Socket } from "node:net";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { desktopRequestTimeout, type BridgeDiagnostics, type DesktopTransportBridge } from "./child-bridge";
+import { Duplex } from "node:stream";
 
 interface PendingRequest {
   resolve: (response: Record<string, unknown>) => void;
@@ -40,6 +41,7 @@ export interface DesktopSupervisorBridgeOptions {
   environment?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number;
   handshakeTimeoutMs?: number;
+  windowsPipeAttestationExecutable?: string;
   onEvent: (message: Record<string, unknown>) => void;
   onDiagnostics: (diagnostics: BridgeDiagnostics) => void;
 }
@@ -81,9 +83,12 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   readonly socketPath: string;
   readonly pidPath: string;
   readonly buildPath: string;
-  private socket: Socket | null = null;
+  readonly pipeKeyPath: string;
+  private socket: Duplex | null = null;
   private lines: ReadlineInterface | null = null;
   private supervisorPid: number | undefined;
+  private windowsPipeProxy: ChildProcessWithoutNullStreams | null = null;
+  private windowsPipeServerPid: number | undefined;
   private readonly pending = new Map<string, PendingRequest>();
   private reconnectPromise: Promise<void> | null = null;
   private projectAttachment: { path: string } | null = null;
@@ -97,6 +102,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     this.socketPath = desktopSupervisorEndpoint(this.runtimeDirectory);
     this.pidPath = join(this.runtimeDirectory, "qdevbot-desktop.pid");
     this.buildPath = join(this.runtimeDirectory, "qdevbot-desktop-build.json");
+    this.pipeKeyPath = join(this.runtimeDirectory, "qdevbot-desktop-pipe.key");
     if (options.expectedBuildId !== undefined && !/^[a-f0-9]{64}$/.test(options.expectedBuildId)) {
       throw new Error("Expected Desktop supervisor build identity is invalid.");
     }
@@ -124,6 +130,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private endpoint.");
 
     this.supervisorPid = await this.waitForPidAttestation(spawnedPid);
+    await this.attestWindowsPipe(this.supervisorPid);
     this.attachProtocolHandlers();
     try {
       await this.handshake();
@@ -204,6 +211,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
 
     this.supervisorPid = await this.waitForPidAttestation(spawnedPid);
+    await this.attestWindowsPipe(this.supervisorPid);
     this.attachProtocolHandlers();
     await this.handshake();
     await this.ensureExpectedBuild();
@@ -258,6 +266,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     this.lines?.close();
     this.lines = null;
     const socket = this.socket;
+    const windowsPipeProxy = this.windowsPipeProxy;
     this.socket = null;
     if (socket && !socket.destroyed) {
       await new Promise<void>((resolvePromise) => {
@@ -272,6 +281,9 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
         socket.end();
       });
     }
+    if (windowsPipeProxy?.exitCode === null && windowsPipeProxy.signalCode === null) windowsPipeProxy.kill();
+    this.windowsPipeProxy = null;
+    this.windowsPipeServerPid = undefined;
     this.report("shutdown", "client detached; persistent supervisor left running");
   }
 
@@ -301,11 +313,111 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     }
   }
 
-  private async tryConnect(): Promise<boolean> {
-    if (process.platform !== "win32") {
-      if (!existsSync(this.socketPath)) return false;
-      this.validateSocketBoundary();
-    }
+  private windowsPipeHelper(): string {
+    const executable = this.options.windowsPipeAttestationExecutable
+      ?? join(dirname(this.options.args[0] ?? resolve("dist", "cli.js")), "desktop", "qdevbot-windows-sandbox-host.exe");
+    const attestationPath = `${executable}.attestation.json`;
+    const executableInfo = lstatSync(executable);
+    const attestationInfo = lstatSync(attestationPath);
+    if (
+      executableInfo.isSymbolicLink() || !executableInfo.isFile()
+      || attestationInfo.isSymbolicLink() || !attestationInfo.isFile() || attestationInfo.size > 4096
+    ) throw new Error("Desktop supervisor named-pipe proxy is missing or unsafe.");
+    const attestation = JSON.parse(readFileSync(attestationPath, "utf8")) as {
+      executableSha256?: unknown;
+      providerId?: unknown;
+    };
+    const executableSha256 = createHash("sha256").update(readFileSync(executable)).digest("hex");
+    if (
+      attestation.providerId !== "qdevbot.windows-appcontainer-job"
+      || attestation.executableSha256 !== executableSha256
+    ) throw new Error("Desktop supervisor named-pipe proxy identity is invalid.");
+    return executable;
+  }
+
+  private connectWindowsPipe(timeoutMs: number): Promise<boolean> {
+    const executable = this.windowsPipeHelper();
+    const child = spawn(executable, [
+      "--proxy-pipe",
+      "--pipe-name", this.socketPath,
+      "--key-path", this.pipeKeyPath,
+      "--connect-timeout-ms", String(timeoutMs),
+    ], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    return new Promise<boolean>((resolvePromise, rejectPromise) => {
+      let diagnostic = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill();
+        rejectPromise(new Error("Desktop supervisor named-pipe proxy timed out before attestation."));
+      }, timeoutMs + 3_000);
+      const fail = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.kill();
+        rejectPromise(error);
+      };
+      const onError = (error: Error): void => fail(error);
+      const onExit = (code: number | null): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (code === 2) resolvePromise(false);
+        else rejectPromise(new Error(`Desktop supervisor named-pipe proxy failed before attestation${diagnostic ? `: ${diagnostic.trim().slice(0, 500)}` : "."}`));
+      };
+      child.once("error", onError);
+      child.once("exit", onExit);
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        if (settled) {
+          this.report("running", chunk.trim().slice(0, 500));
+          return;
+        }
+        diagnostic += chunk;
+        if (diagnostic.length > 4096) {
+          fail(new Error("Desktop supervisor named-pipe proxy returned oversized attestation evidence."));
+          return;
+        }
+        const newline = diagnostic.indexOf("\n");
+        if (newline < 0) return;
+        let result: { serverPid?: unknown; privateAcl?: unknown };
+        try {
+          result = JSON.parse(diagnostic.slice(0, newline).trim()) as typeof result;
+        } catch {
+          fail(new Error("Desktop supervisor named-pipe proxy returned invalid attestation evidence."));
+          return;
+        }
+        if (!Number.isSafeInteger(result.serverPid) || Number(result.serverPid) < 1 || result.privateAcl !== true) {
+          fail(new Error("Desktop supervisor named-pipe kernel boundary is not attested."));
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        child.removeListener("error", onError);
+        child.removeListener("exit", onExit);
+        const transport = Duplex.from({ readable: child.stdout, writable: child.stdin });
+        this.windowsPipeProxy = child;
+        this.windowsPipeServerPid = Number(result.serverPid);
+        this.socket = transport;
+        child.once("exit", (code) => {
+          if (this.windowsPipeProxy === child) this.windowsPipeProxy = null;
+          if (!transport.destroyed) {
+            transport.destroy(code === 0 || code === null
+              ? undefined
+              : new Error(`Desktop supervisor named-pipe proxy exited with code ${code}.`));
+          }
+        });
+        resolvePromise(true);
+      });
+    });
+  }
+
+  private async tryConnect(connectTimeoutMs = 250): Promise<boolean> {
+    if (process.platform === "win32") return this.connectWindowsPipe(connectTimeoutMs);
+    if (!existsSync(this.socketPath)) return false;
+    this.validateSocketBoundary();
     try {
       this.socket = await new Promise<Socket>((resolvePromise, rejectPromise) => {
         const socket = createConnection(this.socketPath);
@@ -356,6 +468,9 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   }
 
   private async waitForSupervisor(): Promise<boolean> {
+    if (process.platform === "win32") {
+      return this.tryConnect(this.options.startupTimeoutMs ?? 15_000);
+    }
     const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
     while (Date.now() < deadline) {
       try {
@@ -408,6 +523,13 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       await delay(20);
     }
     throw transientError ?? new Error("Desktop supervisor PID attestation is missing.");
+  }
+
+  private async attestWindowsPipe(expectedServerPid: number): Promise<void> {
+    if (process.platform !== "win32") return;
+    if (!this.socket || this.socket.destroyed || this.windowsPipeServerPid !== expectedServerPid) {
+      throw new Error("Desktop supervisor named-pipe proxy is not bound to the attested supervisor PID.");
+    }
   }
 
   private async handshake(): Promise<void> {
@@ -523,6 +645,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     const connected = await this.waitForSupervisor();
     if (!connected) throw new Error("The updated Desktop supervisor did not create a reachable private endpoint.");
     this.supervisorPid = await this.waitForPidAttestation(spawnedPid);
+    await this.attestWindowsPipe(this.supervisorPid);
     this.attachProtocolHandlers();
     await this.handshake();
     const current = this.readBuildIdentity();
@@ -567,10 +690,14 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     this.report("running", `socket write failed for ${requestId}: ${error.message}`);
   }
 
-  private onSocketClosed(socket: Socket): void {
+  private onSocketClosed(socket: Duplex): void {
     if (this.socket !== socket) return;
     const wasDisposed = this.disposed;
     this.socket = null;
+    const windowsPipeProxy = this.windowsPipeProxy;
+    this.windowsPipeProxy = null;
+    this.windowsPipeServerPid = undefined;
+    if (windowsPipeProxy?.exitCode === null && windowsPipeProxy.signalCode === null) windowsPipeProxy.kill();
     this.lines?.close();
     this.lines = null;
     if (!wasDisposed) {

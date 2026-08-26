@@ -20,6 +20,11 @@ import {
   type DesktopRequestHandler,
 } from "./server.js";
 import { applyPrivateMode, fsyncDirectory, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
+import {
+  authenticateWindowsNamedPipeClient,
+  writeWindowsNamedPipeKey,
+  type WindowsNamedPipeKey,
+} from "./windows-named-pipe-security.js";
 
 export interface DesktopSupervisorServerOptions extends Omit<DesktopAdapterOptions, "emitEvent"> {
   runtimeDirectory?: string;
@@ -32,6 +37,7 @@ export interface DesktopSupervisorServer {
   socketPath: string;
   pidPath: string;
   buildPath: string;
+  pipeKeyPath?: string;
   close(): Promise<void>;
 }
 
@@ -131,6 +137,14 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
+function removeWindowsPipeKey(key: WindowsNamedPipeKey | undefined): void {
+  if (!key || !existsSync(key.path)) return;
+  const info = lstatSync(key.path);
+  if (info.isSymbolicLink() || !info.isFile()) return;
+  const [, pid] = readFileSync(key.path, "utf8").split("\n", 3);
+  if (pid === String(process.pid)) unlinkSync(key.path);
+}
+
 /**
  * Owns one DesktopAdapter independently of any webview connection. Clients may
  * detach and reconnect without closing the Project or control combination.
@@ -159,7 +173,6 @@ export async function startDesktopSupervisorServer(
     if (await isLiveSocket(socketPath)) throw new Error("A QDevBot Desktop supervisor is already running.");
     unlinkSync(socketPath);
   }
-
   const clients = new Set<Socket>();
   const errorOutput = options.errorOutput ?? process.stderr;
   const broadcast = (event: DesktopEvent): void => {
@@ -204,16 +217,26 @@ export async function startDesktopSupervisorServer(
     adapterVersion: options.adapterVersion,
     codeOssRevision: options.codeOssRevision,
   });
+  const windowsPipeKey = process.platform === "win32"
+    ? writeWindowsNamedPipeKey(runtimeDirectory)
+    : undefined;
   const server = createServer((socket) => {
-    clients.add(socket);
-    socket.on("close", () => clients.delete(socket));
-    void runDesktopProtocolConnection({ input: socket, output: socket, errorOutput, handler: adapter })
-      .catch((error: unknown) => {
-        errorOutput.write(`[qdevbot-desktop-supervisor] ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-        socket.destroy();
-      });
+    void (async () => {
+      if (windowsPipeKey) await authenticateWindowsNamedPipeClient(socket, windowsPipeKey.value);
+      clients.add(socket);
+      socket.on("close", () => clients.delete(socket));
+      await runDesktopProtocolConnection({ input: socket, output: socket, errorOutput, handler: adapter });
+    })().catch((error: unknown) => {
+      errorOutput.write(`[qdevbot-desktop-supervisor] ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+      socket.destroy();
+    });
   });
-  await listen(server, socketPath);
+  try {
+    await listen(server, socketPath);
+  } catch (error) {
+    removeWindowsPipeKey(windowsPipeKey);
+    throw error;
+  }
   if (process.platform !== "win32") {
     applyPrivateMode(socketPath, 0o600);
     assertPrivateOwner(socketPath, "socket");
@@ -223,6 +246,7 @@ export async function startDesktopSupervisorServer(
     if (options.buildId) writeBuildFile(runtimeDirectory, buildPath, options.buildId);
   } catch (error) {
     await closeServer(server);
+    removeWindowsPipeKey(windowsPipeKey);
     if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
     if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) unlinkSync(pidPath);
     if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) unlinkSync(buildPath);
@@ -234,12 +258,14 @@ export async function startDesktopSupervisorServer(
     socketPath,
     pidPath,
     buildPath,
+    ...(windowsPipeKey ? { pipeKeyPath: windowsPipeKey.path } : {}),
     async close() {
       if (closed) return;
       closed = true;
       for (const client of clients) client.destroy();
       await closeServer(server);
       await adapter.dispose?.();
+      removeWindowsPipeKey(windowsPipeKey);
       if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
       if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
         const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);

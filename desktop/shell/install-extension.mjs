@@ -35,14 +35,19 @@ function paths(options = {}) {
 }
 
 function requireArtifacts(resolved) {
-  for (const required of [
+  const requiredArtifacts = [
     join(resolved.extensionSrc, "package.json"),
     join(resolved.extensionSrc, "dist", "extension.js"),
     join(resolved.extensionSrc, "resources", "icon.svg"),
     join(resolved.webviewDist, "index.html"),
     join(resolved.adapterDist, "cli.js"),
     resolved.workspaceTemplate,
-  ]) {
+  ];
+  if (process.platform === "win32") requiredArtifacts.push(
+    join(resolved.adapterDist, "desktop", "qdevbot-windows-sandbox-host.exe"),
+    join(resolved.adapterDist, "desktop", "qdevbot-windows-sandbox-host.exe.attestation.json"),
+  );
+  for (const required of requiredArtifacts) {
     if (!existsSync(required)) {
       throw new Error(`Build artifact missing: ${required} — run desktop:build, desktop:ext:build and npm run build first.`);
     }

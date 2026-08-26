@@ -1,8 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 } from "node:path";
+import { createConnection, createServer } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { desktopSupervisorEndpoint as serverEndpoint } from "../../src/desktop/supervisor-server.js";
 import { pythonForEnvironment, windowsVenvBaseInterpreter } from "../../src/desktop/runtime-environment-service.js";
@@ -12,6 +14,7 @@ import { packageWindows } from "../../desktop/shell/package-macos.mjs";
 import { resolveOpenCommand } from "../../src/tui/workspace.js";
 import { applyPrivateMode, hasCurrentUserOwnership, isGroupOrWorldAccessible, isolatedExecutablePath, platformSystemEnvironment, windowsSystemExecutable } from "../../src/desktop/platform-filesystem.js";
 import { parseWindowsPrivateAclSddl, windowsExtendedSecurityPath } from "../../src/desktop/windows-private-acl.js";
+import { authenticateWindowsNamedPipeClient } from "../../src/desktop/windows-named-pipe-security.js";
 import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 describe("Windows Desktop platform boundaries", () => {
@@ -21,6 +24,52 @@ describe("Windows Desktop platform boundaries", () => {
 
     expect(endpoint).toMatch(/^\\\\\.\\pipe\\qdevbot-desktop-[a-f0-9]{24}$/);
     expect(bridgeEndpoint(runtimeDirectory, "win32")).toBe(endpoint);
+  });
+
+  it("requires possession of the private supervisor key before accepting Windows pipe protocol bytes", async () => {
+    const key = Buffer.alloc(32, 0x5a);
+    const nonce = "1".repeat(64);
+    const mac = createHmac("sha256", key)
+      .update(`qdevbot.named-pipe-auth/1\n${process.pid}\n${nonce}`)
+      .digest("hex");
+    let authentication!: Promise<void>;
+    const server = createServer((socket) => {
+      authentication = authenticateWindowsNamedPipeClient(socket, key);
+    });
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      server.once("error", rejectPromise);
+      server.listen(0, "127.0.0.1", resolvePromise);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Named-pipe authentication fixture did not bind.");
+    const acceptedServerConnection = once(server, "connection");
+    const client = createConnection(address.port, "127.0.0.1");
+    await Promise.all([once(client, "connect"), acceptedServerConnection]);
+    client.write(`${JSON.stringify({
+      schemaVersion: "qdevbot.named-pipe-auth/1",
+      serverPid: process.pid,
+      nonce,
+      mac,
+    })}\n`);
+    const [acknowledgement] = await once(client, "data") as [Buffer];
+    await authentication;
+    expect(JSON.parse(acknowledgement.toString("utf8"))).toEqual({
+      schemaVersion: "qdevbot.named-pipe-auth/1",
+      acceptedNonce: nonce,
+    });
+    client.destroy();
+    const rejectedServerConnection = once(server, "connection");
+    const rejectedClient = createConnection(address.port, "127.0.0.1");
+    await Promise.all([once(rejectedClient, "connect"), rejectedServerConnection]);
+    rejectedClient.write(`${JSON.stringify({
+      schemaVersion: "qdevbot.named-pipe-auth/1",
+      serverPid: process.pid,
+      nonce,
+      mac: "0".repeat(64),
+    })}\n`);
+    await expect(authentication).rejects.toThrow(/authentication failed/i);
+    rejectedClient.destroy();
+    await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
   });
 
   it("resolves the existing Python environment layouts used on Windows", () => {

@@ -1,8 +1,10 @@
-import { createConnection, type Socket } from "node:net";
+import { spawn } from "node:child_process";
+import { createConnection } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { Duplex } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DESKTOP_SCHEMA_VERSION,
@@ -40,7 +42,37 @@ function projectRequest(
   } as DesktopRequest;
 }
 
-async function connect(path: string): Promise<Socket> {
+async function connect(path: string, pipeKeyPath?: string): Promise<Duplex> {
+  if (process.platform === "win32") {
+    if (!pipeKeyPath) throw new Error("Windows supervisor test requires the private pipe key.");
+    const child = spawn(resolve("dist/desktop/qdevbot-windows-sandbox-host.exe"), [
+      "--proxy-pipe",
+      "--pipe-name", path,
+      "--key-path", pipeKeyPath,
+      "--connect-timeout-ms", "5000",
+    ], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      let buffered = "";
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        buffered += chunk;
+        const newline = buffered.indexOf("\n");
+        if (newline < 0) return;
+        try {
+          const evidence = JSON.parse(buffered.slice(0, newline)) as { serverPid?: unknown; privateAcl?: unknown };
+          if (evidence.serverPid !== process.pid || evidence.privateAcl !== true) {
+            throw new Error("Windows named-pipe proxy attestation did not match the test supervisor.");
+          }
+          resolvePromise();
+        } catch (error) {
+          rejectPromise(error);
+        }
+      });
+      child.once("error", rejectPromise);
+      child.once("exit", (code) => rejectPromise(new Error(`Windows named-pipe proxy exited before attestation (${code}).`)));
+    });
+    return Duplex.from({ readable: child.stdout, writable: child.stdin });
+  }
   return await new Promise((resolve, reject) => {
     const socket = createConnection(path);
     socket.once("connect", () => resolve(socket));
@@ -48,7 +80,7 @@ async function connect(path: string): Promise<Socket> {
   });
 }
 
-async function exchange(socket: Socket, envelope: unknown): Promise<DesktopResponse | DesktopEvent> {
+async function exchange(socket: Duplex, envelope: unknown): Promise<DesktopResponse | DesktopEvent> {
   const lines = createInterface({ input: socket, crlfDelay: Infinity, terminal: false });
   const result = new Promise<DesktopResponse | DesktopEvent>((resolve) => {
     lines.once("line", (line) => resolve(JSON.parse(line) as DesktopResponse | DesktopEvent));
@@ -59,7 +91,7 @@ async function exchange(socket: Socket, envelope: unknown): Promise<DesktopRespo
   return message;
 }
 
-async function exchangeResponse(socket: Socket, envelope: unknown, requestId: string): Promise<DesktopResponse> {
+async function exchangeResponse(socket: Duplex, envelope: unknown, requestId: string): Promise<DesktopResponse> {
   const lines = createInterface({ input: socket, crlfDelay: Infinity, terminal: false });
   const result = new Promise<DesktopResponse>((resolve) => {
     lines.on("line", (line) => {
@@ -91,7 +123,7 @@ describe("Desktop supervisor socket server", () => {
       configService: new DesktopConfigService(configDirectory),
     });
     try {
-      const socket = await connect(supervisor.socketPath);
+      const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
       expect(await exchangeResponse(socket, projectRequest("create", "project.create", {
         path: projectPath,
         name: "Isolated Project",
@@ -140,7 +172,7 @@ describe("Desktop supervisor socket server", () => {
       },
     });
     try {
-      const first = await connect(supervisor.socketPath);
+      const first = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
       expect(await exchange(first, request("first"))).toMatchObject({
         requestId: "first",
         payload: { projects: [{ requestCount: 1 }] },
@@ -148,7 +180,7 @@ describe("Desktop supervisor socket server", () => {
       first.destroy();
       await new Promise((resolve) => first.once("close", resolve));
 
-      const second = await connect(supervisor.socketPath);
+      const second = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
       expect(await exchange(second, request("second"))).toMatchObject({
         requestId: "second",
         payload: { projects: [{ requestCount: 2 }] },
@@ -181,9 +213,15 @@ describe("Desktop supervisor socket server", () => {
     });
     try {
       expectPrivateMode(runtimeDirectory, 0o700);
-      // A Windows named pipe is a kernel object, not a filesystem entry that
-      // GetNamedSecurityInfoW can query by path as a regular file.
-      if (process.platform !== "win32") expectPrivateMode(supervisor.socketPath, 0o600);
+      if (process.platform === "win32") {
+        expect(supervisor.pipeKeyPath).toBeTruthy();
+        expectPrivateMode(supervisor.pipeKeyPath!, 0o600);
+        const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
+        expect((await exchange(socket, request("authenticated-client"))) as DesktopResponse).toMatchObject({ ok: true });
+        socket.destroy();
+      } else {
+        expectPrivateMode(supervisor.socketPath, 0o600);
+      }
       expectPrivateMode(supervisor.pidPath, 0o600);
       await expect(startDesktopSupervisorServer({
         runtimeDirectory,
@@ -208,7 +246,7 @@ describe("Desktop supervisor socket server", () => {
       }) }),
     });
     try {
-      const socket = await connect(supervisor.socketPath);
+      const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
       expect(await exchange(socket, "{broken")).toMatchObject({
         requestId: "__invalid__",
         ok: false,
