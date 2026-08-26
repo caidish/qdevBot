@@ -527,7 +527,7 @@ def read_pinned_source(path, expected_hash, limit):
     identity_named_before = (named_before.st_dev, named_before.st_ino, named_before.st_size, named_before.st_mtime_ns, named_before.st_ctime_ns)
     identity_named_after = (named_after.st_dev, named_after.st_ino, named_after.st_size, named_after.st_mtime_ns, named_after.st_ctime_ns)
     identity_named_opened = (named_opened.st_dev, named_opened.st_ino, named_opened.st_size, named_opened.st_mtime_ns, named_opened.st_ctime_ns)
-    if len(raw) != before.st_size or len({identity_before, identity_after, identity_named_before, identity_named_after, identity_named_opened}) != 1 or hashlib.sha256(raw).hexdigest() != expected_hash:
+    if len(raw) != before.st_size or identity_named_before != identity_named_after or len({identity_before, identity_after, identity_named_opened}) != 1 or hashlib.sha256(raw).hexdigest() != expected_hash:
         raise ValueError('package module changed or hash mismatched')
     return raw
 
@@ -598,13 +598,21 @@ def diagnostic_operation(operation, target=None):
     return (operation + ':' + scope + ':' + module)[:80]
 
 def diagnostic_library(operation, target):
+    frame = sys._getframe().f_back
+    module = 'worker'
+    while frame is not None:
+        value = frame.f_globals.get('__name__')
+        if isinstance(value, str) and value not in ('__main__', 'ctypes', '_ctypes') and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*', value):
+            module = value.replace('.', '_')[:64]
+            break
+        frame = frame.f_back
     try:
         raw = os.fsdecode(os.fspath(target))
         form = 'absolute' if os.path.isabs(raw) else 'bare'
         basename_hash = target_hash(os.path.basename(raw))[:12]
     except (TypeError, ValueError, OSError):
         form, basename_hash = 'invalid', 'invalid'
-    return (diagnostic_operation(operation, target) + ':' + form + ':' + basename_hash)[:80]
+    return (operation + ':' + target_scope(target) + ':' + module + ':' + form + ':' + basename_hash)[:80]
 
 def record(kind, operation, target=None):
     global attempts_truncated
