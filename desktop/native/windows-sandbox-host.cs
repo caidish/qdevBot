@@ -218,6 +218,13 @@ internal static class QDevBotWindowsSandboxHost
         public string[] Arguments;
     }
 
+    private sealed class RuntimeOptions
+    {
+        public string RuntimeRoot;
+        public string BaseRuntimeRoot;
+        public string Executable;
+    }
+
     private static void Require(bool result, string operation)
     {
         if (!result) throw new Win32Exception(Marshal.GetLastWin32Error(), operation + " failed");
@@ -276,6 +283,14 @@ internal static class QDevBotWindowsSandboxHost
     {
         DirectoryInfo directory = new DirectoryInfo(path);
         DirectorySecurity security = directory.GetAccessControl(AccessControlSections.Access);
+        AuthorizationRuleCollection rules = security.GetAccessRules(true, false, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType == AccessControlType.Allow && rule.IdentityReference.Equals(sid) &&
+                (rule.FileSystemRights & rights) == rights &&
+                (rule.InheritanceFlags & (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit)) ==
+                    (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit)) return;
+        }
         security.AddAccessRule(new FileSystemAccessRule(
             sid,
             rights,
@@ -289,6 +304,12 @@ internal static class QDevBotWindowsSandboxHost
     {
         FileInfo file = new FileInfo(path);
         FileSecurity security = file.GetAccessControl(AccessControlSections.Access);
+        AuthorizationRuleCollection rules = security.GetAccessRules(true, false, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType == AccessControlType.Allow && rule.IdentityReference.Equals(sid) &&
+                (rule.FileSystemRights & rights) == rights) return;
+        }
         security.AddAccessRule(new FileSystemAccessRule(sid, rights, AccessControlType.Allow));
         file.SetAccessControl(security);
     }
@@ -372,16 +393,47 @@ internal static class QDevBotWindowsSandboxHost
         };
     }
 
-    private static int Run(Options options, IntPtr appContainerSid)
+    private static RuntimeOptions ParseRuntimePreparation(string[] arguments)
+    {
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (int index = 1; index < arguments.Length; index += 2)
+        {
+            if (index + 1 >= arguments.Length || !arguments[index].StartsWith("--", StringComparison.Ordinal))
+            {
+                throw new ArgumentException("invalid sandbox runtime preparation option");
+            }
+            values[arguments[index]] = arguments[index + 1];
+        }
+        if (!values.ContainsKey("--runtime-root") || !values.ContainsKey("--base-runtime-root") ||
+            !values.ContainsKey("--executable"))
+        {
+            throw new ArgumentException("sandbox runtime preparation options are incomplete");
+        }
+        string runtimeRoot = ExistingDirectory(values["--runtime-root"], "runtime root");
+        string baseRuntimeRoot = ExistingDirectory(values["--base-runtime-root"], "base runtime root");
+        return new RuntimeOptions
+        {
+            RuntimeRoot = runtimeRoot,
+            BaseRuntimeRoot = baseRuntimeRoot,
+            Executable = ExistingExecutable(values["--executable"], runtimeRoot, baseRuntimeRoot),
+        };
+    }
+
+    private static void PrepareRuntime(RuntimeOptions options, IntPtr appContainerSid)
     {
         SecurityIdentifier sid = new SecurityIdentifier(appContainerSid);
-        GrantDirectory(sid, options.RunRoot, FileSystemRights.Modify | FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
         GrantDirectory(sid, options.RuntimeRoot, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
         if (!options.BaseRuntimeRoot.Equals(options.RuntimeRoot, StringComparison.OrdinalIgnoreCase))
         {
             GrantDirectory(sid, options.BaseRuntimeRoot, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
         }
         GrantFile(sid, options.Executable, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
+    }
+
+    private static int Run(Options options, IntPtr appContainerSid)
+    {
+        SecurityIdentifier sid = new SecurityIdentifier(appContainerSid);
+        GrantDirectory(sid, options.RunRoot, FileSystemRights.Modify | FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
 
         IntPtr input = IntPtr.Zero;
         IntPtr output = IntPtr.Zero;
@@ -524,6 +576,12 @@ internal static class QDevBotWindowsSandboxHost
             if (arguments.Length == 1 && arguments[0] == "--self-test")
             {
                 Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/1\",\"appContainerSid\":\"" + identifier.Value + "\"}");
+                return 0;
+            }
+            if (arguments.Length > 0 && arguments[0] == "--prepare-runtime")
+            {
+                PrepareRuntime(ParseRuntimePreparation(arguments), sid);
+                Console.Out.WriteLine("{\"prepared\":true}");
                 return 0;
             }
             return Run(Parse(arguments), sid);

@@ -19,6 +19,29 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
     const pythonPath = suitePython();
     const layout = resolveSelectedPythonLayout(pythonPath);
     const hostPath = resolve("dist/desktop/qdevbot-windows-sandbox-host.exe");
+    const preparation = spawnSync(hostPath, [
+      "--prepare-runtime",
+      "--runtime-root", layout.prefixRealPath,
+      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
+      "--executable", layout.executableRealPath,
+    ], {
+      encoding: "utf8",
+      timeout: 180_000,
+      windowsHide: true,
+    });
+    expect({
+      error: preparation.error?.message,
+      signal: preparation.signal,
+      status: preparation.status,
+      stderr: preparation.stderr,
+      stdout: preparation.stdout,
+    }).toEqual({
+      error: undefined,
+      signal: null,
+      status: 0,
+      stderr: "",
+      stdout: "{\"prepared\":true}\r\n",
+    });
     const result = spawnSync(hostPath, [
       "--run-root", runRoot,
       "--runtime-root", layout.prefixRealPath,
@@ -58,5 +81,5 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       stderr: "",
       stdout: "sandbox-host-ok\r\n",
     });
-  }, 15_000);
+  }, 240_000);
 });

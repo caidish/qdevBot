@@ -59,6 +59,7 @@ interface CapabilitySandboxAttestation {
   policySha256: string;
 }
 const sandboxExecutableAttestations = new Map<string, CapabilitySandboxAttestation>();
+const preparedWindowsSandboxRuntimes = new Set<string>();
 
 function materializeFrozenCapabilityAssets(value: unknown, runRoot: string): unknown {
   if (Array.isArray(value)) return value.map((child) => materializeFrozenCapabilityAssets(child, runRoot));
@@ -871,6 +872,38 @@ function attestSandboxExecutable(path: string): CapabilitySandboxAttestation {
   return attestation;
 }
 
+function prepareWindowsSandboxRuntime(
+  sandboxPath: string,
+  sandboxAttestation: CapabilitySandboxAttestation,
+  pythonRealPath: string,
+  runtimeRoot: string,
+  baseRuntimeRoot: string,
+): void {
+  if (sandboxAttestation.providerId !== WINDOWS_SANDBOX_PROVIDER) return;
+  const key = canonicalJson({
+    sandboxExecutableSha256: sandboxAttestation.executableSha256,
+    pythonRealPath,
+    runtimeRoot,
+    baseRuntimeRoot,
+  });
+  if (preparedWindowsSandboxRuntimes.has(key)) return;
+  const prepared = spawnSync(sandboxPath, [
+    "--prepare-runtime",
+    "--runtime-root", runtimeRoot,
+    "--base-runtime-root", baseRuntimeRoot,
+    "--executable", pythonRealPath,
+  ], {
+    encoding: "utf8",
+    timeout: 180_000,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  if (prepared.status !== 0 || prepared.signal !== null || prepared.error || prepared.stderr !== "" || prepared.stdout !== "{\"prepared\":true}\r\n") {
+    throw new Error("Station capability Windows sandbox runtime preparation failed.");
+  }
+  preparedWindowsSandboxRuntimes.add(key);
+}
+
 function within(path: string, root: string): boolean {
   const relation = relative(root, path);
   return relation === "" || !relation.startsWith("..") && !isAbsolute(relation);
@@ -1652,6 +1685,13 @@ export class DesktopStationDriverCapabilityService {
     }
     const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
     const sandboxAttestation = attestSandboxExecutable(this.sandboxExecutablePath);
+    prepareWindowsSandboxRuntime(
+      this.sandboxExecutablePath,
+      sandboxAttestation,
+      pythonRealPath,
+      input.runtimeFingerprint.python.prefixRealPath,
+      input.runtimeFingerprint.python.basePrefixRealPath,
+    );
     return {
       input,
       pythonRealPath,
@@ -1757,6 +1797,13 @@ export class DesktopStationDriverCapabilityService {
     ) throw new Error("Installed package module no longer matches its reviewed authority.");
     const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
     const sandboxAttestation = attestSandboxExecutable(this.sandboxExecutablePath);
+    prepareWindowsSandboxRuntime(
+      this.sandboxExecutablePath,
+      sandboxAttestation,
+      pythonRealPath,
+      input.runtimeFingerprint.python.prefixRealPath,
+      input.runtimeFingerprint.python.basePrefixRealPath,
+    );
     return {
       input,
       pythonRealPath,
