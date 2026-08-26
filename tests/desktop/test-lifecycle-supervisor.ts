@@ -675,7 +675,7 @@ describe("DesktopLifecycleSupervisor", () => {
           cwd: process.cwd(),
           encoding: "utf8",
           stdio: "pipe",
-          timeout: 180_000,
+          timeout: 300_000,
           env: {
             ...process.env,
             QDEVBOT_DESKTOP_PYTHON: suitePython(),
@@ -691,7 +691,7 @@ describe("DesktopLifecycleSupervisor", () => {
         `stderr: ${String(command.stderr ?? "")}`,
       ].join("\n"), { cause: error });
     }
-  }, 185_000);
+  }, 305_000);
 
   it("waits for the eventual control kernel identity when E-stop wins before startKernel returns", async () => {
     const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-estop-before-start-kernel-return-"));

@@ -145,15 +145,12 @@
         "tests/desktop/test-simulated-station-provider.ts",
         "tests/desktop/test-station-registry.ts",
         "tests/desktop/test-station-driver-capability-wiring.ts",
-        "tests/desktop/test-station-driver-probe-registry.ts",
-        "tests/desktop/test-station-driver-probe-service.ts",
         "tests/desktop/test-station-promotion-service.ts",
         "tests/desktop/test-station-connectivity-service.ts",
         "tests/desktop/test-station-driver-connectivity-runner.ts",
         "tests/desktop/test-station-resource-service.ts",
         "tests/desktop/test-station-health-service.ts",
         "tests/desktop/test-local-runtime-observability.ts",
-        "tests/desktop/test-macos-driver-probe-sandbox.ts",
         "tests/desktop/test-runtime-consent-bridge.ts",
         "tests/desktop/test-runtime-observability-bridge.ts",
         "tests/desktop/test-data-provenance-service.ts",
@@ -201,6 +198,42 @@
         "UI-037", "UI-038", "UI-039", "UI-040", "UI-041", "UI-042", "UI-043", "GATE-PARITY-001",
         "GATE-NOREPLAY-001", "GATE-SECRET-001", "GATE-PUBLIC-DEMO-001"
       ]
+    },
+    {
+      "id": "native-driver-probe-macos",
+      "level": "L3",
+      "runner": "vitest",
+      "files": [
+        "tests/desktop/test-macos-driver-probe-sandbox.ts",
+        "tests/desktop/test-station-driver-probe-registry.ts",
+        "tests/desktop/test-station-driver-probe-service.ts"
+      ],
+      "platforms": ["darwin"],
+      "packageRequired": false,
+      "evidenceClass": "unit",
+      "finalProductEvidence": false,
+      "allowedProductMocks": [],
+      "allowedExternalBoundaryFixtures": [],
+      "requiresRealComponents": ["managed-runtime", "macos-seatbelt"],
+      "paid": false,
+      "trace": "off",
+      "requirements": ["GATE-ATTEST-001"]
+    },
+    {
+      "id": "native-driver-capability-windows",
+      "level": "L3",
+      "runner": "vitest",
+      "files": ["tests/desktop/test-windows-capability-sandbox-host.ts"],
+      "platforms": ["win32"],
+      "packageRequired": false,
+      "evidenceClass": "unit",
+      "finalProductEvidence": false,
+      "allowedProductMocks": [],
+      "allowedExternalBoundaryFixtures": [],
+      "requiresRealComponents": ["managed-runtime", "windows-appcontainer"],
+      "paid": false,
+      "trace": "off",
+      "requirements": ["GATE-ATTEST-001"]
     },
     {
       "id": "codeoss-unit",
@@ -612,7 +645,7 @@
     { "id": "GATE-NOREPLAY-001", "title": "Recovery never replays an uncertain hardware action", "coveredBy": ["contracts", "integration", "codeoss-unit", "real-runtime", "device-write-fence-runtime", "native-simulated-journey", "native-simulated-boundaries"] },
     { "id": "GATE-PAID-001", "title": "Exact paid model and xhigh effort", "coveredBy": ["native-paid"] },
     { "id": "GATE-SECRET-001", "title": "Credential containment and redaction", "coveredBy": ["contracts", "integration", "codeoss-unit", "native-security", "native-paid"] },
-    { "id": "GATE-ATTEST-001", "title": "Real package/runtime identity", "coveredBy": ["registry-self", "codeoss-unit", "real-runtime", "custom-safety-runtime", "device-write-fence-runtime", "codeoss-fixture", "native-cold-deeplink", "native-package", "native-picker", "native-simulated-journey", "native-simulated-boundaries", "native-simulated-csp", "native-security", "native-accessibility", "native-performance"] },
+    { "id": "GATE-ATTEST-001", "title": "Real package/runtime identity", "coveredBy": ["registry-self", "native-driver-probe-macos", "native-driver-capability-windows", "codeoss-unit", "real-runtime", "custom-safety-runtime", "device-write-fence-runtime", "codeoss-fixture", "native-cold-deeplink", "native-package", "native-picker", "native-simulated-journey", "native-simulated-boundaries", "native-simulated-csp", "native-security", "native-accessibility", "native-performance"] },
     { "id": "GATE-NONGOAL-001", "title": "First-release non-goals remain absent", "coveredBy": ["contracts", "codeoss-unit", "codeoss-fixture", "native-package", "native-security"] },
     { "id": "GATE-PUBLIC-DEMO-001", "title": "Public simulator contains no benchmark corpus", "coveredBy": ["integration", "native-simulated-journey"] }
   ]

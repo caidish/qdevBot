@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopSupervisorBridge } from "../../desktop/extension/src/supervisor-bridge";
 import { DESKTOP_SCHEMA_VERSION, type DesktopResponse } from "../../src/desktop/contract";
 import { startDesktopSupervisorServer, type DesktopSupervisorServer } from "../../src/desktop/supervisor-server";
-import { expectPrivateMode, itPosixOnly } from "../desktop/posix-support.js";
+import { expectPrivateMode } from "../desktop/posix-support.js";
 
 const roots: string[] = [];
 const supervisors: DesktopSupervisorServer[] = [];
@@ -228,11 +228,35 @@ describe("Desktop persistent supervisor bridge", () => {
     await reattached.dispose();
   });
 
-  itPosixOnly("rejects a non-socket endpoint instead of connecting to an attacker-controlled file", async () => {
+  it("never accepts a regular file as the supervisor endpoint", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-client-"));
     roots.push(runtimeDirectory);
     writeFileSync(join(runtimeDirectory, "qdevbot-desktop.sock"), "not a socket", { mode: 0o600 });
     const bridge = makeBridge(runtimeDirectory);
+
+    if (process.platform === "win32") {
+      const supervisor = await startDesktopSupervisorServer({
+        runtimeDirectory,
+        createAdapter: () => ({
+          handle: async (request) => ({
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: request.requestId,
+            sessionId: null,
+            ok: true,
+            payload: { projects: [] },
+          }) as DesktopResponse,
+        }),
+      });
+      supervisors.push(supervisor);
+
+      expect(bridge.socketPath.startsWith("\\\\.\\pipe\\qdevbot-desktop-")).toBe(true);
+      expect(bridge.socketPath).not.toBe(join(runtimeDirectory, "qdevbot-desktop.sock"));
+      await bridge.start();
+      expect(bridge.isRunning).toBe(true);
+      await bridge.dispose();
+      return;
+    }
+
     await expect(bridge.start()).rejects.toThrow(/must be a Unix socket/i);
   });
 

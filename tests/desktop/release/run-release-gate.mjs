@@ -37,8 +37,10 @@ if (requested !== "RELEASE" && !LEVELS.includes(requested)) {
 }
 const requestedIndex = requested === "RELEASE" ? LEVELS.length - 1 : LEVELS.indexOf(requested);
 const requestedSuites = registry.suites.filter((suite) => LEVELS.indexOf(suite.level) <= requestedIndex);
-const platformBlockedSuites = requestedSuites.filter((suite) => hostPlatform === "win32" && suite.packageRequired);
-const suites = requestedSuites.filter((suite) => !platformBlockedSuites.includes(suite));
+const nonApplicableSuites = requestedSuites.filter((suite) => suite.platforms && !suite.platforms.includes(hostPlatform));
+const applicableSuites = requestedSuites.filter((suite) => !nonApplicableSuites.includes(suite));
+const platformBlockedSuites = applicableSuites.filter((suite) => hostPlatform === "win32" && suite.packageRequired);
+const suites = applicableSuites.filter((suite) => !platformBlockedSuites.includes(suite));
 const appPath = process.env.QDEVBOT_DESKTOP_APP_PATH ? resolve(process.env.QDEVBOT_DESKTOP_APP_PATH) : null;
 const packageManifestPath = process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST
   ? resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST)
@@ -145,6 +147,7 @@ if (preflight) {
     mode: "preflight",
     platform: hostPlatform,
     requested,
+    nonApplicableSuites: nonApplicableSuites.map((suite) => suite.id),
     platformBlockedSuites: platformBlockedSuites.map((suite) => suite.id),
     suites: suites.map((suite) => ({ id: suite.id, level: suite.level, ready: suiteReadiness(suite).length === 0 })),
     manualEvidence,
@@ -334,6 +337,7 @@ const summary = {
   runId,
   platform: hostPlatform,
   requested,
+  nonApplicableSuites: nonApplicableSuites.map((suite) => suite.id),
   platformBlockedSuites: platformBlockedSuites.map((suite) => suite.id),
   registry: { requirements: loaded.counts.requirements, suites: loaded.counts.suites, files: loaded.counts.files, oracles: loaded.counts.oracles },
   packageEvidence: verifiedPackage,

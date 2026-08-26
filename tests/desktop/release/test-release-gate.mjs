@@ -150,7 +150,7 @@ function packageFixture(t, packagePlatform = "darwin") {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 19, files: 111, oracles: 86 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 21, files: 112, oracles: 86 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
@@ -199,6 +199,43 @@ test("registry validation keeps package and credentials at their real boundaries
   const disposableLie = clone();
   disposableLie.suites.find((entry) => entry.id === "native-package").requiresDisposableMacosSession = true;
   assert.match(validateReleaseRegistry(disposableLie, repoRoot).errors.join("\n"), /requiresDisposableMacosSession belongs only/);
+
+  const platformLie = clone();
+  platformLie.suites.find((entry) => entry.id === "native-driver-capability-windows").platforms = ["win32", "darwin"];
+  assert.match(validateReleaseRegistry(platformLie, repoRoot).errors.join("\n"), /canonical host-platform order/);
+
+  const unknownPlatform = clone();
+  unknownPlatform.suites.find((entry) => entry.id === "native-driver-capability-windows").platforms = ["freebsd"];
+  assert.match(validateReleaseRegistry(unknownPlatform, repoRoot).errors.join("\n"), /supported host-platform array/);
+
+  const platformEscape = clone();
+  platformEscape.suites.find((entry) => entry.id === "contracts").platforms = ["win32"];
+  assert.match(validateReleaseRegistry(platformEscape, repoRoot).errors.join("\n"), /allowed only for a registered native boundary suite/);
+});
+
+test("L3 preflight records the exact native boundary selected for this host", () => {
+  const result = spawnSync(process.execPath, [resolve(here, "run-release-gate.mjs"), "--level", "L3", "--preflight"], {
+    cwd: repoRoot,
+    env: process.env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const preflight = JSON.parse(result.stdout);
+  const nativeSuites = ["native-driver-probe-macos", "native-driver-capability-windows"];
+  const expectedApplicable = process.platform === "darwin"
+    ? ["native-driver-probe-macos"]
+    : process.platform === "win32"
+      ? ["native-driver-capability-windows"]
+      : [];
+  assert.deepEqual(
+    preflight.nonApplicableSuites.filter((id) => nativeSuites.includes(id)),
+    nativeSuites.filter((id) => !expectedApplicable.includes(id)),
+  );
+  assert.deepEqual(
+    preflight.suites.map((suite) => suite.id).filter((id) => nativeSuites.includes(id)),
+    expectedApplicable,
+  );
+  assert.deepEqual(preflight.errors, []);
 });
 
 test("registry validation rejects false final-product evidence and undeclared fixtures", () => {
@@ -401,12 +438,10 @@ test("cold LaunchServices readiness proves a clean disposable GUI user before op
   }
   const fixture = packageFixture(t);
   const username = "qdevbot-release-fixture01";
-  // Every other field of this record is fabricated — the kind and platform say
-  // darwin, the username, home, nonce and boot session are invented — so asking
-  // the host for a uid was inconsistent as well as impossible on Windows, where
-  // process.getuid does not exist. The check under test compares the recorded
-  // uid against the observed one; both come from here.
-  const fixtureUid = 501;
+  // This branch never runs on Windows. Use the owner of the real fixture bytes
+  // so the test reaches the disposable-session checks without forging a file
+  // ownership boundary that the verifier correctly rejects.
+  const fixtureUid = process.getuid();
   const home = join(fixture.root, username);
   mkdirSync(home, { mode: 0o700 });
   chmodSync(home, 0o700);

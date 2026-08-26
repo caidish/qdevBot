@@ -5,6 +5,11 @@ import ts from "typescript";
 export const LEVELS = ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7"];
 export const RUNNERS = new Set(["node-test", "commands", "vitest", "playwright"]);
 export const EVIDENCE_CLASSES = new Set(["unit", "codeoss-fixture", "packaged-native"]);
+export const HOST_PLATFORMS = ["darwin", "linux", "win32"];
+const PLATFORM_SCOPED_SUITES = new Map([
+  ["native-driver-probe-macos", ["darwin"]],
+  ["native-driver-capability-windows", ["win32"]],
+]);
 const BEHAVIORAL_COMPONENTS = new Set(["instrmcp", "qcodes"]);
 const CREDENTIAL_NAME = /(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i;
 const RUNTIME_INJECTION_NAME = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/;
@@ -152,6 +157,23 @@ export function validateReleaseRegistry(registry, repoRoot) {
     const expectedPackage = LEVELS.indexOf(suite.level) >= LEVELS.indexOf("L4");
     if (suite.packageRequired !== expectedPackage) errors.push(`${suite.id}: packageRequired must be ${expectedPackage}`);
     if (!EVIDENCE_CLASSES.has(suite.evidenceClass)) errors.push(`${suite.id}: invalid evidenceClass ${String(suite.evidenceClass)}`);
+    const expectedPlatforms = PLATFORM_SCOPED_SUITES.get(suite.id);
+    if (suite.platforms === undefined) {
+      if (expectedPlatforms) errors.push(`${suite.id}: platforms must equal ${JSON.stringify(expectedPlatforms)}`);
+    } else {
+      if (
+        !Array.isArray(suite.platforms) || suite.platforms.length === 0 ||
+        suite.platforms.some((platform) => !HOST_PLATFORMS.includes(platform))
+      ) errors.push(`${suite.id}: platforms must be a non-empty supported host-platform array`);
+      else if (new Set(suite.platforms).size !== suite.platforms.length) errors.push(`${suite.id}: platforms contains duplicates`);
+      else if (JSON.stringify(suite.platforms) !== JSON.stringify(HOST_PLATFORMS.filter((platform) => suite.platforms.includes(platform)))) {
+        errors.push(`${suite.id}: platforms must use canonical host-platform order`);
+      }
+      if (!expectedPlatforms) errors.push(`${suite.id}: platforms are allowed only for a registered native boundary suite`);
+      else if (JSON.stringify(suite.platforms) !== JSON.stringify(expectedPlatforms)) {
+        errors.push(`${suite.id}: platforms must equal ${JSON.stringify(expectedPlatforms)}`);
+      }
+    }
     if (typeof suite.finalProductEvidence !== "boolean") errors.push(`${suite.id}: finalProductEvidence must be boolean`);
     for (const field of ["allowedProductMocks", "allowedExternalBoundaryFixtures", "requiresRealComponents"]) {
       if (!Array.isArray(suite[field]) || suite[field].some((value) => typeof value !== "string" || !value)) {

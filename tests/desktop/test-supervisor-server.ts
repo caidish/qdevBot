@@ -72,12 +72,52 @@ async function connect(path: string, pipeKeyPath?: string): Promise<Duplex> {
       child.once("error", rejectPromise);
       child.once("exit", (code) => rejectPromise(new Error(`Windows named-pipe proxy exited before attestation (${code}).`)));
     });
-    const connection = Duplex.from({ readable: child.stdout, writable: child.stdin });
-    const destroy = connection.destroy.bind(connection);
-    connection.destroy = (error?: Error) => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      return destroy(error);
-    };
+    const connection = new Duplex({
+      read() {
+        child.stdout.resume();
+      },
+      write(chunk, encoding, callback) {
+        child.stdin.write(chunk, encoding, callback);
+      },
+      final(callback) {
+        child.stdin.end(callback);
+      },
+      destroy(error, callback) {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = (terminalError: Error | null) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          callback(terminalError);
+        };
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        if (child.exitCode !== null || child.signalCode !== null) {
+          queueMicrotask(() => finish(error));
+          return;
+        }
+        child.once("exit", () => finish(error));
+        child.kill();
+        timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          finish(error ?? new Error("Windows named-pipe proxy did not exit after disconnect."));
+        }, 5_000);
+      },
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (!connection.push(chunk)) child.stdout.pause();
+    });
+    child.stdout.once("end", () => connection.push(null));
+    child.stdout.once("error", (error) => connection.destroy(error));
+    child.stdin.once("error", (error) => connection.destroy(error));
+    child.once("error", (error) => connection.destroy(error));
+    child.once("exit", (code) => {
+      if (!connection.destroyed && code !== 0) {
+        connection.destroy(new Error(`Windows named-pipe proxy exited with code ${String(code)}.`));
+      }
+    });
     return connection;
   }
   return await new Promise((resolve, reject) => {

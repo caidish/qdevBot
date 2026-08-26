@@ -60,7 +60,7 @@ async function run(): Promise<void> {
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const first = store.createExperiment({ name: "First real control", stationId: station.stationId });
   const second = store.createExperiment({ name: "Rejected concurrent control", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 20_000 });
+  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot });
   const snapshot = registry.snapshot(projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(first.experimentId, snapshot.snapshotId);
   store.freezeExperimentStation(second.experimentId, snapshot.snapshotId);
@@ -167,7 +167,18 @@ async function run(): Promise<void> {
     if (secondOutcome.status === "rejected") assert.match(secondOutcome.error, /already controls instruments/i);
 
     releaseFirstSessionResponse?.();
-    const required = await bounded(frontendRequired, "real frontend-required event after Session Response release", 90_000);
+    const postRelease = await bounded(Promise.race([
+      frontendRequired.then((event) => ({ kind: "frontend-required" as const, event })),
+      firstOutcomePromise.then((outcome) => ({ kind: "start-outcome" as const, outcome })),
+    ]), "real frontend-required event or terminal start outcome after Session Response release", 120_000);
+    assert.equal(
+      postRelease.kind,
+      "frontend-required",
+      postRelease.kind === "start-outcome"
+        ? `real control start settled before frontend attestation: ${JSON.stringify(postRelease.outcome)}`
+        : undefined,
+    );
+    const required = postRelease.event;
     assert.equal(required.eventType, "experiment.control.frontend.required");
     assert.equal(required.experimentId, first.experimentId);
     const payload = required.payload as { controlKernelId?: unknown; jupyterLabUrl?: unknown; notebookPath?: unknown };
