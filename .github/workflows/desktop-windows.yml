@@ -25,7 +25,7 @@ jobs:
   contract:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +45,7 @@ jobs:
           cache: pip
           cache-dependency-path: desktop/runtime/managed-runtime.constraints.txt
 
-      - name: Prepare L2 Python
+      - name: Prepare L3 Python
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -150,24 +150,25 @@ jobs:
       - name: Desktop supervisor lifecycle contract
         run: npx vitest run tests/desktop-ui/test-supervisor-bridge.ts
 
-      # The L2 source-oracle suite inspects the real patched Code - OSS tree.
+      # The cumulative L3 source and fixture oracles inspect the real patched
+      # Code - OSS tree.
       # Preparing it here keeps a clean runner from failing at module load and
       # makes the oracle attest the pinned upstream bytes plus our patch queue.
-      - name: Prepare Code OSS source for L2
+      - name: Prepare Code OSS source for L3
         if: runner.os == 'Windows'
         run: npm run desktop:prepare
 
       # This is the project-owned release gate, not a convenient direct Vitest
       # invocation. The npm wrapper is required by the gate on Windows and also
       # keeps the Node version pinned by .nvmrc.
-      - name: Desktop L2 release gate
+      - name: Desktop L3 release gate
         if: runner.os == 'Windows'
-        run: npm run test:desktop:l2
+        run: npm run test:desktop:l3
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows' && always()
         with:
-          name: windows-l2-${{ github.run_id }}
+          name: windows-l3-${{ github.run_id }}
           path: artifacts/desktop-release/
           if-no-files-found: warn
 
