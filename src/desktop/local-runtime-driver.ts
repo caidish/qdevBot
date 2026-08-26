@@ -2486,7 +2486,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
     const script = [
       "import importlib.metadata as metadata, json, os, pathlib, sys, urllib.parse, urllib.request",
-      "environment_root = pathlib.Path(sys.executable).parent.parent.resolve(strict=True)",
+      "executable_directory = pathlib.Path(sys.executable).parent.resolve(strict=True)",
+      "environment_root = (executable_directory.parent if executable_directory.name.lower() in ('bin', 'scripts') else executable_directory).resolve(strict=True)",
       "python_directory = 'python' + str(sys.version_info.major) + '.' + str(sys.version_info.minor)",
       "paths = sorted(set(str(path.resolve(strict=True)) for path in (environment_root / 'lib' / python_directory / 'site-packages', environment_root / 'lib64' / python_directory / 'site-packages', environment_root / 'Lib' / 'site-packages') if path.is_dir()))",
       "if not paths: raise ValueError('selected environment has no isolated package root')",
