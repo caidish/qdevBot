@@ -30,6 +30,7 @@ import {
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 
 const cleanupRoots: string[] = [];
 const adapters = new Set<DesktopAdapter>();
@@ -207,6 +208,7 @@ function tutorialFixture(): TutorialFixture {
         stationRegistry: new DesktopStationRegistry(stationRegistryPath),
         recentProjects: new DesktopRecentProjects(recentPath),
         createRuntimeDriver: () => {
+          const agentInstrMcpAdapter = { isConnected: () => true } as unknown as InstrMCPAdapter;
           const driver: DesktopRuntimeDriver = {
             getRuntimeIdentity: () => ({
               interpreter: "/managed/python",
@@ -222,6 +224,7 @@ function tutorialFixture(): TutorialFixture {
               transport: "http" as const,
               local: true,
             })),
+            getAgentInstrMcpAdapter: vi.fn(() => agentInstrMcpAdapter),
             waitForControlFrontend: vi.fn(async () => {}),
             checkStation: vi.fn(async () => ({
               checkedAt: new Date().toISOString(),
