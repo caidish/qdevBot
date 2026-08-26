@@ -410,7 +410,7 @@ const CAPABILITY_SANDBOX_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
-const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib, importlib.util, json, math, os, pathlib, re, stat, sys
+export const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib, importlib.util, json, math, os, pathlib, re, stat, sys
 
 try:
     import fcntl

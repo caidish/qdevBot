@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
+import { CAPABILITY_WORKER } from "../../src/desktop/station-driver-capability-service.js";
 import { suitePython } from "./suite-python.js";
 
 const roots: string[] = [];
@@ -13,7 +15,7 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform !== "win32")("Windows capability sandbox host", () => {
-  it("launches the exact selected Python inside the AppContainer job with bounded stdio", () => {
+  it("runs the real capability worker protocol inside the AppContainer job", () => {
     const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-windows-sandbox-probe-")));
     roots.push(runRoot);
     const pythonPath = suitePython();
@@ -46,6 +48,34 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       stderr: "",
       stdout: "{\"prepared\":true}\r\n",
     });
+    const workerPath = join(runRoot, "capability-worker.py");
+    const sourcePath = join(runRoot, "sandbox_probe.py");
+    const requestPath = join(runRoot, "request.json");
+    const source = [
+      "from qcodes.instrument import Instrument",
+      "class SandboxProbe(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='reading')",
+      "",
+    ].join("\n");
+    writeFileSync(workerPath, CAPABILITY_WORKER, "utf8");
+    writeFileSync(sourcePath, source, "utf8");
+    writeFileSync(requestPath, `${JSON.stringify({
+      artifactKind: "source",
+      sourcePath,
+      sourceSha256: createHash("sha256").update(source).digest("hex"),
+      moduleName: "sandbox_probe",
+      className: "SandboxProbe",
+      qcodesVersion: "0.56.0",
+      sitePackages,
+      allowedReadRoots: [runRoot, layout.prefixRealPath, layout.managedBasePrefixRealPath ?? layout.prefixRealPath],
+      constructorArguments: { name: "probe" },
+      maxDepth: 8,
+      maxItems: 2_048,
+      maxOutputBytes: 2 * 1024 * 1024,
+      maxSourceBytes: 512 * 1024,
+    })}\n`, "utf8");
     const result = spawnSync(hostPath, [
       "--run-root", runRoot,
       "--runtime-root", layout.prefixRealPath,
@@ -53,8 +83,7 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       "--timeout-ms", "5000",
       "--",
       layout.executableRealPath,
-      "-I", "-S", "-B", "-c",
-      `import os, sys\nsys.path[:0] = ${JSON.stringify(sitePackages)}\nimport qcodes\nfrom qcodes.utils.path_helpers import get_qcodes_user_path\nassert os.path.normcase(os.path.abspath(get_qcodes_user_path())) == os.path.normcase(os.path.join(os.getcwd(), '.qcodes'))\nprint('sandbox-host-ok')`,
+      "-I", "-S", "-B", workerPath, requestPath,
     ], {
       cwd: runRoot,
       encoding: "utf8",
@@ -80,13 +109,19 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       signal: result.signal,
       status: result.status,
       stderr: result.stderr,
-      stdout: result.stdout,
     }).toEqual({
       error: undefined,
       signal: null,
       status: 0,
       stderr: "",
-      stdout: "sandbox-host-ok\r\n",
+    });
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({
+      qcodesVersion: "0.56.0",
+      instrumentInstantiated: true,
+      snapshotUpdateFalse: true,
+      failureCode: undefined,
+      attempts: [],
+      parameters: [expect.objectContaining({ path: "reading", name: "reading" })],
     });
     expect(existsSync(join(runRoot, ".qcodes"))).toBe(false);
   }, 240_000);
