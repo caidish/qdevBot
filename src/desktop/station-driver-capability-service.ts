@@ -1952,6 +1952,7 @@ export class DesktopStationDriverCapabilityService {
           PYTHONDONTWRITEBYTECODE: "1",
           PYTHONNOUSERSITE: "1",
           ...(process.platform === "win32" ? {
+            LOCALAPPDATA: process.env.LOCALAPPDATA,
             SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
             WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
           } : {}),
