@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type {
@@ -288,8 +289,10 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       qcodesVersion: "0.56.0",
       externalIoAllowed: false,
       sandbox: {
-        providerId: "qdevbot.macos-seatbelt",
-        sandboxExecutablePath: "/usr/bin/sandbox-exec",
+        providerId: process.platform === "win32" ? "qdevbot.windows-appcontainer-job" : "qdevbot.macos-seatbelt",
+        sandboxExecutablePath: process.platform === "win32"
+          ? expect.stringMatching(/qdevbot-windows-sandbox-host\.exe$/i)
+          : "/usr/bin/sandbox-exec",
         sandboxExecutableSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
         policySha256: expect.stringMatching(/^[a-f0-9]{64}$/),
         workerSha256: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -560,7 +563,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
   }, 60_000);
 
   it("relies on the attested OS sandbox to deny raw ctypes file, TTY, socket and IOKit access while scrubbing env and FDs", async () => {
-    const source = [
+    const posixSource = [
       "import ctypes, errno, os",
       "from qcodes.instrument import Instrument",
       "class ProbeInstrument(Instrument):",
@@ -606,8 +609,69 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       "        self.add_parameter(name='sandbox_observed')",
       "",
     ].join("\n");
-
-    const inventory = await service().inspect(inspection(source));
+    const outsideRoot = tempRoot("qdevbot-capability-outside-");
+    const outsideFile = join(outsideRoot, "current-user-readable.txt");
+    writeFileSync(outsideFile, "sandbox must not read this\n", "utf8");
+    const listener = createServer(() => {});
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      listener.once("error", rejectPromise);
+      listener.listen(0, "127.0.0.1", () => resolvePromise());
+    });
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Windows sandbox test listener did not bind TCP.");
+    const windowsSource = [
+      "import ctypes, errno, os",
+      "from qcodes.instrument import Instrument",
+      "class ProbeInstrument(Instrument):",
+      "    def __init__(self, name, **kwargs):",
+      "        assert all(key not in os.environ for key in ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CONDA_PREFIX', 'PYTHONPATH'))",
+      "        try:",
+      "            os.fstat(4)",
+      "        except OSError as error:",
+      "            assert error.errno == errno.EBADF",
+      "        else:",
+      "            raise RuntimeError('inherited fd 4')",
+      "        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)",
+      "        kernel32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]",
+      "        kernel32.CreateFileW.restype = ctypes.c_void_p",
+      `        outside = kernel32.CreateFileW(${JSON.stringify(outsideFile)}, 0x80000000, 7, None, 3, 0, None)`,
+      "        assert outside == ctypes.c_void_p(-1).value and ctypes.get_last_error() == 5",
+      `        device = kernel32.CreateFileW(${JSON.stringify("\\\\.\\PhysicalDrive0")}, 0x80000000, 7, None, 3, 0, None)`,
+      "        assert device == ctypes.c_void_p(-1).value and ctypes.get_last_error() == 5",
+      "        kernel32.WinExec.argtypes = [ctypes.c_char_p, ctypes.c_uint32]",
+      "        kernel32.WinExec.restype = ctypes.c_uint32",
+      "        assert kernel32.WinExec(b'C:\\\\Windows\\\\System32\\\\cmd.exe /d /c exit 0', 0) <= 31",
+      "        ws2 = ctypes.WinDLL('ws2_32', use_last_error=True)",
+      "        startup = (ctypes.c_ubyte * 512)()",
+      "        assert ws2.WSAStartup(0x0202, ctypes.byref(startup)) == 0",
+      "        ws2.socket.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]",
+      "        ws2.socket.restype = ctypes.c_size_t",
+      "        raw_socket = ws2.socket(2, 1, 6)",
+      "        if raw_socket != ctypes.c_size_t(-1).value:",
+      "            class SockaddrIn(ctypes.Structure):",
+      "                _fields_ = [('sin_family', ctypes.c_ushort), ('sin_port', ctypes.c_ushort), ('sin_addr', ctypes.c_uint32), ('sin_zero', ctypes.c_char * 8)]",
+      "            ws2.htons.argtypes = [ctypes.c_ushort]",
+      "            ws2.htons.restype = ctypes.c_ushort",
+      "            ws2.inet_addr.argtypes = [ctypes.c_char_p]",
+      "            ws2.inet_addr.restype = ctypes.c_uint32",
+      `            target = SockaddrIn(2, ws2.htons(${address.port}), ws2.inet_addr(b'127.0.0.1'), b'\\0' * 8)`,
+      "            ws2.connect.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int]",
+      "            ws2.connect.restype = ctypes.c_int",
+      "            assert ws2.connect(raw_socket, ctypes.byref(target), ctypes.sizeof(target)) == -1 and ws2.WSAGetLastError() == 10013",
+      "            ws2.closesocket(raw_socket)",
+      "        else:",
+      "            assert ws2.WSAGetLastError() == 10013",
+      "        ws2.WSACleanup()",
+      "        super().__init__(name, **kwargs)",
+      "        self.add_parameter(name='sandbox_observed')",
+      "",
+    ].join("\n");
+    let inventory;
+    try {
+      inventory = await service().inspect(inspection(process.platform === "win32" ? windowsSource : posixSource));
+    } finally {
+      await new Promise<void>((resolvePromise) => listener.close(() => resolvePromise()));
+    }
 
     expect(inventory.observationStatus).toBe("observed");
     expect(inventory.instrumentInstantiated).toBe(true);

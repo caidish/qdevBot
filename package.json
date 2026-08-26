@@ -9,7 +9,7 @@
     "qdevbot": "dist/cli.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node desktop/native/build-windows-sandbox-host.mjs",
     "dev": "tsc --watch",
     "start": "node dist/cli.js",
     "test": "vitest run",

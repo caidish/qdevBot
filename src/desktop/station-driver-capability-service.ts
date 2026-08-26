@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   DesktopInstalledPackageDriverAuthority,
   DesktopRuntimeFingerprint,
@@ -41,7 +42,23 @@ const PARAMETER_PATH_PATTERN = /^(?:[A-Za-z_]\w*(?:\[\d+\])*)(?:\.[A-Za-z_]\w*(?
 const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*\S|:\/\/[^/@\s]+:[^/@\s]+@/i;
 const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
-const sandboxExecutableAttestations = new Map<string, string>();
+const WINDOWS_SANDBOX_PROVIDER = "qdevbot.windows-appcontainer-job" as const;
+const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/1" as const;
+const WINDOWS_SANDBOX_POLICY = [
+  WINDOWS_SANDBOX_POLICY_REVISION,
+  "appcontainer-capabilities:none",
+  "job-active-process-limit:1",
+  "job-kill-on-close:true",
+  "job-ui-restrictions:all",
+  "inherited-handles:stdio-only",
+].join("\n");
+type CapabilitySandboxProvider = "qdevbot.macos-seatbelt" | typeof WINDOWS_SANDBOX_PROVIDER;
+interface CapabilitySandboxAttestation {
+  providerId: CapabilitySandboxProvider;
+  executableSha256: string;
+  policySha256: string;
+}
+const sandboxExecutableAttestations = new Map<string, CapabilitySandboxAttestation>();
 
 function materializeFrozenCapabilityAssets(value: unknown, runRoot: string): unknown {
   if (Array.isArray(value)) return value.map((child) => materializeFrozenCapabilityAssets(child, runRoot));
@@ -127,7 +144,7 @@ export interface DesktopStationDriverCapabilityInventoryV1 {
   structuredInstrumentSha256: string;
   instrumentName: string;
   sandbox: {
-    providerId: "qdevbot.macos-seatbelt";
+    providerId: CapabilitySandboxProvider;
     sandboxExecutablePath: string;
     sandboxExecutableSha256: string;
     policySha256: string;
@@ -321,7 +338,7 @@ interface NormalizedInspection {
   instrument: DesktopStructuredStationV1["instruments"][number];
   structuredInstrumentSha256: string;
   constructorArguments: Record<string, unknown>;
-  sandboxExecutableSha256: string;
+  sandboxAttestation: CapabilitySandboxAttestation;
 }
 
 interface NormalizedInstalledPackageInspection {
@@ -334,7 +351,7 @@ interface NormalizedInstalledPackageInspection {
   structuredInstrumentSha256: string;
   constructorArguments: Record<string, unknown>;
   moduleSourcePath: string;
-  sandboxExecutableSha256: string;
+  sandboxAttestation: CapabilitySandboxAttestation;
 }
 
 type NormalizedCapabilityInspection = NormalizedInspection | NormalizedInstalledPackageInspection;
@@ -764,10 +781,67 @@ function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function attestSandboxExecutable(path: string): string {
+function defaultSandboxExecutable(): string {
+  if (process.platform !== "win32") return DEFAULT_SANDBOX_EXECUTABLE;
+  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    join(moduleDirectory, "qdevbot-windows-sandbox-host.exe"),
+    resolve(moduleDirectory, "../../dist/desktop/qdevbot-windows-sandbox-host.exe"),
+  ];
+  return candidates.find(existsSync) ?? candidates[0]!;
+}
+
+function attestSandboxExecutable(path: string): CapabilitySandboxAttestation {
   const existing = sandboxExecutableAttestations.get(path);
   if (existing) return existing;
-  if (!statSync(path).isFile()) throw new Error("Station capability sandbox executable is unavailable.");
+  const named = lstatSync(path);
+  if (!named.isFile() || named.isSymbolicLink() || realpathSync(path) !== path) {
+    throw new Error("Station capability sandbox executable is unavailable or unsafe.");
+  }
+  const digest = sha256(readFileSync(path));
+  if (process.platform === "win32") {
+    let evidence: unknown;
+    try {
+      evidence = JSON.parse(readFileSync(`${path}.attestation.json`, "utf8"));
+    } catch {
+      throw new Error("Station capability Windows sandbox build attestation is unavailable.");
+    }
+    if (
+      !evidence || typeof evidence !== "object" || Array.isArray(evidence) ||
+      Object.keys(evidence).sort().join(",") !== "executableSha256,policyRevision,providerId,schemaVersion,sourceSha256" ||
+      (evidence as Record<string, unknown>).schemaVersion !== 1 ||
+      (evidence as Record<string, unknown>).providerId !== WINDOWS_SANDBOX_PROVIDER ||
+      (evidence as Record<string, unknown>).policyRevision !== WINDOWS_SANDBOX_POLICY_REVISION ||
+      (evidence as Record<string, unknown>).executableSha256 !== digest ||
+      !SHA256_PATTERN.test(String((evidence as Record<string, unknown>).sourceSha256 ?? ""))
+    ) throw new Error("Station capability Windows sandbox build attestation failed.");
+    const selfTest = spawnSync(path, ["--self-test"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let reported: unknown;
+    try {
+      reported = JSON.parse(selfTest.stdout.trim());
+    } catch {
+      throw new Error("Station capability Windows sandbox self-test failed.");
+    }
+    if (
+      selfTest.status !== 0 || selfTest.stderr !== "" || !reported || typeof reported !== "object" || Array.isArray(reported) ||
+      Object.keys(reported).sort().join(",") !== "appContainerSid,policyRevision,providerId" ||
+      (reported as Record<string, unknown>).providerId !== WINDOWS_SANDBOX_PROVIDER ||
+      (reported as Record<string, unknown>).policyRevision !== WINDOWS_SANDBOX_POLICY_REVISION ||
+      !/^S-1-15-2(?:-\d+)+$/.test(String((reported as Record<string, unknown>).appContainerSid ?? ""))
+    ) throw new Error("Station capability Windows sandbox self-test failed.");
+    const attestation = {
+      providerId: WINDOWS_SANDBOX_PROVIDER,
+      executableSha256: digest,
+      policySha256: sha256(WINDOWS_SANDBOX_POLICY),
+    } satisfies CapabilitySandboxAttestation;
+    sandboxExecutableAttestations.set(path, attestation);
+    return attestation;
+  }
   try {
     execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", path], {
       encoding: "utf8",
@@ -788,9 +862,13 @@ function attestSandboxExecutable(path: string): string {
   } catch {
     throw new Error("Station capability sandbox executable attestation failed.");
   }
-  const digest = sha256(readFileSync(path));
-  sandboxExecutableAttestations.set(path, digest);
-  return digest;
+  const attestation = {
+    providerId: "qdevbot.macos-seatbelt",
+    executableSha256: digest,
+    policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+  } satisfies CapabilitySandboxAttestation;
+  sandboxExecutableAttestations.set(path, attestation);
+  return attestation;
 }
 
 function within(path: string, root: string): boolean {
@@ -1097,7 +1175,7 @@ export class DesktopStationDriverCapabilityService {
   private readonly observedPackageInventories = new Map<string, DesktopInstalledPackageDriverCapabilityInventoryV1>();
 
   constructor(options: DesktopStationDriverCapabilityServiceOptions = {}) {
-    this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
+    this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? defaultSandboxExecutable());
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.maxDepth = options.maxDepth ?? 8;
     this.maxItems = options.maxItems ?? 2_048;
@@ -1573,7 +1651,7 @@ export class DesktopStationDriverCapabilityService {
       constructorArguments[entry.name] = stationValueToPlain(entry.value);
     }
     const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
-    const sandboxExecutableSha256 = attestSandboxExecutable(this.sandboxExecutablePath);
+    const sandboxAttestation = attestSandboxExecutable(this.sandboxExecutablePath);
     return {
       input,
       pythonRealPath,
@@ -1583,7 +1661,7 @@ export class DesktopStationDriverCapabilityService {
       instrument,
       structuredInstrumentSha256: sha256(canonicalJson(instrument)),
       constructorArguments,
-      sandboxExecutableSha256,
+      sandboxAttestation,
     };
   }
 
@@ -1678,7 +1756,7 @@ export class DesktopStationDriverCapabilityService {
       sha256(readFileSync(moduleSourcePath)) !== authority.moduleSourceSha256
     ) throw new Error("Installed package module no longer matches its reviewed authority.");
     const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
-    const sandboxExecutableSha256 = attestSandboxExecutable(this.sandboxExecutablePath);
+    const sandboxAttestation = attestSandboxExecutable(this.sandboxExecutablePath);
     return {
       input,
       pythonRealPath,
@@ -1689,7 +1767,7 @@ export class DesktopStationDriverCapabilityService {
       structuredInstrumentSha256: sha256(canonicalJson(instrument)),
       constructorArguments,
       moduleSourcePath,
-      sandboxExecutableSha256,
+      sandboxAttestation,
     };
   }
 
@@ -1793,28 +1871,46 @@ export class DesktopStationDriverCapabilityService {
     | { kind: "completed"; code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string }
     | { kind: "timeout" | "overflow" | "unavailable" }
   > {
-    const args = [
-      "-f", profilePath,
-      "-D", `PYTHON_REAL=${normalized.pythonRealPath}`,
-      "-D", `RUNTIME_ROOT=${normalized.runtimeRoot}`,
-      "-D", `BASE_RUNTIME_ROOT=${normalized.baseRuntimeRoot}`,
-      "-D", `RUN_ROOT=${runRoot}`,
-      normalized.pythonRealPath,
-      "-I", "-S", "-B", workerPath, requestPath,
-    ];
+    const args = process.platform === "win32"
+      ? [
+          "--run-root", runRoot,
+          "--runtime-root", normalized.runtimeRoot,
+          "--base-runtime-root", normalized.baseRuntimeRoot,
+          "--timeout-ms", String(this.timeoutMs),
+          "--",
+          normalized.pythonRealPath,
+          "-I", "-S", "-B", workerPath, requestPath,
+        ]
+      : [
+          "-f", profilePath,
+          "-D", `PYTHON_REAL=${normalized.pythonRealPath}`,
+          "-D", `RUNTIME_ROOT=${normalized.runtimeRoot}`,
+          "-D", `BASE_RUNTIME_ROOT=${normalized.baseRuntimeRoot}`,
+          "-D", `RUN_ROOT=${runRoot}`,
+          normalized.pythonRealPath,
+          "-I", "-S", "-B", workerPath, requestPath,
+        ];
     return new Promise((resolvePromise) => {
       const child = spawn(this.sandboxExecutablePath, args, {
         cwd: runRoot,
         shell: false,
         env: {
           HOME: runRoot,
+          USERPROFILE: runRoot,
+          TEMP: runRoot,
+          TMP: runRoot,
           TMPDIR: runRoot,
           LANG: "C",
           LC_ALL: "C",
           PYTHONDONTWRITEBYTECODE: "1",
           PYTHONNOUSERSITE: "1",
+          ...(process.platform === "win32" ? {
+            SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
+            WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
+          } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       });
       let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
       let stderr: Buffer<ArrayBufferLike> = Buffer.alloc(0);
@@ -1883,14 +1979,14 @@ export class DesktopStationDriverCapabilityService {
       structuredInstrumentSha256: normalized.structuredInstrumentSha256,
       instrumentName: normalized.instrument.name,
       sandbox: {
-        providerId: "qdevbot.macos-seatbelt" as const,
+        providerId: normalized.sandboxAttestation.providerId,
         sandboxExecutablePath: this.sandboxExecutablePath,
-        sandboxExecutableSha256: normalized.sandboxExecutableSha256,
-        policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+        sandboxExecutableSha256: normalized.sandboxAttestation.executableSha256,
+        policySha256: normalized.sandboxAttestation.policySha256,
         workerSha256: sha256(CAPABILITY_WORKER),
         attested: true as const,
       },
-      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      policySha256: normalized.sandboxAttestation.policySha256,
       workerSha256: sha256(CAPABILITY_WORKER),
       limits: {
         timeoutMs: this.timeoutMs,
@@ -1916,14 +2012,14 @@ export class DesktopStationDriverCapabilityService {
       structuredInstrumentSha256: normalized.structuredInstrumentSha256,
       instrumentName: normalized.instrument.name,
       sandbox: {
-        providerId: "qdevbot.macos-seatbelt",
+        providerId: normalized.sandboxAttestation.providerId,
         sandboxExecutablePath: this.sandboxExecutablePath,
-        sandboxExecutableSha256: normalized.sandboxExecutableSha256,
-        policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+        sandboxExecutableSha256: normalized.sandboxAttestation.executableSha256,
+        policySha256: normalized.sandboxAttestation.policySha256,
         workerSha256: sha256(CAPABILITY_WORKER),
         attested: true,
       },
-      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      policySha256: normalized.sandboxAttestation.policySha256,
       workerSha256: sha256(CAPABILITY_WORKER),
       observedAt: new Date().toISOString(),
       observationStatus: observationSucceeded ? "observed" : "failed",
@@ -1957,10 +2053,10 @@ export class DesktopStationDriverCapabilityService {
     const suggestedParameterPaths = observation.parameters.map((parameter) => parameter.path).sort();
     const allowedParameterPaths: string[] = [];
     const sandbox = {
-      providerId: "qdevbot.macos-seatbelt" as const,
+      providerId: normalized.sandboxAttestation.providerId,
       sandboxExecutablePath: this.sandboxExecutablePath,
-      sandboxExecutableSha256: normalized.sandboxExecutableSha256,
-      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      sandboxExecutableSha256: normalized.sandboxAttestation.executableSha256,
+      policySha256: normalized.sandboxAttestation.policySha256,
       workerSha256: sha256(CAPABILITY_WORKER),
       attested: true as const,
     };
@@ -2007,7 +2103,7 @@ export class DesktopStationDriverCapabilityService {
       structuredInstrumentSha256: normalized.structuredInstrumentSha256,
       instrumentName: normalized.instrument.name,
       sandbox,
-      policySha256: sha256(CAPABILITY_SANDBOX_PROFILE),
+      policySha256: normalized.sandboxAttestation.policySha256,
       workerSha256: sha256(CAPABILITY_WORKER),
       observedAt: new Date().toISOString(),
       observationStatus: observationSucceeded ? "observed" : "failed",
