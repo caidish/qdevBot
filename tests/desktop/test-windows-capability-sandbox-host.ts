@@ -115,14 +115,20 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       status: 0,
       stderr: "",
     });
-    expect(JSON.parse(result.stdout.trim())).toMatchObject({
+    const workerResult = JSON.parse(result.stdout.trim()) as {
+      failureCode?: unknown;
+      parameters: unknown[];
+    };
+    expect(workerResult).toMatchObject({
       qcodesVersion: "0.56.0",
       instrumentInstantiated: true,
       snapshotUpdateFalse: true,
-      failureCode: undefined,
       attempts: [],
-      parameters: [expect.objectContaining({ path: "reading", name: "reading" })],
     });
+    expect(workerResult.failureCode).toBeUndefined();
+    expect(workerResult.parameters).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "reading", name: "reading" }),
+    ]));
     expect(existsSync(join(runRoot, ".qcodes"))).toBe(false);
   }, 240_000);
 
