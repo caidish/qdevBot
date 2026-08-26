@@ -20,8 +20,11 @@ function helperBinary(): string {
   const directory = mkdtempSync(join(tmpdir(), "qdevbot-windows-first-frame-"));
   const executable = join(directory, "qdevbot-windows-first-frame.exe");
   const references = [
-    "System.Drawing.dll", "System.Web.Extensions.dll", "UIAutomationClient.dll", "UIAutomationTypes.dll",
-  ].map(windowsFrameworkAssemblyPath);
+    "System.Drawing.dll",
+    "System.Web.Extensions.dll",
+    windowsFrameworkAssemblyPath("UIAutomationClient.dll"),
+    windowsFrameworkAssemblyPath("UIAutomationTypes.dll"),
+  ];
   execFileSync(compiler, [
     "/nologo", "/optimize+", "/target:exe", "/platform:x64",
     ...references.map((reference) => `/reference:${reference}`),

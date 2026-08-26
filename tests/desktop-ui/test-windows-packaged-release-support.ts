@@ -29,7 +29,9 @@ function compile(source: string, references: string[]): string {
   const output = join(root, "helper.exe");
   execFileSync(compiler, [
     "/nologo", "/optimize+", "/target:exe", "/platform:x64",
-    ...references.map((reference) => `/reference:${windowsFrameworkAssemblyPath(reference)}`),
+    ...references.map((reference) => `/reference:${reference.startsWith("UIAutomation")
+      ? windowsFrameworkAssemblyPath(reference)
+      : reference}`),
     `/out:${output}`,
     source,
   ], { encoding: "utf8", stdio: "pipe", timeout: 60_000 });
