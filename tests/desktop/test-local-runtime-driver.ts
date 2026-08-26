@@ -58,6 +58,7 @@ import {
   writeRecoveringFailureFakeJupyterRuntime,
   writeSelfInvalidatingFakeJupyterRuntime,
 } from "./fake-jupyter-runtime-support.js";
+import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 const roots: string[] = [];
 
@@ -1788,10 +1789,8 @@ function expectProjectServerInternalsPreserved(
 }
 
 function writeConfigConsumingJupyterRuntime(root: string): { pythonPath: string; spawnLedgerPath: string } {
-  const pythonPath = join(root, "fake-jupyter-runtime.cjs");
   const spawnLedgerPath = join(root, "fake-jupyter-spawns.jsonl");
-  writeFileSync(pythonPath, [
-    `#!${process.execPath}`,
+  const pythonPath = writeFakeInterpreter(root, "fake-jupyter-runtime", [
     "const crypto = require('node:crypto');",
     "const fs = require('node:fs');",
     `const spawnLedgerPath = ${JSON.stringify(spawnLedgerPath)};`,
@@ -1832,7 +1831,7 @@ function writeConfigConsumingJupyterRuntime(root: string): { pythonPath: string;
     "process.on('SIGINT', stop);",
     "setInterval(() => {}, 1000);",
     "",
-  ].join("\n"), { mode: 0o700 });
+  ].join("\n"));
   return { pythonPath, spawnLedgerPath };
 }
 

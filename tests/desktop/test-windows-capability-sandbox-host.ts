@@ -18,6 +18,10 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
     roots.push(runRoot);
     const pythonPath = suitePython();
     const layout = resolveSelectedPythonLayout(pythonPath);
+    const sitePackages = [
+      join(layout.prefixRealPath, "Lib", "site-packages"),
+      join(layout.managedBasePrefixRealPath ?? layout.prefixRealPath, "Lib", "site-packages"),
+    ];
     const hostPath = resolve("dist/desktop/qdevbot-windows-sandbox-host.exe");
     const preparation = spawnSync(hostPath, [
       "--prepare-runtime",
@@ -49,7 +53,8 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       "--timeout-ms", "5000",
       "--",
       layout.executableRealPath,
-      "-I", "-S", "-B", "-c", "print('sandbox-host-ok')",
+      "-I", "-S", "-B", "-c",
+      `import sys\nsys.path[:0] = ${JSON.stringify(sitePackages)}\nimport qcodes\nprint('sandbox-host-ok')`,
     ], {
       cwd: runRoot,
       encoding: "utf8",

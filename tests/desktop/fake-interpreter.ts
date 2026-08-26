@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -24,14 +24,123 @@ import { join } from "node:path";
  * the array the shim writes is the array the product passed.
  */
 const CSC = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
+let cachedWindowsShim: Buffer | undefined;
 
-function shimSource(nodePath: string, scriptPath: string): string {
+function shimSource(nodePath: string): string {
   return `using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 
 static class QdevbotFakeInterpreter {
+  const uint CREATE_SUSPENDED = 0x00000004;
+  const uint CREATE_NO_WINDOW = 0x08000000;
+  const int JobObjectExtendedLimitInformation = 9;
+  const uint JobObjectLimitKillOnJobClose = 0x00002000;
+  const uint WaitObject0 = 0;
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct STARTUPINFO {
+    public int cb;
+    public IntPtr lpReserved;
+    public IntPtr lpDesktop;
+    public IntPtr lpTitle;
+    public int dwX;
+    public int dwY;
+    public int dwXSize;
+    public int dwYSize;
+    public int dwXCountChars;
+    public int dwYCountChars;
+    public int dwFillAttribute;
+    public int dwFlags;
+    public short wShowWindow;
+    public short cbReserved2;
+    public IntPtr lpReserved2;
+    public IntPtr hStdInput;
+    public IntPtr hStdOutput;
+    public IntPtr hStdError;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION {
+    public IntPtr hProcess;
+    public IntPtr hThread;
+    public int dwProcessId;
+    public int dwThreadId;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct IO_COUNTERS {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+  static extern void GetStartupInfoW(out STARTUPINFO startup);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CreateProcessW(string applicationName, StringBuilder commandLine,
+    IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
+    IntPtr environment, string currentDirectory, ref STARTUPINFO startup, out PROCESS_INFORMATION process);
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr job, int informationClass, IntPtr information, uint length);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint ResumeThread(IntPtr thread);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+
+  static void Require(bool result, string operation) {
+    if (!result) throw new Win32Exception(Marshal.GetLastWin32Error(), operation + " failed");
+  }
+
   static string Json(string value) {
     StringBuilder text = new StringBuilder("\\"");
     foreach (char item in value) {
@@ -44,19 +153,57 @@ static class QdevbotFakeInterpreter {
 
   static int Main(string[] arguments) {
     string argumentFile = Path.Combine(Path.GetTempPath(), "qdevbot-fake-argv-" + Guid.NewGuid().ToString("N") + ".json");
-    StringBuilder payload = new StringBuilder("[");
-    for (int index = 0; index < arguments.Length; index++) {
-      if (index > 0) payload.Append(',');
-      payload.Append(Json(arguments[index]));
+    IntPtr job = IntPtr.Zero;
+    IntPtr limitsPointer = IntPtr.Zero;
+    PROCESS_INFORMATION child = new PROCESS_INFORMATION();
+    bool childExited = false;
+    try {
+      StringBuilder payload = new StringBuilder("[");
+      for (int index = 0; index < arguments.Length; index++) {
+        if (index > 0) payload.Append(',');
+        payload.Append(Json(arguments[index]));
+      }
+      File.WriteAllText(argumentFile, payload.Append(']').ToString(), new UTF8Encoding(false));
+      Environment.SetEnvironmentVariable("QDEVBOT_FAKE_INTERPRETER_PID", Process.GetCurrentProcess().Id.ToString());
+
+      job = CreateJobObjectW(IntPtr.Zero, null);
+      if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObjectW failed");
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+      limits.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+      limitsPointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION)));
+      Marshal.StructureToPtr(limits, limitsPointer, false);
+      Require(SetInformationJobObject(job, JobObjectExtendedLimitInformation, limitsPointer,
+        (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))), "SetInformationJobObject");
+      STARTUPINFO startup;
+      GetStartupInfoW(out startup);
+      startup.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+      string scriptPath = Path.ChangeExtension(Assembly.GetExecutingAssembly().Location, ".js");
+      StringBuilder commandLine = new StringBuilder("\\"" + @"${nodePath}" + "\\" \\"" + scriptPath + "\\" \\"" + argumentFile + "\\"");
+      Require(CreateProcessW(@"${nodePath}", commandLine, IntPtr.Zero, IntPtr.Zero, true,
+        CREATE_SUSPENDED | CREATE_NO_WINDOW, IntPtr.Zero, Environment.CurrentDirectory, ref startup, out child), "CreateProcessW");
+      Require(AssignProcessToJobObject(job, child.hProcess), "AssignProcessToJobObject");
+      if (ResumeThread(child.hThread) == UInt32.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed");
+      if (WaitForSingleObject(child.hProcess, UInt32.MaxValue) != WaitObject0) {
+        throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject failed");
+      }
+      childExited = true;
+      uint exitCode;
+      Require(GetExitCodeProcess(child.hProcess, out exitCode), "GetExitCodeProcess");
+      return unchecked((int)exitCode);
+    } catch (Exception error) {
+      Console.Error.WriteLine("qdevbot fake interpreter host failed: " + error.Message);
+      return 125;
+    } finally {
+      if (child.hProcess != IntPtr.Zero && !childExited) {
+        TerminateProcess(child.hProcess, 125);
+        WaitForSingleObject(child.hProcess, 5000);
+      }
+      if (child.hThread != IntPtr.Zero) CloseHandle(child.hThread);
+      if (child.hProcess != IntPtr.Zero) CloseHandle(child.hProcess);
+      if (limitsPointer != IntPtr.Zero) Marshal.FreeHGlobal(limitsPointer);
+      if (job != IntPtr.Zero) CloseHandle(job);
+      try { File.Delete(argumentFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
-    File.WriteAllText(argumentFile, payload.Append(']').ToString(), new UTF8Encoding(false));
-    ProcessStartInfo start = new ProcessStartInfo(@"${nodePath}", "\\"" + @"${scriptPath}" + "\\" \\"" + argumentFile + "\\"");
-    start.UseShellExecute = false;
-    start.EnvironmentVariables["QDEVBOT_FAKE_INTERPRETER_PID"] = Process.GetCurrentProcess().Id.ToString();
-    Process child = Process.Start(start);
-    child.WaitForExit();
-    try { File.Delete(argumentFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-    return child.ExitCode;
   }
 }
 `;
@@ -80,12 +227,18 @@ export function writeFakeInterpreter(directory: string, name: string, body: stri
   if (!existsSync(CSC)) throw new Error(`A fake interpreter needs the .NET Framework compiler at ${CSC}.`);
   writeFileSync(scriptPath, [
     `const args = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));`,
+    `const qdevbotInnerPid = process.pid;`,
     `const shimPid = Number(process.env.QDEVBOT_FAKE_INTERPRETER_PID);`,
     `if (Number.isSafeInteger(shimPid) && shimPid > 0) Object.defineProperty(process, "pid", { value: shimPid });`,
     `process.argv = [process.execPath, __filename, ...args];`,
     body,
   ].join("\n"), "utf8");
-  writeFileSync(sourcePath, shimSource(process.execPath, scriptPath), "utf8");
-  execFileSync(CSC, ["/nologo", "/optimize+", "/target:exe", `/out:${executablePath}`, sourcePath], { stdio: "pipe" });
+  writeFileSync(sourcePath, shimSource(process.execPath), "utf8");
+  if (cachedWindowsShim) {
+    writeFileSync(executablePath, cachedWindowsShim);
+  } else {
+    execFileSync(CSC, ["/nologo", "/optimize+", "/target:exe", `/out:${executablePath}`, sourcePath], { stdio: "pipe" });
+    cachedWindowsShim = readFileSync(executablePath);
+  }
   return executablePath;
 }

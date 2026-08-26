@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 export interface FakeJupyterRuntime {
   pythonPath: string;
@@ -56,10 +57,57 @@ export type FakeRuntimeAttestationMode =
   | "analysisKernelJsonSha256";
 
 export function writeFakeJupyterRuntime(root: string): FakeJupyterRuntime {
-  const pythonPath = join(root, "fake-jupyter-python");
+  const pythonName = "fake-jupyter-python";
   const serverPath = join(root, "fake-jupyter-server.py");
   const spawnLedgerPath = join(root, "fake-jupyter-spawns.jsonl");
   const requestLedgerPath = join(root, "fake-jupyter-requests.jsonl");
+  if (process.platform === "win32") {
+    const pythonPath = writeFakeInterpreter(root, pythonName, [
+      "const crypto = require('node:crypto');",
+      "const fs = require('node:fs');",
+      "const http = require('node:http');",
+      "const path = require('node:path');",
+      `const spawnLedgerPath = ${JSON.stringify(spawnLedgerPath)};`,
+      `const requestLedgerPath = ${JSON.stringify(requestLedgerPath)};`,
+      "const configArgument = args.find((argument) => argument.startsWith('--config='));",
+      "if (!configArgument) {",
+      "  if (args.join(' ').includes('metadata.version')) process.stdout.write('[]\\n');",
+      "  else process.stdout.write('{\"prefix\":\"/usr\",\"paths\":[\"/usr/lib\"],\"external\":[]}\\n');",
+      "  process.exit(0);",
+      "}",
+      "const append = (target, value) => { fs.appendFileSync(target, JSON.stringify(value) + '\\n'); };",
+      "const configPath = configArgument.slice('--config='.length);",
+      "const configBytes = fs.readFileSync(configPath);",
+      "const config = configBytes.toString('utf8');",
+      "const assignment = (pattern) => { const match = config.match(pattern); return match ? JSON.parse(match[1]) : null; };",
+      "const port = Number(config.match(/^c\\.ServerApp\\.port = (\\d+)$/m)?.[1]);",
+      "const workspacePath = assignment(/^c\\.LabApp\\.workspaces_dir = (.+)$/m);",
+      "const settingsPath = assignment(/^c\\.LabApp\\.user_settings_dir = (.+)$/m);",
+      "const docManagerSettingsPath = settingsPath ? path.join(settingsPath, '@jupyterlab', 'docmanager-extension', 'plugin.jupyterlab-settings') : null;",
+      "const docManagerSettings = docManagerSettingsPath ? JSON.parse(fs.readFileSync(docManagerSettingsPath, 'utf8')) : null;",
+      "const runtimePath = path.dirname(configPath);",
+      "const kernelsPath = path.join(runtimePath, 'jupyter-path', 'kernels');",
+      "const jupyterRuntimePath = path.join(runtimePath, 'jupyter-runtime');",
+      "const analysisKernelJsonPath = path.join(kernelsPath, 'qdevbot-analysis', 'kernel.json');",
+      "const identity = (target) => { const value = fs.statSync(target, { bigint: true }); return { canonicalPath: fs.realpathSync(target), dev: value.dev.toString(), ino: value.ino.toString() }; };",
+      "const challenge = process.env.QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE;",
+      "const attestationFd = process.env.QDEVBOT_RUNTIME_ATTESTATION_FD;",
+      "if (challenge && attestationFd) {",
+      "  const attestation = { schemaVersion: 1, challenge, pid: process.pid, configSha256: crypto.createHash('sha256').update(configBytes).digest('hex'), runtimeIdentity: identity(runtimePath), configIdentity: identity(configPath), workspaceIdentity: identity(workspacePath), kernelsIdentity: identity(kernelsPath), jupyterRuntimeIdentity: identity(jupyterRuntimePath), analysisKernelJsonSha256: crypto.createHash('sha256').update(fs.readFileSync(analysisKernelJsonPath)).digest('hex') };",
+      "  fs.writeFileSync(Number(attestationFd), JSON.stringify(attestation) + '\\n');",
+      "}",
+      "append(spawnLedgerPath, { pid: process.pid, cwd: process.cwd(), configPath, configSha256: crypto.createHash('sha256').update(configBytes).digest('hex'), workspacePath, settingsPath, docManagerSettingsPath, docManagerSettings, runtimeIdentity: identity(runtimePath), configIdentity: identity(configPath), workspaceIdentity: identity(workspacePath), settingsIdentity: identity(settingsPath), docManagerSettingsIdentity: identity(docManagerSettingsPath) });",
+      "const server = http.createServer((request, response) => {",
+      "  append(requestLedgerPath, { pid: process.pid, method: request.method, path: request.url });",
+      "  if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{}'); return; }",
+      "  response.writeHead(204); response.end();",
+      "  if (request.method === 'POST' && request.url === '/api/shutdown') setImmediate(() => server.close(() => process.exit(0)));",
+      "});",
+      "server.listen(port, '127.0.0.1');",
+    ].join("\n"));
+    return { pythonPath, requestLedgerPath, spawnLedgerPath };
+  }
+  const pythonPath = join(root, pythonName);
   writeFileSync(serverPath, [
     "import hashlib, http.server, json, os, pathlib, re, sys, threading",
     `spawn_ledger = pathlib.Path(${JSON.stringify(spawnLedgerPath)})`,
@@ -174,7 +222,7 @@ export function writeBarrieredFakeJupyterRuntime(
   attestationMode: FakeRuntimeAttestationMode = "valid",
   holdAttestationEmission = false,
 ): BarrieredFakeJupyterRuntime {
-  const pythonPath = join(root, "barriered-fake-jupyter");
+  const pythonName = "barriered-fake-jupyter";
   const spawnLedgerPath = join(root, "barriered-fake-jupyter-spawns.jsonl");
   const requestLedgerPath = join(root, "barriered-fake-jupyter-requests.jsonl");
   const consumptionLedgerPath = join(root, "barriered-fake-jupyter-consumption.jsonl");
@@ -185,8 +233,7 @@ export function writeBarrieredFakeJupyterRuntime(
   const attestationReleasePath = join(root, "release-barriered-fake-jupyter-attestation");
   const attestationEmissionReleasePath = join(root, "release-barriered-fake-jupyter-attestation-emission");
   const spawnedPath = join(root, "barriered-fake-jupyter-spawned");
-  writeFileSync(pythonPath, [
-    `#!${process.execPath}`,
+  const pythonPath = writeFakeInterpreter(root, pythonName, [
     "const crypto = require('node:crypto');",
     "const fs = require('node:fs');",
     "const http = require('node:http');",
@@ -304,7 +351,7 @@ export function writeBarrieredFakeJupyterRuntime(
     "process.on('SIGTERM', () => process.exit(0));",
     "process.on('SIGINT', () => process.exit(0));",
     "",
-  ].join("\n"), { mode: 0o700 });
+  ].join("\n"));
   return {
     pythonPath,
     requestLedgerPath,
@@ -324,14 +371,13 @@ export function writeRecoveringFailureFakeJupyterRuntime(
   root: string,
   firstFailure: "exit-before-ready" | "readiness-timeout",
 ): RecoveringFailureFakeJupyterRuntime {
-  const pythonPath = join(root, `recovering-${firstFailure}-fake-jupyter`);
+  const pythonName = `recovering-${firstFailure}-fake-jupyter`;
   const spawnLedgerPath = join(root, `recovering-${firstFailure}-spawns.jsonl`);
   const requestLedgerPath = join(root, `recovering-${firstFailure}-requests.jsonl`);
   const invocationPath = join(root, `recovering-${firstFailure}-invocations`);
   const consumptionLedgerPath = join(root, `recovering-${firstFailure}-consumption.jsonl`);
   const attestationAuditPath = join(root, `recovering-${firstFailure}-attestation.jsonl`);
-  writeFileSync(pythonPath, [
-    `#!${process.execPath}`,
+  const pythonPath = writeFakeInterpreter(root, pythonName, [
     "const fs = require('node:fs');",
     "const http = require('node:http');",
     "const crypto = require('node:crypto');",
@@ -389,20 +435,20 @@ export function writeRecoveringFailureFakeJupyterRuntime(
     "  }",
     "}",
     "",
-  ].join("\n"), { mode: 0o700 });
+  ].join("\n"));
   return { pythonPath, requestLedgerPath, spawnLedgerPath, invocationPath, consumptionLedgerPath, attestationAuditPath };
 }
 
 export function writeSelfInvalidatingFakeJupyterRuntime(root: string): SelfInvalidatingFakeJupyterRuntime {
-  const pythonPath = join(root, "self-invalidating-fake-jupyter");
+  const pythonName = "self-invalidating-fake-jupyter";
+  const pythonPath = join(root, process.platform === "win32" ? `${pythonName}.exe` : pythonName);
   const parkedExecutablePath = join(root, "self-invalidating-fake-jupyter.validated");
   const validationSignalPath = join(root, "self-invalidating-validation.json");
   const validationJournalPath = join(root, "self-invalidating-validation.jsonl");
   const spawnLedgerPath = join(root, "self-invalidating-spawns.jsonl");
   const requestLedgerPath = join(root, "self-invalidating-requests.jsonl");
   const consumptionLedgerPath = join(root, "self-invalidating-consumption.jsonl");
-  writeFileSync(pythonPath, [
-    `#!${process.execPath}`,
+  const writtenPythonPath = writeFakeInterpreter(root, pythonName, [
     "const crypto = require('node:crypto');",
     "const fs = require('node:fs');",
     "const http = require('node:http');",
@@ -466,7 +512,8 @@ export function writeSelfInvalidatingFakeJupyterRuntime(root: string): SelfInval
     "process.on('SIGTERM', () => process.exit(0));",
     "process.on('SIGINT', () => process.exit(0));",
     "",
-  ].join("\n"), { mode: 0o700 });
+  ].join("\n"));
+  if (writtenPythonPath !== pythonPath) throw new Error("Fake Jupyter interpreter path changed unexpectedly.");
   return {
     pythonPath,
     parkedExecutablePath,

@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -94,6 +94,90 @@ describe("Windows Desktop platform boundaries", () => {
         pid: childPid,
       });
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("forwards Jupyter fd 3/4/5 channels through the native test interpreter", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-native-interpreter-fds-"));
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      const executable = writeFakeInterpreter(root, "fake-jupyter-runtime", [
+        "const fs = require('node:fs');",
+        "fs.writeFileSync(3, JSON.stringify({ outerPid: process.pid, innerPid: qdevbotInnerPid }) + '\\n');",
+        "const accepted = fs.readFileSync(4, 'utf8');",
+        "fs.writeFileSync(3, JSON.stringify({ accepted }) + '\\n');",
+        "const lifecycle = fs.createReadStream(null, { fd: 5, autoClose: false });",
+        "lifecycle.resume();",
+        "lifecycle.on('end', () => process.exit(0));",
+        "lifecycle.on('error', () => process.exit(2));",
+      ].join("\n"));
+      child = spawn(executable, [], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe", "pipe"] });
+      const output = child.stdio[3]!;
+      output.setEncoding("utf8");
+      let buffered = "";
+      const lines: string[] = [];
+      const waiters: Array<(line: string) => void> = [];
+      output.on("data", (chunk: string) => {
+        buffered += chunk;
+        for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+          const line = buffered.slice(0, newline).trim();
+          buffered = buffered.slice(newline + 1);
+          const waiter = waiters.shift();
+          if (waiter) waiter(line);
+          else lines.push(line);
+        }
+      });
+      const readLine = (): Promise<string> => lines.length > 0
+        ? Promise.resolve(lines.shift()!)
+        : new Promise((resolveLine) => waiters.push(resolveLine));
+
+      const identity = JSON.parse(await readLine()) as { outerPid: number; innerPid: number };
+      expect(identity.outerPid).toBe(child.pid);
+      expect(identity.innerPid).not.toBe(child.pid);
+      child.stdio[4]!.end("accepted\n");
+      expect(JSON.parse(await readLine())).toEqual({ accepted: "accepted\n" });
+      child.stdio[5]!.destroy();
+      const [code] = await once(child, "exit");
+      expect(code).toBe(0);
+    } finally {
+      if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("kills the inner test interpreter when the observed host is terminated", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-native-interpreter-job-"));
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      const evidencePath = join(root, "pids.json");
+      const executable = writeFakeInterpreter(root, "fake-jupyter-runtime", [
+        "const fs = require('node:fs');",
+        `fs.writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({ outerPid: process.pid, innerPid: qdevbotInnerPid }));`,
+        "setInterval(() => {}, 1000);",
+      ].join("\n"));
+      child = spawn(executable, [], { stdio: "ignore" });
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(evidencePath) && Date.now() < deadline) {
+        await new Promise<void>((resolveWait) => setTimeout(resolveWait, 25));
+      }
+      const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as { outerPid: number; innerPid: number };
+      expect(evidence.outerPid).toBe(child.pid);
+      expect(evidence.innerPid).not.toBe(child.pid);
+      child.kill("SIGKILL");
+      await once(child, "exit");
+      const exitDeadline = Date.now() + 5_000;
+      while (Date.now() < exitDeadline) {
+        try {
+          process.kill(evidence.innerPid, 0);
+          await new Promise<void>((resolveWait) => setTimeout(resolveWait, 25));
+        } catch {
+          break;
+        }
+      }
+      expect(() => process.kill(evidence.innerPid, 0)).toThrow();
+    } finally {
+      if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       rmSync(root, { recursive: true, force: true });
     }
   });
