@@ -1982,11 +1982,11 @@ export class DesktopStationDriverCapabilityService {
           TMPDIR: runRoot,
           LANG: "C",
           LC_ALL: "C",
-          QCODES_USER_PATH: join(runRoot, ".qcodes"),
           PYTHONDONTWRITEBYTECODE: "1",
           PYTHONNOUSERSITE: "1",
           ...(process.platform === "win32" ? {
             LOCALAPPDATA: process.env.LOCALAPPDATA,
+            QCODES_USER_PATH: ".\\.qcodes",
             SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
             WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
           } : {}),
