@@ -557,7 +557,7 @@ test("Windows process evidence accepts Electron children and a quoted managed Py
     observedPackageRootPids: [51],
     observedPackageOwnedPids: [51, 52, 53, 54],
     samples: [{ processes: [
-      { pid: 51, command: fixture.executable, packageOwned: true, packageExecutableRoot: true },
+      { pid: 51, command: `"${fixture.executable}"`, packageOwned: true, packageExecutableRoot: true },
       { pid: 52, command: `"${fixture.executable}" --type=renderer`, packageOwned: true, packageExecutableRoot: false },
       { pid: 53, command: `"${fixture.executable}" --mode desktop-supervisor`, packageOwned: true, packageExecutableRoot: false },
       { pid: 54, command: `"C:\\QDevBot\\runtime\\python.exe" -I -S -c import runpy; runpy.run_module("jupyter", run_name="__main__") lab --no-browser`, packageOwned: true, packageExecutableRoot: false },

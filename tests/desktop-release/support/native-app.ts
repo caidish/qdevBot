@@ -292,6 +292,14 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
 }
 
 function processExists(pid: number): boolean {
+  if (process.platform === "win32") {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
     const state = execFileSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" }).trim();
     return state.length > 0 && !state.startsWith("Z");

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { spawn, execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 const separator = process.argv.indexOf("--");
 if (separator !== 3 || process.argv.length < 5) {
@@ -24,18 +24,71 @@ if (!expectedPackageExecutable) {
   process.stderr.write("QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE is required for process observation\n");
   process.exit(2);
 }
+
+function windowsPowerShell() {
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  if (!systemRoot) throw new Error("SystemRoot is unavailable for Windows process observation");
+  const executable = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  if (!existsSync(executable)) throw new Error(`Windows PowerShell is unavailable: ${executable}`);
+  return executable;
+}
+
+function processRows() {
+  if (process.platform !== "win32") {
+    const output = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    return output.split("\n").flatMap((line) => {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
+      return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4], executable: null }] : [];
+    });
+  }
+
+  const script = [
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "@(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; executable = [string]$_.ExecutablePath; command = [string]$_.CommandLine } }) | ConvertTo-Json -Compress",
+  ].join("; ");
+  const output = execFileSync(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  }).trim();
+  const parsed = output ? JSON.parse(output) : [];
+  if (!Array.isArray(parsed)) throw new Error("Windows process observation did not return an array");
+  return parsed.flatMap((row) => Number.isInteger(row?.pid) && Number.isInteger(row?.ppid)
+    ? [{
+        pid: row.pid,
+        ppid: row.ppid,
+        uid: null,
+        executable: typeof row.executable === "string" ? row.executable : null,
+        command: typeof row.command === "string" ? row.command : "",
+      }]
+    : []);
+}
+
+function sameExecutable(candidate, expected) {
+  if (typeof candidate !== "string" || !candidate) return false;
+  return process.platform === "win32"
+    ? resolve(candidate).toLowerCase() === resolve(expected).toLowerCase()
+    : candidate === expected;
+}
+
+function commandLaunchesExecutable(command, expected) {
+  if (typeof command !== "string") return false;
+  if (process.platform !== "win32") return command === expected || command.startsWith(`${expected} `);
+  const normalizedCommand = command.toLowerCase();
+  const normalizedExpected = expected.toLowerCase();
+  return normalizedCommand === normalizedExpected
+    || normalizedCommand.startsWith(`${normalizedExpected} `)
+    || normalizedCommand === `"${normalizedExpected}"`
+    || normalizedCommand.startsWith(`"${normalizedExpected}" `);
+}
+
 function sample() {
-  let output;
+  let all;
   try {
-    output = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    all = processRows();
   } catch (error) {
     process.stderr.write(`process-tree sampling failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return;
   }
-  const all = output.split("\n").flatMap((line) => {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4] }] : [];
-  });
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
   const descendants = new Set([...observedOwnedPids].filter((pid) => all.some((row) => row.pid === pid)));
   for (;;) {
@@ -45,7 +98,8 @@ function sample() {
   }
   for (const pid of descendants) observedOwnedPids.add(pid);
   for (const row of all) {
-    if (row.command === expectedPackageExecutable || row.command.startsWith(`${expectedPackageExecutable} `)) {
+    if (sameExecutable(row.executable, expectedPackageExecutable)
+      || commandLaunchesExecutable(row.command, expectedPackageExecutable)) {
       observedPackageRootPids.add(row.pid);
       observedPackageOwnedPids.add(row.pid);
     }

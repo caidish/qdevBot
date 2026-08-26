@@ -267,7 +267,17 @@ export function verifyObservedProcessTree(evidence, packageEvidence, requiredCom
   const rows = evidence.samples.flatMap((sample) => Array.isArray(sample.processes) ? sample.processes : []);
   const executable = packageEvidence.executable;
   if (evidence.expectedPackageExecutable !== executable) fail("runner process observer was not bound to the attested packaged executable");
-  const packageRoots = rows.filter((row) => row.packageExecutableRoot === true && (row.command === executable || row.command?.startsWith(`${executable} `)));
+  const commandStartsExecutable = (command) => {
+    if (typeof command !== "string") return false;
+    if (packageEvidence.platform !== "win32") return command === executable || command.startsWith(`${executable} `);
+    const normalizedCommand = command.toLowerCase();
+    const normalizedExecutable = executable.toLowerCase();
+    return normalizedCommand === normalizedExecutable
+      || normalizedCommand.startsWith(`${normalizedExecutable} `)
+      || normalizedCommand === `"${normalizedExecutable}"`
+      || normalizedCommand.startsWith(`"${normalizedExecutable}" `);
+  };
+  const packageRoots = rows.filter((row) => row.packageExecutableRoot === true && commandStartsExecutable(row.command));
   if (packageRoots.length === 0) {
     fail("the packaged application executable was not observed in the runner-owned process tree");
   }
