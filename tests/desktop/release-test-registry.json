@@ -114,6 +114,7 @@
         "tests/desktop-ui/test-primary-workbench-source.ts",
         "tests/desktop-ui/test-workbench-csp-inventory.ts",
         "tests/desktop-ui/test-shell-prepare.ts",
+        "tests/desktop-ui/test-windows-authenticode.ts",
         "tests/desktop/release/test-native-release-support.ts",
         "tests/desktop/test-native-app-release-support.ts"
       ],

@@ -26,6 +26,11 @@ import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
 import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
+import {
+  authenticodeIsConfigured,
+  readAuthenticodeRequest,
+  signWindowsApplication,
+} from "./windows-authenticode.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -266,6 +271,20 @@ function packageDesktop(options, targetPlatform) {
   }
 
   const targetSlug = targetPlatform === "darwin" ? "macos" : "windows";
+  const authenticodeEnvironment = options.authenticodeEnvironment ?? process.env;
+  let requireAuthenticode = false;
+  let configuredAuthenticode = false;
+  if (targetPlatform === "win32") {
+    const requireAuthenticodeValue = options.requireAuthenticode === undefined
+      ? authenticodeEnvironment.QDEVBOT_REQUIRE_AUTHENTICODE
+      : options.requireAuthenticode ? "1" : "0";
+    if (requireAuthenticodeValue !== undefined && !new Set(["0", "1"]).has(requireAuthenticodeValue)) {
+      throw new Error("QDEVBOT_REQUIRE_AUTHENTICODE must be 0 or 1.");
+    }
+    requireAuthenticode = requireAuthenticodeValue === "1";
+    configuredAuthenticode = authenticodeIsConfigured(authenticodeEnvironment);
+    if (requireAuthenticode || configuredAuthenticode) readAuthenticodeRequest(authenticodeEnvironment);
+  }
 
   const runtimeBundlePath = resolve(
     options.managedRuntimeBundlePath
@@ -411,8 +430,15 @@ function packageDesktop(options, targetPlatform) {
   }
 
   const signApplication = options.signApplication
-    ?? (targetPlatform === "darwin" && options.runBuild === undefined ? signMacOSApplication : null);
-  if (signApplication) signApplication(appPath);
+    ?? (targetPlatform === "darwin" && options.runBuild === undefined
+      ? signMacOSApplication
+      : targetPlatform === "win32" && options.runBuild === undefined && (requireAuthenticode || configuredAuthenticode)
+        ? (path) => signWindowsApplication(path, { environment: authenticodeEnvironment })
+        : null);
+  const signingEvidence = signApplication?.(appPath) ?? null;
+  if (requireAuthenticode && signingEvidence?.status !== "verified") {
+    throw new Error("QDEVBOT_REQUIRE_AUTHENTICODE=1 requires verified Authenticode evidence from the package signer.");
+  }
 
   const manifest = {
     schemaVersion: 1,
@@ -451,11 +477,14 @@ function packageDesktop(options, targetPlatform) {
       nativeRuntimeSourceSha256: nativeRuntime.sha256,
       nativeRuntimePackagedSha256: packagedNativeRuntime.sha256,
     } : {}),
+    ...(targetPlatform === "win32" ? {
+      authenticode: signingEvidence?.status === "verified" ? signingEvidence : { schemaVersion: 1, status: "unsigned" },
+    } : {}),
     cleanMachineAttested: false,
     limitations: [
       `Current-host architecture only; no cross-architecture ${targetName} attestation.`,
       ...(targetPlatform === "win32" ? [
-        "Windows package signing has not been attested by this build step.",
+        ...(signingEvidence?.status === "verified" ? [] : ["Windows package signing has not been attested by this build step."]),
         "Native notifications stay inert until a Start Menu shortcut carries win32AppUserModelId."
           + " This package ships no installer, so nothing creates one: Windows then discards every toast"
           + " while Notification.isSupported() still reports true. Run desktop:install:windows-shortcut.",

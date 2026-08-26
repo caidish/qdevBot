@@ -324,6 +324,22 @@ describe("Windows Desktop platform boundaries", () => {
   it("keeps the Windows package entry host- and architecture-specific", () => {
     expect(() => packageWindows({ platform: "darwin", hostArch: "x64" })).toThrow(/requires Windows/i);
     expect(() => packageWindows({ platform: "win32", hostArch: "arm64" })).toThrow(/unsupported Windows architecture/i);
+    expect(() => packageWindows({
+      platform: "win32",
+      hostArch: "x64",
+      requireAuthenticode: true,
+      authenticodeEnvironment: {},
+    })).toThrow(/Authenticode signing requires/i);
+    expect(() => packageWindows({
+      platform: "win32",
+      hostArch: "x64",
+      authenticodeEnvironment: { QDEVBOT_REQUIRE_AUTHENTICODE: "yes" },
+    })).toThrow(/must be 0 or 1/i);
+    expect(() => packageWindows({
+      platform: "win32",
+      hostArch: "x64",
+      authenticodeEnvironment: { QDEVBOT_REQUIRE_AUTHENTICODE: "1" },
+    })).toThrow(/Authenticode signing requires/i);
   });
 
   // A Windows venv's Scripts\python.exe redirects to the base interpreter in a

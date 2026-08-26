@@ -57,6 +57,12 @@ jobs:
           echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
           echo "QDEVBOT_DESKTOP_PYTHON=$python_path" >> "$GITHUB_ENV"
 
+      - name: Verify L3 Python server import
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip check
+          python -c "from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
+
       - name: Install dependencies
         env:
           # @vscode/ripgrep resolves its prebuilt binary through the GitHub API;
@@ -84,6 +90,7 @@ jobs:
           tests/desktop/test-windows-platform-support.ts
           tests/desktop/test-windows-capability-sandbox-host.ts
           tests/desktop/test-windows-handle-filesystem.ts
+          tests/desktop-ui/test-windows-authenticode.ts
           tests/desktop/test-station-import-file.ts
           tests/desktop/test-no-follow-create.ts
           tests/desktop/test-raw-log-store.ts
