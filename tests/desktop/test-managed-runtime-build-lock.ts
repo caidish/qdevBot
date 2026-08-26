@@ -115,6 +115,7 @@ describe("managed runtime build lock", () => {
       "instrmcp==2.4.3",
       "ipykernel==6.31.0",
       "jupyterlab==4.6.2",
+      "pywin32==311; sys_platform == \"win32\"",
       "qcodes==0.56.0",
       "qmeasure==1.2.7",
       "split==2.0; sys_platform != \"win32\"",

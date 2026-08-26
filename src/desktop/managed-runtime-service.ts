@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { arch, homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { desktopRuntimeDistributions } from "./runtime-packages.js";
 import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
 
 export interface DesktopManagedRuntimeManifest {
@@ -63,7 +63,7 @@ interface ManagedRuntimeOptions {
   onProgress?: (progress: DesktopManagedRuntimeProgress) => void;
 }
 
-const REQUIRED_PACKAGES = DESKTOP_CORE_RUNTIME_DISTRIBUTIONS;
+const REQUIRED_PACKAGES = desktopRuntimeDistributions(platform());
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 
 function within(root: string, candidate: string): boolean {

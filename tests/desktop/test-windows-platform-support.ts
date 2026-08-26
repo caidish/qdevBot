@@ -8,6 +8,7 @@ import { createConnection, createServer } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { desktopSupervisorEndpoint as serverEndpoint } from "../../src/desktop/supervisor-server.js";
 import { pythonForEnvironment, windowsVenvBaseInterpreter } from "../../src/desktop/runtime-environment-service.js";
+import { desktopRuntimeDistributions } from "../../src/desktop/runtime-packages.js";
 import { desktopSupervisorEndpoint as bridgeEndpoint } from "../../desktop/extension/src/supervisor-bridge.js";
 import { __nativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { packageWindows } from "../../desktop/shell/package-macos.mjs";
@@ -18,6 +19,18 @@ import { authenticateWindowsNamedPipeClient } from "../../src/desktop/windows-na
 import { writeFakeInterpreter } from "./fake-interpreter.js";
 
 describe("Windows Desktop platform boundaries", () => {
+  it("requires pywin32 only for the Windows control runtime", () => {
+    expect(desktopRuntimeDistributions("win32")).toEqual([
+      "ipykernel",
+      "instrmcp",
+      "jupyterlab",
+      "qcodes",
+      "qmeasure",
+      "pywin32",
+    ]);
+    expect(desktopRuntimeDistributions("darwin")).not.toContain("pywin32");
+  });
+
   it("uses one deterministic Windows named-pipe endpoint in the server and extension", () => {
     const runtimeDirectory = "C:\\Users\\tester\\.qdevbot\\runtime\\desktop-supervisor";
     const endpoint = serverEndpoint(runtimeDirectory, "win32");

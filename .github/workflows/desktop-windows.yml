@@ -62,7 +62,7 @@ jobs:
         run: |
           python -m pip check
           python -c "from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
-          python -I -S -c "import pathlib, sys, sysconfig; sys.path.extend(str(pathlib.Path(sysconfig.get_path(name)).resolve()) for name in ('purelib', 'platlib')); from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
+          python -I -S -c "import os, pathlib, sys, sysconfig; site = pathlib.Path(sysconfig.get_path('purelib')).resolve(strict=True); imports = [site, site / 'win32', site / 'win32' / 'lib', site / 'Pythonwin']; dll = (site / 'pywin32_system32').resolve(strict=True); [path.resolve(strict=True) for path in imports]; sys.path.extend(str(path) for path in imports); qdevbot_dll_handles = [os.add_dll_directory(str(dll))]; from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
 
       - name: Install dependencies
         env:

@@ -21,7 +21,7 @@ import { sha256File } from "../shell/integrity.mjs";
 
 // Keep this distribution list aligned with src/desktop/runtime-packages.ts. This
 // module is plain ESM so the package builder can run before TypeScript is built.
-export const MANAGED_RUNTIME_DISTRIBUTIONS = [
+const MANAGED_RUNTIME_CORE_DISTRIBUTIONS = [
   "ipykernel",
   "instrmcp",
   "jupyterlab",
@@ -35,7 +35,16 @@ const MODULE_BY_DISTRIBUTION = {
   jupyterlab: "jupyterlab",
   qcodes: "qcodes",
   qmeasure: "measureit",
+  pywin32: "pywintypes",
 };
+
+export function managedRuntimeDistributions(targetPlatform = process.platform) {
+  return targetPlatform === "win32"
+    ? [...MANAGED_RUNTIME_CORE_DISTRIBUTIONS, "pywin32"]
+    : [...MANAGED_RUNTIME_CORE_DISTRIBUTIONS];
+}
+
+export const MANAGED_RUNTIME_DISTRIBUTIONS = managedRuntimeDistributions();
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 const MAX_FILES = 250_000;
 
@@ -140,7 +149,7 @@ function readRuntimeManifest(manifestPath, expectedPlatform, expectedArch) {
   }
   validateRuntimeRelativePath(manifest.archive, "Managed runtime archive");
   validateRuntimeRelativePath(manifest.pythonRelativePath, "Managed runtime Python path");
-  const versionNames = ["python", ...MANAGED_RUNTIME_DISTRIBUTIONS];
+  const versionNames = ["python", ...managedRuntimeDistributions(expectedPlatform)];
   if (Object.keys(manifest.versions).some((name) => !versionNames.includes(name))) {
     throw new Error("Managed runtime manifest contains an unsupported version attestation.");
   }
@@ -269,7 +278,9 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
   const canonicalRuntimeRoot = realpathSync(runtimeRoot);
   const script = [
     "import importlib.metadata as metadata, importlib.util, json, os, platform, sys",
-    `modules = ${JSON.stringify(MODULE_BY_DISTRIBUTION)}`,
+    `modules = ${JSON.stringify(Object.fromEntries(
+      managedRuntimeDistributions().map((name) => [name, MODULE_BY_DISTRIBUTION[name]]),
+    ))}`,
     "packages, modulePaths = {}, {}",
     "for distribution, module in modules.items():",
     "    packages[distribution] = metadata.version(distribution)",
@@ -349,7 +360,7 @@ export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
     if (probe.pythonVersion !== manifest.versions.python) {
       throw new Error(`Managed runtime python version mismatch: expected ${manifest.versions.python}, received ${probe.pythonVersion}.`);
     }
-    for (const name of MANAGED_RUNTIME_DISTRIBUTIONS) {
+    for (const name of managedRuntimeDistributions(expectedPlatform)) {
       if (probe.packages?.[name] !== manifest.versions[name]) {
         throw new Error(`Managed runtime ${name} version mismatch: expected ${manifest.versions[name]}, received ${probe.packages?.[name] ?? "missing"}.`);
       }

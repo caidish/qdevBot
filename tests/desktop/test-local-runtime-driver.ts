@@ -11,10 +11,13 @@ import {
   classifyReadingsAgainstBounds,
   captureFrozenStationExecutionPayload,
   declaredStationHealthQueries,
+  isolatedPythonModuleLauncher,
   LocalDesktopRuntimeDriver,
   type LocalDesktopRuntimeDriverOptions,
   matchesActiveCellFrontendSnapshot,
   normalizeQcodesParameterBounds,
+  type WindowsPywin32DistributionEvidence,
+  validateWindowsPywin32LaunchLayout,
   validateNotebookSaveStatus,
   writeKernelSpec,
 } from "../../src/desktop/local-runtime-driver.js";
@@ -1882,11 +1885,182 @@ async function stopFakeProjectServer(
   await driver.stopProjectServer();
 }
 
+function writeSyntheticPywin32Layout(
+  root: string,
+  pth = [
+    "# .pth file for the PyWin32 extensions",
+    "win32",
+    "win32\\lib",
+    "Pythonwin",
+    "import pywin32_bootstrap",
+    "",
+  ].join("\n"),
+): { sitePackages: string; evidence: WindowsPywin32DistributionEvidence } {
+  const sitePackages = join(root, "Lib", "site-packages");
+  const files = new Map<string, string>([
+    ["win32/lib/pywin32_bootstrap.py", "# verified bootstrap fixture\n"],
+    ["win32/lib/pywintypes.py", "VALUE = 'verified'\n"],
+    ["win32/win32api.pyd", "verified win32 extension\n"],
+    ["Pythonwin/pythonwin.py", "VALUE = 'verified'\n"],
+    ["pywin32_system32/pywintypes312.dll", "verified pywintypes dll\n"],
+    ["pywin32_system32/pythoncom312.dll", "verified pythoncom dll\n"],
+    ["pywin32.pth", pth],
+  ]);
+  for (const [relativePath, bytes] of files) {
+    const path = join(sitePackages, ...relativePath.split("/"));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, bytes, "utf8");
+  }
+  const distInfo = join(sitePackages, "pywin32-311.dist-info");
+  mkdirSync(distInfo, { recursive: true });
+  const evidenceFiles = [...files].map(([relativePath]) => {
+    const bytes = readFileSync(join(sitePackages, ...relativePath.split("/")));
+    return {
+      path: relativePath,
+      size: bytes.length,
+      sha256Base64Url: createHash("sha256").update(bytes).digest("base64url"),
+    };
+  });
+  const recordPath = join(distInfo, "RECORD");
+  writeFileSync(recordPath, `${evidenceFiles.map((file) => (
+    `${file.path},sha256=${file.sha256Base64Url},${file.size}`
+  )).join("\n")}\npywin32-311.dist-info/RECORD,,\n`, "utf8");
+  return {
+    sitePackages,
+    evidence: {
+      basePath: realpathSync(sitePackages),
+      recordPath: resolve(recordPath),
+      recordSha256: createHash("sha256").update(readFileSync(recordPath)).digest("hex"),
+      files: evidenceFiles,
+    },
+  };
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 describe("LocalDesktopRuntimeDriver validator projection", () => {
+  it("accepts only the exact hash-bound pywin32 import and DLL layout", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-layout-"));
+    roots.push(root);
+    const fixture = writeSyntheticPywin32Layout(root);
+
+    expect(validateWindowsPywin32LaunchLayout(root, [fixture.sitePackages], fixture.evidence, "3.12.12"))
+      .toEqual({
+        importPaths: [
+          join(fixture.sitePackages, "win32"),
+          join(fixture.sitePackages, "win32", "lib"),
+          join(fixture.sitePackages, "Pythonwin"),
+        ],
+        windowsDllDirectories: [join(fixture.sitePackages, "pywin32_system32")],
+      });
+  });
+
+  it("rejects pywin32 .pth and RECORD bytes changed after discovery", () => {
+    const pthRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-pth-tamper-"));
+    const recordRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-record-tamper-"));
+    roots.push(pthRoot, recordRoot);
+    const pthFixture = writeSyntheticPywin32Layout(pthRoot);
+    const recordFixture = writeSyntheticPywin32Layout(recordRoot);
+
+    writeFileSync(join(pthFixture.sitePackages, "pywin32.pth"), "import hostile_startup\n", "utf8");
+    expect(() => validateWindowsPywin32LaunchLayout(
+      pthRoot,
+      [pthFixture.sitePackages],
+      pthFixture.evidence,
+      "3.12.12",
+    )).toThrow(/does not match RECORD/i);
+
+    writeFileSync(recordFixture.evidence.recordPath, "pywin32.pth,,\n", { flag: "a" });
+    expect(() => validateWindowsPywin32LaunchLayout(
+      recordRoot,
+      [recordFixture.sitePackages],
+      recordFixture.evidence,
+      "3.12.12",
+    )).toThrow(/RECORD changed/i);
+  });
+
+  it("rejects pywin32 path escapes, symlinks, missing roots, and unexpected .pth actions", () => {
+    const escapeRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-escape-"));
+    const symlinkRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-symlink-"));
+    const missingRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-missing-"));
+    const pthRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-action-"));
+    roots.push(escapeRoot, symlinkRoot, missingRoot, pthRoot);
+    const escaped = writeSyntheticPywin32Layout(escapeRoot);
+    const symlinked = writeSyntheticPywin32Layout(symlinkRoot);
+    const missing = writeSyntheticPywin32Layout(missingRoot);
+    const unexpectedPth = writeSyntheticPywin32Layout(
+      pthRoot,
+      "win32\nwin32\\lib\nPythonwin\nimport hostile_startup\n",
+    );
+
+    escaped.evidence.files[0] = { ...escaped.evidence.files[0]!, path: "../escape.py" };
+    expect(() => validateWindowsPywin32LaunchLayout(
+      escapeRoot,
+      [escaped.sitePackages],
+      escaped.evidence,
+      "3.12.12",
+    )).toThrow(/unsafe|unexpected/i);
+
+    const external = join(symlinkRoot, "external-win32");
+    renameSync(join(symlinked.sitePackages, "win32"), external);
+    symlinkSync(external, join(symlinked.sitePackages, "win32"), "dir");
+    expect(() => validateWindowsPywin32LaunchLayout(
+      symlinkRoot,
+      [symlinked.sitePackages],
+      symlinked.evidence,
+      "3.12.12",
+    )).toThrow(/symbolic/i);
+
+    rmSync(join(missing.sitePackages, "Pythonwin"), { recursive: true });
+    expect(() => validateWindowsPywin32LaunchLayout(
+      missingRoot,
+      [missing.sitePackages],
+      missing.evidence,
+      "3.12.12",
+    )).toThrow();
+
+    expect(() => validateWindowsPywin32LaunchLayout(
+      pthRoot,
+      [unexpectedPth.sitePackages],
+      unexpectedPth.evidence,
+      "3.12.12",
+    )).toThrow(/unexpected startup action/i);
+  });
+
+  it.skipIf(!existsSync(suitePython()))("does not execute package-root .pth code in an isolated module launcher", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-isolated-pth-launch-"));
+    roots.push(root);
+    const importRoot = join(root, "packages");
+    const hostileMarker = join(root, "hostile-marker.txt");
+    const moduleMarker = join(root, "module-marker.txt");
+    mkdirSync(importRoot, { recursive: true });
+    writeFileSync(
+      join(importRoot, "hostile.pth"),
+      `import pathlib; pathlib.Path(${JSON.stringify(hostileMarker)}).write_text('executed')\n`,
+      "utf8",
+    );
+    writeFileSync(
+      join(importRoot, "qdevbot_isolated_probe.py"),
+      `import pathlib; pathlib.Path(${JSON.stringify(moduleMarker)}).write_text('launched')\n`,
+      "utf8",
+    );
+
+    execFileSync(suitePython(), [
+      "-I",
+      "-S",
+      "-B",
+      "-c",
+      isolatedPythonModuleLauncher("qdevbot_isolated_probe", {
+        importPaths: [importRoot],
+        windowsDllDirectories: [],
+      }),
+    ], { timeout: 10_000 });
+    expect(readFileSync(moduleMarker, "utf8")).toBe("launched");
+    expect(existsSync(hostileMarker)).toBe(false);
+  });
+
   it("requires a real active-cell snapshot before treating the consent frontend as ready", () => {
     expect(matchesActiveCellFrontendSnapshot({
       cell_type: "code",
@@ -6563,7 +6737,14 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
       expect.soft(validationArgv[4]).toEqual(expect.stringMatching(/metadata\.distribution|isolated import roots|sysconfig/i));
       let validatedDistributionNames: unknown = null;
       try { validatedDistributionNames = JSON.parse(String(validationArgv[5])); } catch {}
-      expect.soft(validatedDistributionNames).toEqual(["instrmcp", "ipykernel", "jupyterlab", "qcodes", "qmeasure"]);
+      expect.soft(validatedDistributionNames).toEqual([
+        "instrmcp",
+        "ipykernel",
+        "jupyterlab",
+        ...(process.platform === "win32" ? ["pywin32"] : []),
+        "qcodes",
+        "qmeasure",
+      ]);
       const validationJournal = jsonLines<{
         phase?: unknown;
         pid?: unknown;

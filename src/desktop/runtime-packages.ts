@@ -13,3 +13,15 @@ export const DESKTOP_CORE_RUNTIME_DISTRIBUTIONS = [
   "qcodes",
   "qmeasure",
 ] as const;
+
+export const DESKTOP_WINDOWS_RUNTIME_DISTRIBUTIONS = [
+  "pywin32",
+] as const;
+
+export function desktopRuntimeDistributions(
+  targetPlatform: NodeJS.Platform = process.platform,
+): readonly string[] {
+  return targetPlatform === "win32"
+    ? [...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS, ...DESKTOP_WINDOWS_RUNTIME_DISTRIBUTIONS]
+    : DESKTOP_CORE_RUNTIME_DISTRIBUTIONS;
+}

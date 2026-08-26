@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -81,7 +82,7 @@ import {
   RUNTIME_CONSENT_MAX_BYTES,
   RUNTIME_CONSENT_SCHEMA,
 } from "./runtime-consent-bridge.js";
-import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { desktopRuntimeDistributions } from "./runtime-packages.js";
 import {
   DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
   DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
@@ -98,7 +99,12 @@ import {
   openNoFollowSync,
   platformSystemEnvironment,
 } from "./platform-filesystem.js";
-import { defaultDesktopPython, windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
+import {
+  defaultDesktopPython,
+  isolatedPythonEnvironmentBootstrap,
+  resolveSelectedPythonLayout,
+  windowsVenvBaseInterpreter,
+} from "./runtime-environment-service.js";
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
@@ -116,6 +122,7 @@ const MEASUREIT_STOP_STATUS_CALL_LIMIT = 10;
 const MEASUREIT_STOP_CALL_TIMEOUT_MS = 5_000;
 const SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 5_000;
 const DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 30_000;
+const DESKTOP_RUNTIME_DISTRIBUTIONS = desktopRuntimeDistributions();
 const SAFE_SNAPSHOT_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const INSTRMCP_EXTENSION_MODULE = "instrmcp.servers.jupyter_qcodes.jupyter_mcp_extension";
 const REQUIRED_CONTROL_TOOLS = [
@@ -1299,18 +1306,226 @@ export function readNotebookEvidence(projectPath: string, relativePath: string):
   }
 }
 
-function isolatedPythonModuleLauncher(moduleName: string, importPaths: readonly string[]): string {
+export interface IsolatedPythonLaunchContext {
+  importPaths: readonly string[];
+  windowsDllDirectories: readonly string[];
+}
+
+export interface WindowsPywin32DistributionEvidence {
+  basePath: string;
+  recordPath: string;
+  recordSha256: string;
+  files: Array<{
+    path: string;
+    size: number;
+    sha256Base64Url: string;
+  }>;
+}
+
+function containedPath(root: string, candidate: string): boolean {
+  const relation = relative(root, candidate);
+  return relation === "" || (relation !== ".." && !relation.startsWith(`..${sep}`) && !isAbsolute(relation));
+}
+
+function hashBoundRegularFile(
+  path: string,
+  maxBytes: number,
+): { bytes: Buffer; size: number; sha256Hex: string; sha256Base64Url: string } {
+  const namedBefore = lstatSync(path);
+  if (!namedBefore.isFile() || namedBefore.isSymbolicLink() || namedBefore.size > maxBytes) {
+    throw new Error("Windows pywin32 runtime evidence is not a bounded regular file.");
+  }
+  const descriptor = openNoFollowSync(path, constants.O_RDONLY);
+  try {
+    const openedBefore = fstatSync(descriptor);
+    if (!openedBefore.isFile() || openedBefore.size !== namedBefore.size) {
+      throw new Error("Windows pywin32 runtime evidence changed before it was read.");
+    }
+    const bytes = readFileSync(descriptor);
+    const openedAfter = fstatSync(descriptor);
+    const namedAfter = lstatSync(path);
+    if (
+      openedBefore.dev !== openedAfter.dev || openedBefore.ino !== openedAfter.ino ||
+      openedBefore.size !== openedAfter.size || openedBefore.mtimeMs !== openedAfter.mtimeMs ||
+      namedBefore.dev !== namedAfter.dev || namedBefore.ino !== namedAfter.ino ||
+      namedBefore.size !== namedAfter.size || namedBefore.mtimeMs !== namedAfter.mtimeMs ||
+      bytes.length !== openedBefore.size
+    ) {
+      throw new Error("Windows pywin32 runtime evidence changed while it was read.");
+    }
+    const digest = createHash("sha256").update(bytes);
+    return {
+      bytes,
+      size: bytes.length,
+      sha256Hex: digest.copy().digest("hex"),
+      sha256Base64Url: digest.digest("base64url"),
+    };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function assertNonSymbolicDirectoryTree(root: string, target: string): void {
+  if (!containedPath(root, target)) throw new Error("Windows pywin32 runtime path escapes the selected environment.");
+  let current = root;
+  for (const part of relative(root, target).split(sep).filter(Boolean)) {
+    current = join(current, part);
+    const entry = lstatSync(current);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      throw new Error("Windows pywin32 runtime layout contains a symbolic or non-directory component.");
+    }
+  }
+}
+
+export function validateWindowsPywin32LaunchLayout(
+  environmentRoot: string,
+  packagePaths: readonly string[],
+  evidence: WindowsPywin32DistributionEvidence,
+  pythonVersion: string,
+): IsolatedPythonLaunchContext {
+  if (
+    !evidence || typeof evidence !== "object" ||
+    typeof evidence.basePath !== "string" || typeof evidence.recordPath !== "string" ||
+    !/^[a-f0-9]{64}$/.test(evidence.recordSha256) || !Array.isArray(evidence.files) ||
+    evidence.files.length < 1 || evidence.files.length > 100_000
+  ) throw new Error("Windows pywin32 runtime evidence is invalid.");
+  const prefix = realpathSync(environmentRoot);
+  const basePath = realpathSync(evidence.basePath);
+  if (
+    basePath !== evidence.basePath || !containedPath(prefix, basePath) ||
+    !packagePaths.map((path) => realpathSync(path)).includes(basePath)
+  ) throw new Error("Windows pywin32 distribution root is outside the selected package roots.");
+  assertNonSymbolicDirectoryTree(prefix, basePath);
+
+  const recordPath = resolve(evidence.recordPath);
+  const recordRelation = relative(basePath, recordPath);
+  const recordParts = recordRelation.split(sep);
+  if (
+    recordPath !== evidence.recordPath || !containedPath(basePath, recordPath) ||
+    recordParts.length !== 2 || !/^pywin32-[^/\\]+\.dist-info$/i.test(recordParts[0] ?? "") ||
+    recordParts[1] !== "RECORD"
+  ) throw new Error("Windows pywin32 RECORD path is invalid.");
+  assertNonSymbolicDirectoryTree(basePath, dirname(recordPath));
+  const recordIdentity = hashBoundRegularFile(recordPath, 16 * 1024 * 1024);
+  if (recordIdentity.sha256Hex !== evidence.recordSha256) {
+    throw new Error("Windows pywin32 RECORD changed after distribution discovery.");
+  }
+
+  const allowedRoots = ["win32", "Pythonwin", "pywin32_system32"] as const;
+  const fileEvidence = new Map<string, WindowsPywin32DistributionEvidence["files"][number]>();
+  const foldedPaths = new Set<string>();
+  let totalBytes = 0;
+  for (const file of evidence.files) {
+    if (
+      !file || typeof file !== "object" || typeof file.path !== "string" ||
+      !Number.isSafeInteger(file.size) || file.size < 0 || file.size > 128 * 1024 * 1024 ||
+      !/^[A-Za-z0-9_-]{43}$/.test(file.sha256Base64Url) || file.path.includes("\\")
+    ) throw new Error("Windows pywin32 RECORD file evidence is invalid.");
+    const parts = file.path.split("/");
+    if (parts.some((part) => !part || part === "." || part === "..")) {
+      throw new Error("Windows pywin32 RECORD file path is unsafe.");
+    }
+    const allowed = file.path === "pywin32.pth"
+      || allowedRoots.some((root) => file.path.startsWith(`${root}/`));
+    const folded = file.path.toLocaleLowerCase("en-US");
+    if (!allowed || foldedPaths.has(folded)) {
+      throw new Error("Windows pywin32 RECORD contains an unexpected or case-colliding launch file.");
+    }
+    totalBytes += file.size;
+    if (totalBytes > 512 * 1024 * 1024) throw new Error("Windows pywin32 RECORD launch inventory is too large.");
+    foldedPaths.add(folded);
+    fileEvidence.set(file.path, file);
+  }
+
+  const verifiedFiles = new Set<string>();
+  const verifyFile = (relativePath: string): Buffer => {
+    const expected = fileEvidence.get(relativePath);
+    if (!expected) throw new Error(`Windows pywin32 launch file is not bound to RECORD: ${relativePath}.`);
+    const actualPath = join(basePath, ...relativePath.split("/"));
+    if (!containedPath(basePath, actualPath)) throw new Error("Windows pywin32 launch file escapes its distribution root.");
+    const actual = hashBoundRegularFile(actualPath, 128 * 1024 * 1024);
+    if (actual.size !== expected.size || actual.sha256Base64Url !== expected.sha256Base64Url) {
+      throw new Error(`Windows pywin32 launch file does not match RECORD: ${relativePath}.`);
+    }
+    verifiedFiles.add(relativePath);
+    return actual.bytes;
+  };
+  const visit = (directory: string, relativeDirectory: string): void => {
+    assertNonSymbolicDirectoryTree(basePath, directory);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const relativePath = `${relativeDirectory}/${entry.name}`;
+      const entryPath = join(directory, entry.name);
+      const identity = lstatSync(entryPath);
+      if (identity.isSymbolicLink()) throw new Error("Windows pywin32 launch layout contains a symbolic link.");
+      if (identity.isDirectory()) {
+        if (entry.name === "__pycache__") continue;
+        visit(entryPath, relativePath);
+      } else if (identity.isFile()) {
+        if (entry.name.endsWith(".pyc") || entry.name.endsWith(".pyo")) continue;
+        verifyFile(relativePath);
+      } else {
+        throw new Error("Windows pywin32 launch layout contains a non-file entry.");
+      }
+    }
+  };
+  for (const root of allowedRoots) visit(join(basePath, root), root);
+  const pthBytes = verifyFile("pywin32.pth");
+  if (verifiedFiles.size !== fileEvidence.size) {
+    throw new Error("Windows pywin32 RECORD launch inventory is incomplete or outside the exact layout.");
+  }
+
+  const pth = pthBytes.toString("utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  if (JSON.stringify(pth) !== JSON.stringify(["win32", "win32\\lib", "Pythonwin", "import pywin32_bootstrap"])) {
+    throw new Error("Windows pywin32 .pth declares an unexpected startup action or import path.");
+  }
+  const version = /^(\d+)\.(\d+)/.exec(pythonVersion);
+  if (!version) throw new Error("Windows pywin32 Python version is invalid.");
+  for (const required of [
+    "win32/lib/pywin32_bootstrap.py",
+    `pywin32_system32/pywintypes${version[1]}${version[2]}.dll`,
+    `pywin32_system32/pythoncom${version[1]}${version[2]}.dll`,
+  ]) {
+    if (!verifiedFiles.has(required)) throw new Error(`Windows pywin32 launch file is missing: ${required}.`);
+  }
+
+  return {
+    importPaths: [join(basePath, "win32"), join(basePath, "win32", "lib"), join(basePath, "Pythonwin")],
+    windowsDllDirectories: [join(basePath, "pywin32_system32")],
+  };
+}
+
+function normalizedLaunchContext(
+  launchContext: readonly string[] | IsolatedPythonLaunchContext,
+): IsolatedPythonLaunchContext {
+  return Array.isArray(launchContext)
+    ? { importPaths: launchContext, windowsDllDirectories: [] }
+    : launchContext as IsolatedPythonLaunchContext;
+}
+
+export function isolatedPythonModuleLauncher(
+  moduleName: string,
+  launchContext: readonly string[] | IsolatedPythonLaunchContext,
+): string {
+  const context = normalizedLaunchContext(launchContext);
   return [
-    "import runpy, sys",
-    `sys.path.extend(${JSON.stringify(importPaths)})`,
+    "import os, runpy, sys",
+    `sys.path.extend(${JSON.stringify(context.importPaths)})`,
+    `_qdevbot_dll_directory_handles = [os.add_dll_directory(path) for path in ${JSON.stringify(context.windowsDllDirectories)}] if os.name == 'nt' else []`,
     `runpy.run_module(${JSON.stringify(moduleName)}, run_name='__main__', alter_sys=True)`,
   ].join("; ");
 }
 
-function isolatedJupyterModuleLauncher(importPaths: readonly string[]): string {
+function isolatedJupyterModuleLauncher(
+  launchContext: readonly string[] | IsolatedPythonLaunchContext,
+): string {
+  const context = normalizedLaunchContext(launchContext);
   return [
     "import hashlib, json, os, re, runpy, signal, sys, threading",
-    `sys.path.extend(${JSON.stringify(importPaths)})`,
+    `sys.path.extend(${JSON.stringify(context.importPaths)})`,
+    `_qdevbot_dll_directory_handles = [os.add_dll_directory(path) for path in ${JSON.stringify(context.windowsDllDirectories)}] if os.name == 'nt' else []`,
     "config_arg = next((arg for arg in sys.argv if arg.startswith('--config=')), None)",
     "challenge = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_CHALLENGE')",
     "attestation_fd = os.environ.get('QDEVBOT_RUNTIME_ATTESTATION_FD')",
@@ -1350,7 +1565,7 @@ export function writeKernelSpec(
   kernelName: string,
   pythonPath: string,
   mode: "control" | "analysis",
-  kernelImportPaths: readonly string[],
+  kernelLaunchContext: readonly string[] | IsolatedPythonLaunchContext,
   snapshot?: DesktopStationSnapshot,
   executionPayload?: FrozenStationExecutionPayload,
   bindingNonce?: string,
@@ -1370,7 +1585,7 @@ export function writeKernelSpec(
     "-S",
     "-B",
     "-c",
-    isolatedPythonModuleLauncher("ipykernel_launcher", kernelImportPaths),
+    isolatedPythonModuleLauncher("ipykernel_launcher", kernelLaunchContext),
     "-f",
     "{connection_file}",
   ];
@@ -2232,7 +2447,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private readonly stationOwnedVirtualStateHost: DesktopStationOwnedVirtualStateHost | null;
   private runtimeDependencies: string[] | null = null;
-  private readonly kernelImportPaths = new Map<string, string[]>();
+  private readonly kernelLaunchContexts = new Map<string, IsolatedPythonLaunchContext>();
   private kernelEnvironmentRoot: string | null = null;
   private pythonScriptsPath: string | null = null;
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
@@ -2448,13 +2663,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private getExactRuntimeDependencies(): string[] {
     if (this.runtimeDependencies) return [...this.runtimeDependencies];
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+    const layout = resolveSelectedPythonLayout(this.pythonPath);
     const script = [
-      "import importlib.metadata as metadata, json",
-      `names = ${JSON.stringify([...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS])}`,
-      "print(json.dumps([f'{name}=={metadata.version(name)}' for name in names]))",
+      "import json",
+      ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
+      `names = ${JSON.stringify([...DESKTOP_RUNTIME_DISTRIBUTIONS])}`,
+      "print(json.dumps([f'{name}=={get_distribution(name).version}' for name in names]))",
     ].join("\n");
     try {
-      const output = execFileSync(this.pythonPath, ["-B", "-c", script], {
+      const output = execFileSync(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath], {
         encoding: "utf8",
         timeout: 5_000,
         env: {
@@ -2475,28 +2692,60 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
-  private getKernelImportPaths(dependencies: readonly string[] = []): string[] {
+  private getKernelImportPaths(
+    dependencies: readonly string[] = [],
+  ): IsolatedPythonLaunchContext | readonly string[] {
     const distributionNames = [...new Set([
-      ...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS,
+      ...DESKTOP_RUNTIME_DISTRIBUTIONS,
       ...dependencies.map((requirement) => requirement.match(/^[A-Za-z0-9][A-Za-z0-9._-]*/)?.[0] ?? ""),
     ].filter(Boolean).map((name) => name.toLowerCase()))].sort();
     const cacheKey = distributionNames.join("\0");
-    const cached = this.kernelImportPaths.get(cacheKey);
-    if (cached) return [...cached];
+    const cached = this.kernelLaunchContexts.get(cacheKey);
+    if (cached && process.platform !== "win32") {
+      return { importPaths: [...cached.importPaths], windowsDllDirectories: [...cached.windowsDllDirectories] };
+    }
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
     const script = [
-      "import importlib.metadata as metadata, json, os, pathlib, sys, urllib.parse, urllib.request",
+      "import hashlib, importlib.metadata as metadata, json, os, pathlib, platform, sys, urllib.parse, urllib.request",
       "executable_directory = pathlib.Path(sys.executable).parent.resolve(strict=True)",
       "environment_root = (executable_directory.parent if executable_directory.name.lower() in ('bin', 'scripts') else executable_directory).resolve(strict=True)",
       "python_directory = 'python' + str(sys.version_info.major) + '.' + str(sys.version_info.minor)",
-      "paths = sorted(set(str(path.resolve(strict=True)) for path in (environment_root / 'lib' / python_directory / 'site-packages', environment_root / 'lib64' / python_directory / 'site-packages', environment_root / 'Lib' / 'site-packages') if path.is_dir()))",
+      "declared_paths = (environment_root / 'lib' / python_directory / 'site-packages', environment_root / 'lib64' / python_directory / 'site-packages', environment_root / 'Lib' / 'site-packages')",
+      "paths = []",
+      "for declared_path in declared_paths:",
+      "    if not declared_path.is_dir(): continue",
+      "    current = environment_root",
+      "    for component in declared_path.relative_to(environment_root).parts:",
+      "        current = current / component",
+      "        if current.is_symlink(): raise ValueError('selected environment package root contains a symbolic link')",
+      "    paths.append(str(declared_path.resolve(strict=True)))",
+      "paths = sorted(set(paths))",
       "if not paths: raise ValueError('selected environment has no isolated package root')",
       "sys.path.extend(paths)",
       "external = []",
+      "pywin32_evidence = None",
       "for name in json.loads(sys.argv[1]):",
       "    matches = list(metadata.distributions(name=name, path=paths))",
       "    if len(matches) != 1: raise ValueError('selected environment distribution is missing or ambiguous')",
       "    distribution = matches[0]",
+      "    if name == 'pywin32':",
+      "        files = distribution.files",
+      "        if files is None: raise ValueError('pywin32 distribution has no RECORD inventory')",
+      "        record_entries = [item for item in files if item.name == 'RECORD' and item.parent.name.lower().startswith('pywin32-') and item.parent.name.lower().endswith('.dist-info')]",
+      "        if len(record_entries) != 1: raise ValueError('pywin32 distribution RECORD is missing or ambiguous')",
+      "        base_path = pathlib.Path(distribution.locate_file('')).resolve(strict=True)",
+      "        record_path = pathlib.Path(distribution.locate_file(record_entries[0])).absolute()",
+      "        if record_path.is_symlink() or not record_path.is_file() or record_path.stat().st_size > 16 * 1024 * 1024: raise ValueError('pywin32 distribution RECORD is invalid')",
+      "        record_bytes = record_path.read_bytes()",
+      "        target_files = []",
+      "        for item in files:",
+      "            item_path = item.as_posix()",
+      "            if item_path != 'pywin32.pth' and not item_path.startswith(('win32/', 'Pythonwin/', 'pywin32_system32/')): continue",
+      "            item_hash = item.hash",
+      "            item_size = item.size",
+      "            if item_hash is None or item_hash.mode != 'sha256' or item_size is None: raise ValueError('pywin32 launch file is not hash-bound in RECORD')",
+      "            target_files.append({'path': item_path, 'size': item_size, 'sha256Base64Url': item_hash.value})",
+      "        pywin32_evidence = {'basePath': str(base_path), 'recordPath': str(record_path), 'recordSha256': hashlib.sha256(record_bytes).hexdigest(), 'files': target_files}",
       "    direct_text = distribution.read_text('direct_url.json')",
       "    if not direct_text: continue",
       "    direct = json.loads(direct_text)",
@@ -2512,7 +2761,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "        if len(parents) != 1: raise ValueError('editable distribution source root is missing or ambiguous')",
       "        candidates.append(parents[0].resolve(strict=True))",
       "    external.extend(str(candidate) for candidate in candidates)",
-      "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external))}))",
+      "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'pythonVersion': platform.python_version(), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external)), 'pywin32': pywin32_evidence}))",
     ].join("\n");
     const output = execFileSync(this.pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
       encoding: "utf8",
@@ -2523,7 +2772,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         PATH: isolatedExecutablePath(this.pythonPath),
       },
     });
-    const result = JSON.parse(output.trim()) as { prefix?: unknown; scripts?: unknown; paths?: unknown; external?: unknown };
+    const result = JSON.parse(output.trim()) as {
+      prefix?: unknown;
+      scripts?: unknown;
+      pythonVersion?: unknown;
+      paths?: unknown;
+      external?: unknown;
+      pywin32?: unknown;
+    };
     if (
       typeof result.prefix !== "string" || !Array.isArray(result.paths) || result.paths.length < 1 ||
       result.paths.some((path) => typeof path !== "string") || !Array.isArray(result.external) ||
@@ -2554,8 +2810,23 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     const external = (result.external as string[]).map((path) => realpathSync(path));
     const importPaths = [...new Set([...paths, ...external])].sort();
-    this.kernelImportPaths.set(cacheKey, importPaths);
-    return [...importPaths];
+    let windowsContext: IsolatedPythonLaunchContext = { importPaths: [], windowsDllDirectories: [] };
+    if (process.platform === "win32") {
+      windowsContext = validateWindowsPywin32LaunchLayout(
+        prefix,
+        paths,
+        result.pywin32 as WindowsPywin32DistributionEvidence,
+        typeof result.pythonVersion === "string" ? result.pythonVersion : "",
+      );
+    } else if (result.pywin32 !== null && result.pywin32 !== undefined) {
+      throw new Error("Managed Desktop Python returned unexpected Windows pywin32 launch evidence.");
+    }
+    const context: IsolatedPythonLaunchContext = {
+      importPaths: [...new Set([...importPaths, ...windowsContext.importPaths])],
+      windowsDllDirectories: [...windowsContext.windowsDllDirectories],
+    };
+    this.kernelLaunchContexts.set(cacheKey, context);
+    return { importPaths: [...context.importPaths], windowsDllDirectories: [...context.windowsDllDirectories] };
   }
 
   async startProjectServer(projectPath: string): Promise<{ url: string }> {
@@ -2691,9 +2962,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error("Project Jupyter workspace directory cannot use the HOME-global Jupyter workspace.");
       }
 
-      const kernelImportPaths = this.getKernelImportPaths();
+      const kernelLaunchContext = this.getKernelImportPaths();
       const kernelJsonExisted = rememberFile(requestedKernelJsonPath);
-      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelImportPaths);
+      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelLaunchContext);
       rememberCreatedFile(requestedKernelJsonPath, kernelJsonExisted);
 
       const docManagerSettingsExisted = rememberFile(requestedDocManagerSettingsFile);
@@ -2791,7 +3062,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       // Spawn the interpreter itself, not the venv's redirector. On Windows the
       // redirector CreateProcesses the base interpreter, so the pid we hold
       // would never be the pid the child attests with. The launcher runs with
-      // -I -S and takes its search path from kernelImportPaths, so the base
+      // -I -S and takes its search path from the verified launch context, so the base
       // interpreter resolves the same modules with the same sys.prefix — the
       // redirector contributes only the extra process.
       const child = spawn(windowsVenvBaseInterpreter(this.pythonPath) ?? this.pythonPath, [
@@ -2799,7 +3070,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         "-S",
         "-B",
         "-c",
-        isolatedJupyterModuleLauncher(kernelImportPaths),
+        isolatedJupyterModuleLauncher(kernelLaunchContext),
         "lab",
         "--no-browser",
         `--config=${requestedConfigPath}`,
@@ -3056,17 +3327,21 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(observabilityPath, { force: true });
       rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
-      const controlKernelImportPaths = this.getKernelImportPaths([
+      const controlKernelLaunchContext = this.getKernelImportPaths([
         ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
         ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
       ]);
+      const launchSnapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
+      if (canonicalJson(launchSnapshot) !== canonicalJson(snapshot)) {
+        throw new Error("Station snapshot or runtime fingerprint changed while the control launch context was validated.");
+      }
       if (!this.kernelEnvironmentRoot) throw new Error("Managed Desktop Python environment root is unavailable.");
       const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
         kernelName,
         this.pythonPath,
         "control",
-        controlKernelImportPaths,
+        controlKernelLaunchContext,
         snapshot,
         executionPayload,
         bindingNonce,

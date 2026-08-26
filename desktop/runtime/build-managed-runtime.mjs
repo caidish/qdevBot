@@ -161,6 +161,7 @@ export function readManagedRuntimeBuildLock(lockPath = BUILD_LOCK_PATH, expected
     ["ipykernel", "6.31.0"],
     ["jupyterlab", "4.6.2"],
     ["qcodes", "0.56.0"],
+    ...(lock.platform === "win32" ? [["pywin32", "311"]] : []),
   ]) {
     if (constraints.get(name) !== version) throw new Error(`Managed runtime build lock does not pin ${name} to ${version}.`);
   }

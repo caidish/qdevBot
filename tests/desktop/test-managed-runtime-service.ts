@@ -41,6 +41,7 @@ function compatibleProbe() {
       jupyterlab: "4.5.6",
       qcodes: "0.56.0",
       qmeasure: "1.2.7",
+      ...(process.platform === "win32" ? { pywin32: "311" } : {}),
     },
   };
 }
