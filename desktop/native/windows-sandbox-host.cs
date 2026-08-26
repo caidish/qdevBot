@@ -4,12 +4,13 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 
 internal static class QDevBotWindowsSandboxHost
 {
-    private const string ProfileName = "QDevBot.DriverCapabilitySandbox.v1";
+    private const string ProfileNamePrefix = "QDevBot.DriverSandbox.v2.";
     private const int ErrorAlreadyExistsHresult = unchecked((int)0x800700B7);
     private const uint CreateSuspended = 0x00000004;
     private const uint CreateNoWindow = 0x08000000;
@@ -21,6 +22,7 @@ internal static class QDevBotWindowsSandboxHost
     private const uint DuplicateSameAccess = 0x00000002;
     private const int JobObjectBasicUiRestrictionsClass = 4;
     private const int JobObjectExtendedLimitInformationClass = 9;
+    private const uint JobObjectLimitProcessTime = 0x00000002;
     private const uint JobObjectLimitActiveProcess = 0x00000008;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
     private const uint JobObjectUiAllRestrictions = 0x000000FF;
@@ -197,6 +199,9 @@ internal static class QDevBotWindowsSandboxHost
     private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint ResumeThread(IntPtr thread);
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -236,9 +241,19 @@ internal static class QDevBotWindowsSandboxHost
 
     private static IntPtr AppContainerSid()
     {
+        SecurityIdentifier userSid = WindowsIdentity.GetCurrent().User;
+        if (userSid == null) throw new InvalidOperationException("current Windows user SID is unavailable");
+        byte[] digest;
+        using (SHA256 hash = SHA256.Create())
+        {
+            digest = hash.ComputeHash(Encoding.UTF8.GetBytes(userSid.Value));
+        }
+        StringBuilder suffix = new StringBuilder(32);
+        for (int index = 0; index < 16; index++) suffix.Append(digest[index].ToString("x2"));
+        string profileName = ProfileNamePrefix + suffix.ToString();
         IntPtr sid;
         int result = CreateAppContainerProfile(
-            ProfileName,
+            profileName,
             "QDevBot driver capability sandbox",
             "Networkless AppContainer for reviewed Station driver capability observation",
             IntPtr.Zero,
@@ -246,7 +261,7 @@ internal static class QDevBotWindowsSandboxHost
             out sid);
         if (result == ErrorAlreadyExistsHresult)
         {
-            result = DeriveAppContainerSidFromAppContainerName(ProfileName, out sid);
+            result = DeriveAppContainerSidFromAppContainerName(profileName, out sid);
         }
         if (result < 0 || sid == IntPtr.Zero) Marshal.ThrowExceptionForHR(result);
         return sid;
@@ -437,7 +452,7 @@ internal static class QDevBotWindowsSandboxHost
     private static int Run(Options options, IntPtr appContainerSid)
     {
         SecurityIdentifier sid = new SecurityIdentifier(appContainerSid);
-        GrantDirectory(sid, options.RunRoot, FileSystemRights.Modify | FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
+        GrantDirectory(sid, options.RunRoot, FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
 
         IntPtr input = IntPtr.Zero;
         IntPtr output = IntPtr.Zero;
@@ -446,6 +461,8 @@ internal static class QDevBotWindowsSandboxHost
         IntPtr capabilityPointer = IntPtr.Zero;
         IntPtr handleListPointer = IntPtr.Zero;
         IntPtr job = IntPtr.Zero;
+        bool assignedToJob = false;
+        bool processExited = false;
         ProcessInformation process = new ProcessInformation();
         try
         {
@@ -514,7 +531,8 @@ internal static class QDevBotWindowsSandboxHost
             job = CreateJobObject(IntPtr.Zero, null);
             if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObjectW failed");
             JobObjectExtendedLimitInformation limits = new JobObjectExtendedLimitInformation();
-            limits.BasicLimitInformation.LimitFlags = JobObjectLimitActiveProcess | JobObjectLimitKillOnJobClose;
+            limits.BasicLimitInformation.PerProcessUserTimeLimit = 8L * 10000000L;
+            limits.BasicLimitInformation.LimitFlags = JobObjectLimitProcessTime | JobObjectLimitActiveProcess | JobObjectLimitKillOnJobClose;
             limits.BasicLimitInformation.ActiveProcessLimit = 1;
             IntPtr limitsPointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation)));
             try
@@ -539,6 +557,7 @@ internal static class QDevBotWindowsSandboxHost
                 Marshal.FreeHGlobal(uiPointer);
             }
             Require(AssignProcessToJobObject(job, process.hProcess), "AssignProcessToJobObject");
+            assignedToJob = true;
             if (ResumeThread(process.hThread) == UInt32.MaxValue)
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed");
@@ -547,16 +566,28 @@ internal static class QDevBotWindowsSandboxHost
             uint wait = WaitForSingleObject(process.hProcess, (uint)(options.TimeoutMilliseconds + 1000));
             if (wait == WaitTimeout)
             {
-                TerminateJobObject(job, 124);
+                Require(TerminateJobObject(job, 124), "TerminateJobObject timeout");
+                if (WaitForSingleObject(process.hProcess, 5000) != WaitObject0)
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "timed-out AppContainer process did not exit");
+                }
+                processExited = true;
                 return 124;
             }
             if (wait != WaitObject0) throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject failed");
+            processExited = true;
             uint exitCode;
             Require(GetExitCodeProcess(process.hProcess, out exitCode), "GetExitCodeProcess");
             return unchecked((int)exitCode);
         }
         finally
         {
+            if (process.hProcess != IntPtr.Zero && !processExited)
+            {
+                if (assignedToJob && job != IntPtr.Zero) TerminateJobObject(job, 125);
+                else TerminateProcess(process.hProcess, 125);
+                WaitForSingleObject(process.hProcess, 5000);
+            }
             if (process.hThread != IntPtr.Zero) CloseHandle(process.hThread);
             if (process.hProcess != IntPtr.Zero) CloseHandle(process.hProcess);
             if (job != IntPtr.Zero) CloseHandle(job);
@@ -579,7 +610,7 @@ internal static class QDevBotWindowsSandboxHost
             SecurityIdentifier identifier = new SecurityIdentifier(sid);
             if (arguments.Length == 1 && arguments[0] == "--self-test")
             {
-                Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/1\",\"appContainerSid\":\"" + identifier.Value + "\"}");
+                Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/2\",\"appContainerSid\":\"" + identifier.Value + "\"}");
                 return 0;
             }
             if (arguments.Length > 0 && arguments[0] == "--prepare-runtime")

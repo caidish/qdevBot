@@ -43,10 +43,12 @@ const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorizati
 const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
 const WINDOWS_SANDBOX_PROVIDER = "qdevbot.windows-appcontainer-job" as const;
-const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/1" as const;
+const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/2" as const;
 const WINDOWS_SANDBOX_POLICY = [
   WINDOWS_SANDBOX_POLICY_REVISION,
   "appcontainer-capabilities:none",
+  "profile-scope:user-sid-sha256",
+  "job-process-cpu-seconds:8",
   "job-active-process-limit:1",
   "job-kill-on-close:true",
   "job-ui-restrictions:all",
@@ -408,7 +410,18 @@ const CAPABILITY_SANDBOX_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
-const CAPABILITY_WORKER = String.raw`import contextlib, fcntl, hashlib, importlib, importlib.util, json, math, os, pathlib, re, resource, stat, sys
+const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib, importlib.util, json, math, os, pathlib, re, stat, sys
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import resource
+except ImportError:
+    resource = None
+if os.name == 'nt':
+    import ctypes, msvcrt
 
 MAX_REQUEST_BYTES = 1024 * 1024
 SAFE_PATH = re.compile(r'^(?:[A-Za-z_]\w*(?:\[\d+\])*)(?:\.[A-Za-z_]\w*(?:\[\d+\])*)*$')
@@ -428,12 +441,31 @@ def hash_file(path, limit):
         raise ValueError('input changed')
     return str(candidate.resolve(strict=True)), digest
 
+def descriptor_path(descriptor):
+    if os.name != 'nt':
+        return fcntl.fcntl(descriptor, 50, b'\0' * 1024).split(b'\0', 1)[0].decode('utf-8')
+    handle = msvcrt.get_osfhandle(descriptor)
+    get_final_path = ctypes.WinDLL('kernel32', use_last_error=True).GetFinalPathNameByHandleW
+    get_final_path.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar), ctypes.c_uint32, ctypes.c_uint32]
+    get_final_path.restype = ctypes.c_uint32
+    required = get_final_path(handle, None, 0, 0)
+    if required == 0: raise ctypes.WinError(ctypes.get_last_error())
+    output = ctypes.create_unicode_buffer(required + 1)
+    copied = get_final_path(handle, output, len(output), 0)
+    if copied == 0 or copied >= len(output): raise ctypes.WinError(ctypes.get_last_error())
+    pinned = output.value
+    slash = chr(92)
+    if pinned.startswith(slash * 2 + '?' + slash + 'UNC' + slash): pinned = slash * 2 + pinned[8:]
+    elif pinned.startswith(slash * 2 + '?' + slash): pinned = pinned[4:]
+    return pinned
+
 def read_pinned_source(path, expected_hash, limit):
     flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(path, flags)
     try:
-        pinned_path = fcntl.fcntl(descriptor, 50, b'\0' * 1024).split(b'\0', 1)[0].decode('utf-8')
-        if pinned_path != path: raise ValueError('package module descriptor escaped reviewed path')
+        pinned_path = descriptor_path(descriptor)
+        if os.path.normcase(os.path.abspath(pinned_path)) != os.path.normcase(os.path.abspath(path)):
+            raise ValueError('package module descriptor escaped reviewed path')
         before = os.fstat(descriptor)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size < 1 or before.st_size > limit:
             raise ValueError('unsafe package module input')
@@ -454,9 +486,10 @@ def read_pinned_source(path, expected_hash, limit):
     return raw
 
 def apply_limits():
-    resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+    if resource is not None:
+        resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
 
 class LimitedText:
     def __init__(self, limit=4096): self.limit, self.count = limit, 0

@@ -83,4 +83,54 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       stdout: "sandbox-host-ok\r\n",
     });
   }, 240_000);
+
+  it("kills the attested Python job before returning from a wall-clock timeout", () => {
+    const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-windows-sandbox-timeout-")));
+    roots.push(runRoot);
+    const layout = resolveSelectedPythonLayout(suitePython());
+    const hostPath = resolve("dist/desktop/qdevbot-windows-sandbox-host.exe");
+    const preparation = spawnSync(hostPath, [
+      "--prepare-runtime",
+      "--runtime-root", layout.prefixRealPath,
+      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
+      "--executable", layout.executableRealPath,
+    ], { encoding: "utf8", timeout: 180_000, windowsHide: true });
+    expect(preparation.status).toBe(0);
+    const result = spawnSync(hostPath, [
+      "--run-root", runRoot,
+      "--runtime-root", layout.prefixRealPath,
+      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
+      "--timeout-ms", "2000",
+      "--",
+      layout.executableRealPath,
+      "-I", "-S", "-B", "-c",
+      "import os, time\nprint(os.getpid(), flush=True)\nwhile True: time.sleep(1)",
+    ], {
+      cwd: runRoot,
+      encoding: "utf8",
+      timeout: 15_000,
+      windowsHide: true,
+      env: {
+        HOME: runRoot,
+        USERPROFILE: runRoot,
+        TEMP: runRoot,
+        TMP: runRoot,
+        TMPDIR: runRoot,
+        PYTHONDONTWRITEBYTECODE: "1",
+        PYTHONNOUSERSITE: "1",
+        LOCALAPPDATA: process.env.LOCALAPPDATA,
+        SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
+        WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
+      },
+    });
+    expect({ status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr }).toEqual({
+      status: 124,
+      signal: null,
+      stdout: expect.stringMatching(/^\d+\r?\n$/),
+      stderr: "",
+    });
+    const pid = Number(result.stdout.trim());
+    expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow();
+  }, 240_000);
 });
