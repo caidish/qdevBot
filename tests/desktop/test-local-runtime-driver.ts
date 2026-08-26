@@ -5,6 +5,7 @@ import { channel } from "node:diagnostics_channel";
 import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import {
@@ -2185,6 +2186,22 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       combine.mockRestore();
       timeout.mockRestore();
     }
+  });
+
+  it("fails closed on a child that never consumes runtime acceptance", async () => {
+    const driver = new LocalDesktopRuntimeDriver({ startTimeoutMs: 150 });
+    const internals = driver as unknown as {
+      acceptRuntimeAttestation(child: ChildProcess): Promise<void>;
+    };
+    const acceptance = new Writable({
+      write(_chunk, _encoding, _callback) {
+        // Deliberately leave the Windows-style pipe write pending.
+      },
+    });
+    const child = { stdio: [null, null, null, null, acceptance] } as unknown as ChildProcess;
+
+    await expect(internals.acceptRuntimeAttestation(child)).rejects.toThrow(/acceptance timed out/i);
+    expect(acceptance.destroyed).toBe(true);
   });
 
   it("ends an owned Project server when its supervisor lifecycle channel closes", async () => {

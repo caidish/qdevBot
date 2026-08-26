@@ -297,6 +297,15 @@ export function writeFakeInterpreter(directory: string, name: string, body: stri
     `const shimPid = Number(process.env.QDEVBOT_FAKE_INTERPRETER_PID);`,
     `if (Number.isSafeInteger(shimPid) && shimPid > 0) Object.defineProperty(process, "pid", { value: shimPid });`,
     `process.argv = [process.execPath, __filename, ...args];`,
+    // A Windows anonymous-pipe write does not complete until the child reads
+    // from it. The fake Jupyter bodies emit attestation synchronously, so keep
+    // their runtime-acceptance channel flowing just as the real Python launcher
+    // does. Other fake interpreters, including the explicit fd-forwarding
+    // contract, do not set this protocol variable and retain direct fd control.
+    `const qdevbotAcceptanceFd = Number(process.env.QDEVBOT_RUNTIME_ACCEPTANCE_FD);`,
+    `const qdevbotAcceptanceChannel = process.platform === "win32" && Number.isInteger(qdevbotAcceptanceFd) ? require("node:fs").createReadStream(null, { fd: qdevbotAcceptanceFd, autoClose: false }) : null;`,
+    `qdevbotAcceptanceChannel?.on("error", () => {});`,
+    `qdevbotAcceptanceChannel?.resume();`,
     body,
   ].join("\n"), "utf8");
   writeFileSync(sourcePath, shimSource(process.execPath), "utf8");

@@ -208,6 +208,52 @@ describe("Windows Desktop platform boundaries", () => {
     }
   });
 
+  it.runIf(process.platform === "win32")("keeps the fake Jupyter acceptance pipe flowing without changing its observed host identity", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-native-interpreter-acceptance-"));
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      const executable = writeFakeInterpreter(root, "fake-jupyter-runtime", [
+        "const fs = require('node:fs');",
+        "fs.writeFileSync(3, JSON.stringify({ outerPid: process.pid, innerPid: qdevbotInnerPid }) + '\\n');",
+        "const lifecycle = fs.createReadStream(null, { fd: 5, autoClose: false });",
+        "lifecycle.resume();",
+        "lifecycle.on('end', () => process.exit(0));",
+        "lifecycle.on('error', () => process.exit(2));",
+      ].join("\n"));
+      child = spawn(executable, [], {
+        env: {
+          ...process.env,
+          QDEVBOT_RUNTIME_ACCEPTANCE_FD: "4",
+          QDEVBOT_RUNTIME_LIFECYCLE_FD: "5",
+        },
+        stdio: ["ignore", "ignore", "ignore", "pipe", "pipe", "pipe"],
+      });
+      const attestation = child.stdio[3]!;
+      attestation.setEncoding("utf8");
+      const [chunk] = await once(attestation, "data") as [string];
+      const identity = JSON.parse(chunk.trim()) as { outerPid: number; innerPid: number };
+      expect(identity.outerPid).toBe(child.pid);
+      expect(identity.innerPid).not.toBe(child.pid);
+
+      await new Promise<void>((resolveWrite, rejectWrite) => {
+        const timeout = setTimeout(
+          () => rejectWrite(new Error("Fake Jupyter acceptance write did not drain.")),
+          2_000,
+        );
+        child!.stdio[4]!.end("accepted\n", "utf8", () => {
+          clearTimeout(timeout);
+          resolveWrite();
+        });
+      });
+      child.stdio[5]!.destroy();
+      const [code] = await once(child, "exit");
+      expect(code).toBe(0);
+    } finally {
+      if (child?.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "win32")("kills the inner test interpreter when the observed host is terminated", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdb-native-interpreter-job-"));
     let child: ReturnType<typeof spawn> | undefined;

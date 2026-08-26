@@ -62,7 +62,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
   });
 
   it("rejects real QCoDeS setters under runtime-generated ordinary revocation with exact operation identity", async () => {
-    await expect(execFileAsync(
+    const execution = await execFileAsync(
       process.execPath,
       [
         join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
@@ -78,7 +78,16 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
           PYTHONNOUSERSITE: "1",
         },
       },
-    )).resolves.toMatchObject({ stderr: "" });
+    ).catch((error: unknown) => {
+      const failure = error as { message?: unknown; stdout?: unknown; stderr?: unknown };
+      throw new Error([
+        "ordinary-device-write-revocation-runtime fixture failed",
+        `message: ${String(failure.message ?? error)}`,
+        `stdout: ${String(failure.stdout ?? "").slice(-12_000)}`,
+        `stderr: ${String(failure.stderr ?? "").slice(-12_000)}`,
+      ].join("\n"), { cause: error });
+    });
+    expect(execution).toMatchObject({ stderr: "" });
   }, 110_000);
 
   it("atomically fences real writers through E-stop, restart, and public verified recovery", async () => {

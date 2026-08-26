@@ -80,6 +80,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: npm ci
 
+      - name: Install Playwright Chromium
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
+
       # First real compile of the Windows port on Windows.
       - name: Build adapter (tsc)
         run: npm run build
@@ -235,6 +239,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: npm ci
+
+      - name: Install Playwright Chromium
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
+
       - run: npm run build
 
       - name: Prepare Code OSS source for survey

@@ -5164,6 +5164,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const finish = (callback: () => void): void => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         input.off("error", onError);
         callback();
       };
@@ -5171,6 +5172,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         `Jupyter child runtime acceptance channel failed: ${error.message}`,
         { cause: error },
       )));
+      const timer = setTimeout(() => finish(() => {
+        input.destroy();
+        rejectPromise(new Error("Jupyter child runtime acceptance timed out."));
+      }), Math.max(100, this.startTimeoutMs - 50));
       input.once("error", onError);
       input.end("accepted\n", "utf8", () => finish(resolvePromise));
     });

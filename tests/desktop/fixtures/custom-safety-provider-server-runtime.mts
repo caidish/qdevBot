@@ -19,6 +19,7 @@ import {
   type DesktopStationControlDescriptorV1,
 } from "../../../src/desktop/contract.js";
 import { DesktopProjectStore } from "../../../src/desktop/project-store.js";
+import { applyPrivateMode } from "../../../src/desktop/platform-filesystem.js";
 import { DesktopRuntimeEnvironmentService } from "../../../src/desktop/runtime-environment-service.js";
 import { captureFrozenStationExecutionPayload } from "../../../src/desktop/local-runtime-driver.js";
 import { DesktopStationSafetyProviderAuthorizationService } from "../../../src/desktop/station-safety-provider-authorization-service.js";
@@ -813,8 +814,17 @@ function installReviewedProviderPackage(
   const providerRevision = sha(source);
   const packagePath = join(configDirectory, "station-safety", "providers", providerId, providerRevision);
   mkdirSync(packagePath, { recursive: true, mode: 0o700 });
-  writeFileSync(join(packagePath, "provider.mjs"), source, { mode: 0o600 });
-  writeFileSync(join(packagePath, "manifest.json"), `${JSON.stringify({
+  for (const path of [
+    configDirectory,
+    join(configDirectory, "station-safety"),
+    join(configDirectory, "station-safety", "providers"),
+    join(configDirectory, "station-safety", "providers", providerId),
+    packagePath,
+  ]) applyPrivateMode(path, 0o700);
+  const entrypointPath = join(packagePath, "provider.mjs");
+  const manifestPath = join(packagePath, "manifest.json");
+  writeFileSync(entrypointPath, source, { mode: 0o600 });
+  writeFileSync(manifestPath, `${JSON.stringify({
     schemaVersion: "qdevbot.station-safety-provider-package/1",
     providerId,
     providerRevision,
@@ -823,6 +833,8 @@ function installReviewedProviderPackage(
     entrypoint: "provider.mjs",
     reviewed: true,
   }, null, 2)}\n`, { mode: 0o600 });
+  applyPrivateMode(entrypointPath, 0o600);
+  applyPrivateMode(manifestPath, 0o600);
   return {
     providerRevision,
     implementationSha256: providerRevision,
@@ -841,6 +853,7 @@ async function run(): Promise<void> {
   const projectPath = join(root, "project");
   const configDirectory = join(root, "trusted-config");
   const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-"));
+  applyPrivateMode(runtimeDirectory, 0o700);
   const providerId = "lab.reviewed-server-provider";
   let supervisor: DesktopSupervisorServer | null = null;
   let socket: Socket | null = null;

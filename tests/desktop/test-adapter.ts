@@ -4250,13 +4250,7 @@ describe("DesktopAdapter", () => {
     writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");
     const probe = () => ({
       pythonVersion: versions.python,
-      packages: {
-        ipykernel: versions.ipykernel,
-        instrmcp: versions.instrmcp,
-        jupyterlab: versions.jupyterlab,
-        qcodes: versions.qcodes,
-        qmeasure: versions.qmeasure,
-      },
+      packages: testRuntimePackages(),
     });
     const environmentService = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
@@ -4274,7 +4268,8 @@ describe("DesktopAdapter", () => {
     const initialStatus = await adapter.handle(request("runtime.managed.status", {}));
     expect(initialStatus, JSON.stringify(initialStatus, null, 2))
       .toMatchObject({ ok: true, payload: { runtime: { state: "not-installed" } } });
-    expect(await adapter.handle(request("runtime.managed.install", {}))).toMatchObject({
+    const installed = await adapter.handle(request("runtime.managed.install", {}));
+    expect(installed, JSON.stringify(installed, null, 2)).toMatchObject({
       ok: true,
       payload: {
         runtime: { state: "ready", versions },
