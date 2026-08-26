@@ -6,14 +6,20 @@ import { findIsolatedProjectRoot } from "../support/native-faults.js";
 import { closeQdevbotNativeWindow } from "../support/macos-native-dialog.js";
 import { rejectDevelopmentWindow, test, expect, waitForZeroWindows } from "../support/native-app.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
+import { windowsShellExecute } from "../support/windows-shell.js";
 
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 function registerApplication(): void {
+  if (process.platform === "win32") return; // The release gate already verified the installed HKCU handler.
   execFileSync(LSREGISTER, ["-f", process.env.QDEVBOT_DESKTOP_APP_PATH!], { stdio: "pipe", timeout: 30_000 });
 }
 
 function openDeepLink(url: string): void {
+  if (process.platform === "win32") {
+    windowsShellExecute(url);
+    return;
+  }
   execFileSync("/usr/bin/open", [url], { stdio: "pipe", timeout: 30_000 });
 }
 
@@ -34,7 +40,7 @@ function existingEntityLink(releaseHome: string): { url: string; sessionId: stri
   return { url: `qdevbot-desktop://open?${query.toString()}`, sessionId: session.sessionId };
 }
 
-test.describe.serial("WB-PKG-DEEP-01 LaunchServices URL handling", () => {
+test.describe.serial("WB-PKG-DEEP-01 installed native URL handling", () => {
   test("warm and duplicate OS delivery navigate one existing Session without duplicate windows or work", async ({
     nativeApp,
     qdevbotWebview,

@@ -349,6 +349,15 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
   // randomized parent path and socket suffix.
   const userDataDirectory = resolve(releaseHome, "u");
   mkdirSync(userDataDirectory, { recursive: true, mode: 0o700 });
+  const appEnvironment = releaseApplicationEnvironment(releaseHome, executablePath);
+  return electron.launch({
+    executablePath,
+    env: appEnvironment,
+    args: [`--user-data-dir=${userDataDirectory}`, "--disable-updates", ...extraArguments],
+  });
+}
+
+export function releaseApplicationEnvironment(releaseHome: string, executablePath: string): Record<string, string> {
   const appEnvironment = Object.fromEntries(
     Object.entries(process.env).filter(([name, value]) => value !== undefined
       && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
@@ -374,11 +383,7 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
       }
       : {}),
   });
-  return electron.launch({
-    executablePath,
-    env: appEnvironment,
-    args: [`--user-data-dir=${userDataDirectory}`, "--disable-updates", ...extraArguments],
-  });
+  return appEnvironment;
 }
 
 export async function waitForZeroWindows(nativeApp: ElectronApplication, timeoutMs = 15_000): Promise<void> {
@@ -414,19 +419,26 @@ export async function reopenWindowThroughLaunchServices(
     : null;
   if (total === 1 && !existing) throw new Error("LaunchServices reopen could not resolve the hidden native window");
   const created = existing ? null : nativeApp.waitForEvent("window", { timeout: 30_000 });
-  // LaunchServices reopen has no Windows counterpart: reactivating a running
-  // app from the shell is a macOS lifecycle event with no equivalent contract
-  // here. Fail by name rather than through a missing /usr/bin/open.
-  if (process.platform !== "darwin") {
-    throw new Error("LaunchServices reopen is a macOS lifecycle contract and has no Windows equivalent.");
+  if (process.platform === "win32") {
+    const executable = packagedExecutable();
+    execFileSync(executable, [
+      `--user-data-dir=${resolve(releaseHome, "u")}`,
+      "--disable-updates",
+      "--reuse-window",
+    ], {
+      env: releaseApplicationEnvironment(releaseHome, executable),
+      stdio: "ignore",
+      timeout: 30_000,
+    });
+  } else {
+    execFileSync("/usr/bin/open", [
+      ...(options.newApplicationInstance === false ? [] : ["-n"]),
+      packagedApplicationPath(),
+      "--args",
+      `--user-data-dir=${resolve(releaseHome, "u")}`,
+      "--disable-updates",
+    ], { stdio: "ignore" });
   }
-  execFileSync("/usr/bin/open", [
-    ...(options.newApplicationInstance === false ? [] : ["-n"]),
-    packagedApplicationPath(),
-    "--args",
-    `--user-data-dir=${resolve(releaseHome, "u")}`,
-    "--disable-updates",
-  ], { stdio: "ignore" });
   const page = existing ?? await created!;
   await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length), { timeout: 30_000 }).toBe(1);

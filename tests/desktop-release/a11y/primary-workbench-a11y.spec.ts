@@ -480,13 +480,16 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
   await assertModal(qdevbotWebview.getByTestId("experiment-create"), experiment);
 });
 
-test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation → main → status order", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+test("WB-A11Y-AX-01 validates complete OS accessibility naming and safety → navigation → main → status order", async ({ nativeApp, appWindow, qdevbotWebview }) => {
   await appWindow.bringToFront();
   await expect(qdevbotWebview.getByTestId("action-open")).toBeVisible();
   const nodes = qdevbotMacOsAxSnapshot(nativeApp.process().pid);
   const systemWindowControls = new Set(["AXCloseButton", "AXFullScreenButton", "AXMinimizeButton"]);
+  const actionableRoles = process.platform === "win32"
+    ? ["ControlType.Button", "ControlType.Hyperlink", "ControlType.Edit", "ControlType.ComboBox", "ARIA.button", "ARIA.link", "ARIA.textbox", "ARIA.combobox"]
+    : ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"];
   const productActionable = nodes.filter((node) =>
-    ["AXButton", "AXLink", "AXTextField", "AXPopUpButton"].some((role) => node.role.includes(role))
+    actionableRoles.some((role) => node.role.includes(role))
     && node.enabled
     && !systemWindowControls.has(node.subrole),
   );
@@ -506,7 +509,7 @@ test("WB-A11Y-AX-01 validates complete macOS AX naming and safety → navigation
   ).toBe(true);
   expect([indices.safety, indices.navigation, indices.main, indices.status]).toEqual([...Object.values(indices)].sort((left, right) => left - right));
   expect(names.join("\n")).not.toMatch(/Explorer|Extensions|Command Palette|Monaco/);
-  expect(nodes.filter((node) => /AXHeading|AXLandmark/.test(node.role)).length).toBeGreaterThan(0);
+  expect(nodes.filter((node) => /AXHeading|AXLandmark|ARIA\.(?:heading|navigation|main|status)/.test(node.role)).length).toBeGreaterThan(0);
 });
 
 test("WB-A11Y-ZOOM-01 preserves every control, boundary, and local-only overflow at 100/200/400 percent", async ({ nativeApp, appWindow, qdevbotWebview }) => {

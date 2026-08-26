@@ -13,6 +13,7 @@ import {
   assertNormalMonacoIsInert,
   assertPrimaryWorkbenchTopology,
 } from "../support/primary-workbench.js";
+import { windowsShellExecuteApplication } from "../support/windows-shell.js";
 
 async function sha256File(path: string): Promise<string> {
   const hash = createHash("sha256");
@@ -44,9 +45,13 @@ const EXACT_MENU_LEAF_LABELS = [
   "Zoom Out",
 ].sort();
 const STOCK_SHORTCUTS = [
-  ["F1"], ["Meta+Shift+P"], ["Meta+P"], ["Meta+B"], ["Meta+J"], ["Meta+Shift+E"], ["Meta+Shift+X"], ["Meta+O"],
-  ["Meta+K", "Meta+S"], ["Meta+K", "Meta+T"],
+  ["F1"], ["Mod+Shift+P"], ["Mod+P"], ["Mod+B"], ["Mod+J"], ["Mod+Shift+E"], ["Mod+Shift+X"], ["Mod+O"],
+  ["Mod+K", "Mod+S"], ["Mod+K", "Mod+T"],
 ] as const;
+
+function nativeShortcut(value: string): string {
+  return value.replace("Mod", process.platform === "win32" ? "Control" : "Meta");
+}
 
 // Seeds the Code - OSS state database this oracle expects to find on a cold
 // launch. It used to shell out to /usr/bin/sqlite3, which does not exist on
@@ -102,7 +107,7 @@ test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", 
   await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);
 });
 
-test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and a real fatal fault", async () => {
+test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a real fatal fault", async () => {
   const firstFrameHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
   mkdirSync(join(firstFrameHome, "tmp"), { mode: 0o700 });
   const userData = join(firstFrameHome, "u");
@@ -122,7 +127,8 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
     // The stop boundary proves the same prelaunch stream remained active for the whole observation window.
     expect(capture.captureStoppedAtMonotonicNs).toBeGreaterThan(frames.at(-1)!.capturedAtMonotonicNs);
     expect((capture.captureStoppedAtMonotonicNs - frames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(8_000);
-    expect(frames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "window capture must transition one prelaunch ScreenCaptureKit SCStream to the exact SCWindow filter").toBe(true);
+    const expectedCapture = process.platform === "win32" ? "dwm-printwindow-stream" : "screencapturekit-stream";
+    expect(frames.every((frame) => frame.discoveredBy === expectedCapture), "window capture must bind one prelaunch compositor observer to the exact native window").toBe(true);
     expect(frames.every((frame) => !frame.blank), JSON.stringify(frames, null, 2)).toBe(true);
     const normalText = frames.map((frame) => frame.visualText).join("\n");
     expect(normalText).toMatch(/Starting QDevBot Desktop/i);
@@ -157,7 +163,7 @@ test("WB-PKG-FIRSTFRAME-01 observes every earliest NSWindow compositor frame and
       expect(fatalFrames[0].capturedAtMonotonicNs).toBeGreaterThan(fatalCapture.launchedAtMonotonicNs);
       expect(fatalCapture.captureStoppedAtMonotonicNs).toBeGreaterThan(fatalFrames.at(-1)!.capturedAtMonotonicNs);
       expect((fatalCapture.captureStoppedAtMonotonicNs - fatalFrames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(12_000);
-      expect(fatalFrames.every((frame) => frame.discoveredBy === "screencapturekit-stream"), "fatal capture must transition the same prelaunch ScreenCaptureKit SCStream to the exact SCWindow filter").toBe(true);
+      expect(fatalFrames.every((frame) => frame.discoveredBy === expectedCapture), "fatal capture must keep the same prelaunch compositor observer bound to the exact native window").toBe(true);
       expect(fatalFrames.every((frame) => !frame.blank), JSON.stringify(fatalFrames, null, 2)).toBe(true);
       const fatalText = fatalFrames.map((frame) => frame.visualText).join("\n");
       for (const action of ["Retry", "Diagnostics", "Quit"]) expect(fatalText).toContain(action);
@@ -182,11 +188,14 @@ test("WB-STOCK-01 enforces the native menu allowlist and prohibited shortcut cor
     ]);
     return leaves(Menu.getApplicationMenu()?.items ?? []);
   });
-  expect(menu.map((item) => item.label).sort()).toEqual(EXACT_MENU_LEAF_LABELS);
+  const expectedLabels = process.platform === "win32"
+    ? EXACT_MENU_LEAF_LABELS.filter((label) => !["About QDevBot Desktop", "Hide Others", "Hide QDevBot Desktop", "Show All"].includes(label))
+    : EXACT_MENU_LEAF_LABELS;
+  expect(menu.map((item) => item.label).sort()).toEqual(expectedLabels);
   expect(menu.every((item) => Boolean(item.id || item.role))).toBe(true);
   for (const sequence of STOCK_SHORTCUTS) {
     await appWindow.keyboard.press("Escape");
-    for (const key of sequence) await appWindow.keyboard.press(key);
+    for (const key of sequence) await appWindow.keyboard.press(nativeShortcut(key));
     await expect(appWindow.locator(".quick-input-widget:visible, .monaco-workbench .sidebar:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
     await expect(appWindow.locator("#qdevbot-primary-workbench")).toBeVisible();
   }
@@ -300,7 +309,16 @@ test("WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-
   });
   const liveFile = join(releaseHome, "live-open-file-must-not-open.txt");
   writeFileSync(liveFile, "must never open through the macOS open-file AppleEvent\n", { mode: 0o600 });
-  execFileSync("/usr/bin/open", ["-a", resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!), liveFile], { stdio: "pipe", timeout: 30_000 });
+  if (process.platform === "win32") {
+    windowsShellExecuteApplication(packagedExecutable(), [
+      `--user-data-dir=${join(releaseHome, "u")}`,
+      "--disable-updates",
+      "--reuse-window",
+      liveFile,
+    ]);
+  } else {
+    execFileSync("/usr/bin/open", ["-a", resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!), liveFile], { stdio: "pipe", timeout: 30_000 });
+  }
   await appWindow.waitForTimeout(500);
   expect(nativeApp.windows()).toHaveLength(before.windows);
   expect(await appWindow.title()).toBe(before.title);

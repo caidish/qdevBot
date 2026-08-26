@@ -20,6 +20,7 @@ import {
   expect,
   waitForZeroWindows,
 } from "../support/native-app.js";
+import { windowsCurrentUserSid, windowsProcessSecurityInventory } from "../support/windows-shell.js";
 import type { ElectronApplication, Frame, Page } from "@playwright/test";
 // Plain ESM support is intentionally consumed by both the gate and this independent package oracle.
 // @ts-expect-error package evidence support has no generated declaration
@@ -40,6 +41,24 @@ interface ProcessBoundaryEvidence {
 }
 
 function processBoundaryEvidence(rootPid: number, appPath: string, rawCapabilityRepresentations: string[] = []): ProcessBoundaryEvidence[] {
+  if (process.platform === "win32") {
+    const currentSid = windowsCurrentUserSid();
+    const expectedExecutable = realpathSync(process.env.QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE!).toLowerCase();
+    return windowsProcessSecurityInventory(rootPid).map((row) => {
+      const productArguments = row.command
+        .replace(/ --inspect=0\b/g, "")
+        .replace(/ --remote-debugging-port=0\b/g, "");
+      return {
+        pid: row.pid,
+        currentUser: row.sid === currentSid,
+        packagedRootExecutable: row.pid === rootPid && row.executable.toLowerCase() === expectedExecutable,
+        forbiddenProductArgument: /--extensions-dir|--extensionDevelopmentPath|--inspect(?:-brk)?(?:=|\s|$)|--remote-debugging-port(?:=|\s|$)|\b(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY)=/i.test(productArguments),
+        forbiddenEnvironmentVariable: /(?:^|\0)(?:OPENAI_API_KEY|AUTHORIZATION|QDEVBOT_CAPABILITY|NODE_OPTIONS|PYTHONPATH|DYLD_INSERT_LIBRARIES)=/i.test(row.environment),
+        developerRuntimePath: /[A-Z]:\\Users\\[^\\\s]+\\(?:anaconda|miniforge|instrMCP)(?:\\|\b)/i.test(row.environment),
+        rawCapabilityLeak: rawCapabilityRepresentations.some((representation) => productArguments.includes(representation) || row.environment.includes(representation)),
+      };
+    });
+  }
   const table = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
     const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
     return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4] }] : [];
@@ -106,7 +125,7 @@ async function installPackagedCapabilityRecorder(page: Page): Promise<{
     const originalGetRandomValues = crypto.getRandomValues.bind(crypto);
     Object.defineProperty(crypto, "getRandomValues", {
       configurable: true,
-      value<T extends ArrayBufferView | null>(array: T): T {
+      value<T extends ArrayBufferView>(array: T): T {
         const result = originalGetRandomValues(array);
         if (result instanceof Uint8Array && result.byteLength === 32 && !(markerName in result)) {
           Object.defineProperty(result, markerName, { value: true });

@@ -1,0 +1,106 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { NativeFrameCapture, NativeFrameObservation } from "./native-first-frame.js";
+
+let compiledHelper: string | null = null;
+
+function helperBinary(): string {
+  if (compiledHelper) return compiledHelper;
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  if (!systemRoot) throw new Error("SystemRoot is required for Windows compositor capture.");
+  const compiler = [
+    join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+    join(systemRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
+  ].find(existsSync);
+  if (!compiler) throw new Error("The in-box x64 C# compiler is required for Windows compositor capture.");
+  const directory = mkdtempSync(join(tmpdir(), "qdevbot-windows-first-frame-"));
+  const executable = join(directory, "qdevbot-windows-first-frame.exe");
+  execFileSync(compiler, [
+    "/nologo", "/optimize+", "/target:exe", "/platform:x64",
+    "/reference:System.Drawing.dll", "/reference:System.Web.Extensions.dll",
+    "/reference:UIAutomationClient.dll", "/reference:UIAutomationTypes.dll",
+    `/out:${executable}`,
+    fileURLToPath(new URL("./windows-native-first-frame.cs", import.meta.url)),
+  ], { stdio: "pipe", timeout: 60_000 });
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  compiledHelper = executable;
+  return executable;
+}
+
+async function runHelper(args: string[], environment: Record<string, string>, timeoutMs: number): Promise<string> {
+  const child = spawn(helperBinary(), args, { env: environment, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exit = await Promise.race([
+    new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolvePromise) => child.once("exit", (code, signal) => resolvePromise({ code, signal }))),
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("Windows compositor capture exceeded its bounded runtime.")); }, timeoutMs);
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+  if (exit.code !== 0) throw new Error(`Windows compositor capture failed (${String(exit.code ?? exit.signal)}): ${stderr.trim().slice(0, 2_000)}`);
+  return stdout;
+}
+
+export async function captureEarliestWindowsFrames(input: {
+  executable: string;
+  userData: string;
+  environment: Record<string, string>;
+  args?: string[];
+  maxFrames?: number;
+  timeoutMs?: number;
+  minimumCaptureMs?: number;
+}): Promise<NativeFrameCapture> {
+  const timeoutMs = input.timeoutMs ?? 20_000;
+  const output = await runHelper([
+    String(input.maxFrames ?? 600), String(timeoutMs), String(input.minimumCaptureMs ?? 8_000), "unused",
+    input.executable, `--user-data-dir=${input.userData}`, "--disable-updates", ...(input.args ?? []),
+  ], input.environment, timeoutMs + 90_000);
+  const records = output.split(/\r?\n/).filter(Boolean).map((line, index) => {
+    try { return JSON.parse(line) as Record<string, unknown>; }
+    catch { throw new Error(`Windows compositor capture emitted invalid JSON at line ${index + 1}.`); }
+  });
+  const one = (kind: string) => {
+    const rows = records.filter((record) => record.kind === kind);
+    if (rows.length !== 1) throw new Error(`Windows compositor capture requires exactly one ${kind} record.`);
+    return rows[0];
+  };
+  const started = one("capture-start");
+  const prelaunch = one("prelaunch-frame");
+  const launched = one("launched");
+  const filtered = one("window-filter");
+  const stopped = one("capture-stop");
+  const frames = records.filter((record) => record.kind === "frame").map((record) => ({
+    ordinal: record.ordinal,
+    capturedAtUnixMs: record.capturedAtUnixMs,
+    capturedAtMonotonicNs: record.capturedAtMonotonicNs,
+    windowNumber: record.windowNumber,
+    visualText: record.visualText,
+    pixelVariance: record.pixelVariance,
+    sampledColors: record.sampledColors,
+    blank: record.blank,
+    discoveredBy: "dwm-printwindow-stream",
+  })) as NativeFrameObservation[];
+  if (frames.length === 0) throw new Error("Windows compositor capture observed zero exact target-window frames.");
+  return {
+    captureStartedAtUnixMs: started.unixMs as number,
+    captureStartedAtMonotonicNs: started.monotonicNs as number,
+    prelaunchCapturedAtUnixMs: prelaunch.unixMs as number,
+    prelaunchCapturedAtMonotonicNs: prelaunch.monotonicNs as number,
+    launchedAtUnixMs: launched.unixMs as number,
+    launchedAtMonotonicNs: launched.monotonicNs as number,
+    windowFilterAppliedAtUnixMs: filtered.unixMs as number,
+    windowFilterAppliedAtMonotonicNs: filtered.monotonicNs as number,
+    targetWindowNumber: filtered.windowNumber as number,
+    captureStoppedAtUnixMs: stopped.unixMs as number,
+    captureStoppedAtMonotonicNs: stopped.monotonicNs as number,
+    targetPid: launched.pid as number,
+    frames,
+  };
+}

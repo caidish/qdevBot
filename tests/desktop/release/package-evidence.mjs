@@ -375,8 +375,8 @@ export function verifyObservedProcessTree(evidence, packageEvidence, requiredCom
     jupyterlab: /(?:^|[\\/])python(?:3(?:\.\d+)?)?(?:\.exe)?["']?\s+-I\s+-S\s+-c\s+[^\n]*(?:run_module\(["']jupyter["']|jupyter(?:-lab|\s+lab))[^\n]*\s+lab(?:\s|$)/i,
   };
   const embedded = new Set([
-    "packaged-app", "primary-workbench", "macos-native-dialog", "native-safety",
-    "background-notifications", "advanced-terminal", "launchservices-url-handler", "real-component-fault-injection",
+    "packaged-app", "primary-workbench", "native-file-dialog", "native-safety",
+    "background-notifications", "advanced-terminal", "native-url-handler", "real-component-fault-injection",
   ]);
   const required = [...new Set(requiredComponents ?? [])];
   const unknown = required.filter((component) => !probes[component] && !embedded.has(component));

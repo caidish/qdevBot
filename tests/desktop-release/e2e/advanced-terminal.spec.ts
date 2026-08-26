@@ -23,6 +23,10 @@ async function expectFile(path: string, expected: string) {
   }).toBe(expected);
 }
 
+function powerShellLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
 test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
   test("WB-PKG-TERM-01 shows only the real integrated Terminal with outer Back and native safety", async ({ appWindow, qdevbotWebview, releaseHome }) => {
     await ensureActiveTutorialControl(qdevbotWebview);
@@ -52,7 +56,9 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     ]) await expect(appWindow.locator(selector)).toBeHidden();
 
     const pwdProof = join(projectRoot, ".qdevbot", "terminal-pwd.txt");
-    await runTerminalCommand(appWindow, `/bin/pwd > ${JSON.stringify(pwdProof)}`);
+    await runTerminalCommand(appWindow, process.platform === "win32"
+      ? `[IO.File]::WriteAllText(${powerShellLiteral(pwdProof)}, (Get-Location).Path + [Environment]::NewLine)`
+      : `/bin/pwd > ${JSON.stringify(pwdProof)}`);
     await expectFile(pwdProof, `${projectRoot}\n`);
     expect(projectRoot).not.toBe("/");
     expect(projectRoot).not.toBe(releaseHome);
@@ -68,17 +74,20 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "terminal");
     const environmentProof = join(projectRoot, ".qdevbot", "terminal-environment.txt");
     const secretNames = "API_KEY|BASE_URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE|QDEVBOT_HOST_CAPABILITY";
-    const environmentProbe = Buffer.from(
-      `/usr/bin/env | /usr/bin/cut -d= -f1 | /usr/bin/grep -E '${secretNames}' > ${JSON.stringify(environmentProof)} || true`,
-    ).toString("base64");
-    await runTerminalCommand(
-      appWindow,
-      `/bin/echo '${environmentProbe}' | /usr/bin/base64 -D | /bin/sh`,
-    );
+    if (process.platform === "win32") {
+      await runTerminalCommand(appWindow, `$matches = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match ${powerShellLiteral(secretNames)} }); [IO.File]::WriteAllText(${powerShellLiteral(environmentProof)}, ($matches -join [Environment]::NewLine))`);
+    } else {
+      const environmentProbe = Buffer.from(
+        `/usr/bin/env | /usr/bin/cut -d= -f1 | /usr/bin/grep -E '${secretNames}' > ${JSON.stringify(environmentProof)} || true`,
+      ).toString("base64");
+      await runTerminalCommand(appWindow, `/bin/echo '${environmentProbe}' | /usr/bin/base64 -D | /bin/sh`);
+    }
     await expectFile(environmentProof, "");
 
     const markerSetProof = join(projectRoot, ".qdevbot", "terminal-marker-set.txt");
-    await runTerminalCommand(appWindow, `QDB_PTY_MARKER=qdevbot-pty-preserved; : > ${JSON.stringify(markerSetProof)}`);
+    await runTerminalCommand(appWindow, process.platform === "win32"
+      ? `$env:QDB_PTY_MARKER = 'qdevbot-pty-preserved'; [IO.File]::WriteAllText(${powerShellLiteral(markerSetProof)}, '')`
+      : `QDB_PTY_MARKER=qdevbot-pty-preserved; : > ${JSON.stringify(markerSetProof)}`);
     await expectFile(markerSetProof, "");
     await appWindow.locator("[data-qdevbot-terminal-back]").click();
     await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "live");
@@ -87,7 +96,9 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
 
     await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
     const markerReadProof = join(projectRoot, ".qdevbot", "terminal-marker-read.txt");
-    await runTerminalCommand(appWindow, `/usr/bin/printf '%s' \"$QDB_PTY_MARKER\" > ${JSON.stringify(markerReadProof)}`);
+    await runTerminalCommand(appWindow, process.platform === "win32"
+      ? `[IO.File]::WriteAllText(${powerShellLiteral(markerReadProof)}, $env:QDB_PTY_MARKER)`
+      : `/usr/bin/printf '%s' \"$QDB_PTY_MARKER\" > ${JSON.stringify(markerReadProof)}`);
     await expectFile(markerReadProof, "qdevbot-pty-preserved");
     await appWindow.locator("[data-qdevbot-terminal-back]").click();
   });

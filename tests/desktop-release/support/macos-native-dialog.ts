@@ -3,6 +3,15 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  cancelWindowsNativePanel,
+  clickWindowsNativeAlertButton,
+  closeWindowsProcessWindow,
+  requestWindowsProcessQuit,
+  selectWindowsNativePanelPath,
+  windowsAccessibilitySnapshot,
+  windowsNativeAlertButtons,
+} from "./windows-shell.js";
 
 const axHelperSource = fileURLToPath(new URL("./macos-ax-snapshot.swift", import.meta.url));
 let compiledAxHelper: string | null = null;
@@ -83,6 +92,10 @@ end waitForPanelDismissal
 `;
 
 export function closeQdevbotNativeWindow(pid: number | undefined): void {
+  if (process.platform === "win32") {
+    closeWindowsProcessWindow(Number(requirePid(pid)));
+    return;
+  }
   const processId = requirePid(pid);
   const activationScript = `
 ObjC.import("AppKit")
@@ -130,7 +143,7 @@ end run
   postCommandKeyToProcess(processId, 13);
 }
 
-function postCommandKeyToProcess(processId: number, virtualKey: number): void {
+function postCommandKeyToProcess(processId: string, virtualKey: number): void {
   const targetedCommandKey = `
 import CoreGraphics
 import Foundation
@@ -145,20 +158,32 @@ for keyDown in [true, false] {
   event.postToPid(processId)
 }
 `;
-  execFileSync("/usr/bin/swift", ["-e", targetedCommandKey, processId, virtualKey], { stdio: "pipe", timeout: 30_000 });
+  execFileSync("/usr/bin/swift", ["-e", targetedCommandKey, processId, String(virtualKey)], { stdio: "pipe", timeout: 30_000 });
 }
 
 export function requestQdevbotNativeQuit(pid: number | undefined): void {
+  if (process.platform === "win32") {
+    requestWindowsProcessQuit(Number(requirePid(pid)));
+    return;
+  }
   postCommandKeyToProcess(requirePid(pid), 12);
 }
 
 export function cancelQdevbotNativePanel(pid: number | undefined): void {
+  if (process.platform === "win32") {
+    cancelWindowsNativePanel(Number(requirePid(pid)));
+    return;
+  }
   pressEnabledDialogButtonByIdentifier(pid, "CancelButton");
   waitForQdevbotNativePanelDismissal(pid);
 }
 
 export function selectInQdevbotNativePanel(pid: number | undefined, path: string): void {
   const canonical = realpathSync(path);
+  if (process.platform === "win32") {
+    selectWindowsNativePanelPath(Number(requirePid(pid)), canonical);
+    return;
+  }
   const script = `${waitForPanel}
 on run argv
   set processId to (item 1 of argv) as integer
@@ -218,6 +243,7 @@ function pressEnabledDialogButtonByIdentifier(pid: number | undefined, identifie
 }
 
 export function qdevbotNativeAlertButtons(pid: number | undefined): string[] {
+  if (process.platform === "win32") return windowsNativeAlertButtons(Number(requirePid(pid)));
   const deadline = Date.now() + 15_000;
   do {
     const output = execFileSync(axHelperBinary(), ["dialog-buttons", requirePid(pid)], {
@@ -234,12 +260,17 @@ export function qdevbotNativeAlertButtons(pid: number | undefined): string[] {
 }
 
 export function clickQdevbotNativeAlertButton(pid: number | undefined, label: string): void {
+  if (process.platform === "win32") {
+    clickWindowsNativeAlertButton(Number(requirePid(pid)), label);
+    return;
+  }
   execFileSync(axHelperBinary(), ["press-dialog-button", requirePid(pid), label], { stdio: "pipe", timeout: 20_000 });
 }
 
 export type MacOsAxNode = { role: string; subrole: string; identifier: string; name: string; description: string; enabled: boolean };
 
 export function qdevbotMacOsAxSnapshot(pid: number | undefined): MacOsAxNode[] {
+  if (process.platform === "win32") return windowsAccessibilitySnapshot(Number(requirePid(pid)));
   const output = execFileSync(axHelperBinary(), ["snapshot", requirePid(pid)], { encoding: "utf8", timeout: 30_000 }).trim();
   const parsed: unknown = output ? JSON.parse(output) : [];
   if (!Array.isArray(parsed)) throw new Error("macOS AX helper returned an invalid snapshot.");

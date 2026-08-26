@@ -2,6 +2,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { releaseApplicationEnvironment } from "./native-app.js";
+import { captureEarliestWindowsFrames } from "./windows-native-first-frame.js";
 
 export type NativeFrameObservation = {
   ordinal: number;
@@ -12,7 +14,7 @@ export type NativeFrameObservation = {
   pixelVariance: number;
   sampledColors: number;
   blank: boolean;
-  discoveredBy: "screencapturekit-stream";
+  discoveredBy: "screencapturekit-stream" | "dwm-printwindow-stream";
 };
 
 export type NativeFrameCapture = {
@@ -373,6 +375,17 @@ export async function captureEarliestNativeFrames(input: {
   timeoutMs?: number;
   minimumCaptureMs?: number;
 }): Promise<NativeFrameCapture> {
+  if (process.platform === "win32") {
+    return captureEarliestWindowsFrames({
+      executable: input.executable,
+      userData: input.userData,
+      environment: releaseApplicationEnvironment(input.home, input.executable),
+      args: input.args,
+      maxFrames: input.maxFrames,
+      timeoutMs: input.timeoutMs,
+      minimumCaptureMs: input.minimumCaptureMs,
+    });
+  }
   const directory = mkdtempSync(join(tmpdir(), "qdevbot-first-frame-observer-"));
   const framesDirectory = join(directory, "frames");
   const helper = compileContinuousCoreGraphicsCapture(directory);

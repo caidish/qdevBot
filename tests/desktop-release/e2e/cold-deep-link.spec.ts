@@ -4,25 +4,40 @@ import { resolve } from "node:path";
 import { test, expect } from "@playwright/test";
 // The release verifier is intentionally plain ESM and has no declaration output.
 // @ts-expect-error verified runner-owned ESM helper
-import { verifyDisposableMacOsSession } from "../../desktop/release/disposable-session.mjs";
+import { verifyDisposableGuiSession } from "../../desktop/release/disposable-session.mjs";
 import { packagedExecutable } from "../support/native-app.js";
+import {
+  windowsCurrentUserSid,
+  windowsProcessTable,
+  windowsShellExecute,
+  windowsWindowSnapshot,
+} from "../support/windows-shell.js";
 
 const LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const COLD_URL = "qdevbot-desktop://open?projectId=missing-cold-project&experimentId=missing-cold-experiment&sessionId=missing-cold-session";
 
-type ProcessRow = { pid: number; ppid: number; uid: number; command: string };
+type ProcessRow = { pid: number; ppid: number; owner: string; command: string };
 
 function processTable(): ProcessRow[] {
+  if (process.platform === "win32") {
+    return windowsProcessTable().map((row) => ({ pid: row.pid, ppid: row.ppid, owner: row.sid, command: row.command }));
+  }
   const output = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   return output.split("\n").flatMap((line) => {
     const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4] }] : [];
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), owner: match[3], command: match[4] }] : [];
   });
 }
 
 function packagedProcesses(executable: string): ProcessRow[] {
-  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
-  return processTable().filter((row) => row.uid === uid && (row.command === executable || row.command.startsWith(`${executable} `)));
+  const owner = process.platform === "win32" ? windowsCurrentUserSid() : String(process.getuid!());
+  const normalizedExecutable = executable.toLowerCase();
+  return processTable().filter((row) => row.owner === owner && (process.platform === "win32"
+    ? row.command.toLowerCase() === normalizedExecutable
+      || row.command.toLowerCase() === `"${normalizedExecutable}"`
+      || row.command.toLowerCase().startsWith(`${normalizedExecutable} `)
+      || row.command.toLowerCase().startsWith(`"${normalizedExecutable}" `)
+    : row.command === executable || row.command.startsWith(`${executable} `)));
 }
 
 function applicationRoots(executable: string): ProcessRow[] {
@@ -30,6 +45,7 @@ function applicationRoots(executable: string): ProcessRow[] {
 }
 
 function axWindowSnapshot(pid: number): { windowCount: number; text: string } {
+  if (process.platform === "win32") return windowsWindowSnapshot(pid);
   const script = `
 on run argv
   set processId to (item 1 of argv) as integer
@@ -78,31 +94,34 @@ async function stopDisposablePackage(executable: string): Promise<void> {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
   }
   for (const row of packagedProcesses(executable)) {
-    const stillExact = processTable().find((candidate) => candidate.pid === row.pid && candidate.uid === row.uid && candidate.command === row.command);
+    const stillExact = processTable().find((candidate) => candidate.pid === row.pid && candidate.owner === row.owner && candidate.command === row.command);
     if (stillExact) process.kill(stillExact.pid, "SIGKILL");
   }
 }
 
-test("WB-PKG-DEEP-01 cold LaunchServices URL opens the exact package once in an attested disposable GUI session", async ({}, testInfo) => {
+test("WB-PKG-DEEP-01 cold installed URL opens the exact package once in a clean GUI session", async ({}, testInfo) => {
   const executable = packagedExecutable();
-  const attestationPath = process.env.QDEVBOT_DISPOSABLE_SESSION_ATTESTATION;
-  const disposable = verifyDisposableMacOsSession({ attestationPath, executable });
+  const disposable = verifyDisposableGuiSession({
+    attestationPath: process.env.QDEVBOT_DISPOSABLE_SESSION_ATTESTATION,
+    executable,
+  });
   expect(disposable.initialPackageProcessPids).toEqual([]);
   expect(disposable.initialPackageWindowCount).toBe(0);
   expect(packagedProcesses(executable)).toEqual([]);
 
   const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
-  execFileSync(LSREGISTER, ["-f", appPath], { stdio: "pipe", timeout: 30_000 });
+  if (process.platform !== "win32") execFileSync(LSREGISTER, ["-f", appPath], { stdio: "pipe", timeout: 30_000 });
   const invokedAtUnixMs = Date.now();
   try {
     // This exact invocation is the oracle: URL only, no `-a`, process wrapper,
     // in-process handler, or direct executable launch.
-    execFileSync("/usr/bin/open", [COLD_URL], { stdio: "pipe", timeout: 30_000 });
+    if (process.platform === "win32") windowsShellExecute(COLD_URL);
+    else execFileSync("/usr/bin/open", [COLD_URL], { stdio: "pipe", timeout: 30_000 });
     const root = await waitFor(() => {
       const roots = applicationRoots(executable);
       if (roots.length > 1) throw new Error(`cold URL launched ${roots.length} packaged application roots`);
       return roots[0] ?? null;
-    }, 30_000, "one LaunchServices-owned packaged application process");
+    }, 30_000, "one OS-activated packaged application process");
     const snapshot = await waitFor(() => {
       const value = axWindowSnapshot(root.pid);
       if (value.windowCount > 1) throw new Error(`cold URL opened ${value.windowCount} QDevBot windows`);
@@ -116,11 +135,11 @@ test("WB-PKG-DEEP-01 cold LaunchServices URL opens the exact package once in an 
     expect(snapshot.text).not.toContain("missing-cold-project");
     expect(snapshot.text).not.toContain("missing-cold-experiment");
     expect(snapshot.text).not.toContain("missing-cold-session");
-    await testInfo.attach("cold-launchservices-evidence.json", {
+    await testInfo.attach("cold-native-url-evidence.json", {
       body: Buffer.from(`${JSON.stringify({
         disposableSession: disposable,
         executable,
-        invokedCommand: ["/usr/bin/open", COLD_URL],
+        invokedCommand: process.platform === "win32" ? ["ShellExecute", COLD_URL] : ["/usr/bin/open", COLD_URL],
         invokedAtUnixMs,
         observedApplicationPid: root.pid,
         observedWindowCount: snapshot.windowCount,

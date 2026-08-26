@@ -1,0 +1,474 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export type WindowsProcessRow = {
+  pid: number;
+  ppid: number;
+  sid: string;
+  command: string;
+  executable: string;
+};
+
+export type WindowsProcessSecurityRow = WindowsProcessRow & { environment: string };
+export type WindowsProcessPerformanceRow = WindowsProcessRow & {
+  cpu: number;
+  workingSetBytes: number;
+  privateBytes: number;
+};
+
+let compiledEnvironmentReader: string | null = null;
+
+function powershellExecutable(): string {
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  if (!systemRoot) throw new Error("SystemRoot is required for Windows release evidence.");
+  const executable = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  if (!existsSync(executable)) throw new Error(`Windows PowerShell is missing: ${executable}`);
+  return executable;
+}
+
+export function runWindowsPowerShell(script: string, environment: Record<string, string> = {}, timeout = 30_000): string {
+  if (process.platform !== "win32") throw new Error("Windows shell evidence requires a native Windows host.");
+  return execFileSync(powershellExecutable(), [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy", "Bypass",
+    "-Command", script,
+  ], {
+    encoding: "utf8",
+    env: { ...process.env, ...environment },
+    maxBuffer: 32 * 1024 * 1024,
+    timeout,
+  }).trim();
+}
+
+function environmentReader(): string {
+  if (process.platform !== "win32") throw new Error("Windows process environment evidence requires a native Windows host.");
+  if (compiledEnvironmentReader) return compiledEnvironmentReader;
+  const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  if (!systemRoot) throw new Error("SystemRoot is required for the Windows process environment reader.");
+  const compiler = [
+    join(systemRoot, "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+    join(systemRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
+  ].find(existsSync);
+  if (!compiler) throw new Error("The in-box C# compiler is required for Windows process evidence.");
+  const directory = mkdtempSync(join(tmpdir(), "qdevbot-process-environment-"));
+  const executable = join(directory, "qdevbot-process-environment.exe");
+  execFileSync(compiler, [
+    "/nologo", "/optimize+", "/target:exe", "/platform:x64",
+    "/reference:System.Web.Extensions.dll",
+    `/out:${executable}`,
+    fileURLToPath(new URL("./windows-process-environment.cs", import.meta.url)),
+  ], { stdio: "pipe", timeout: 60_000 });
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  compiledEnvironmentReader = executable;
+  return executable;
+}
+
+export function windowsShellExecute(target: string): void {
+  runWindowsPowerShell([
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "$ErrorActionPreference = 'Stop'",
+    "$start = New-Object Diagnostics.ProcessStartInfo",
+    "$start.FileName = $env:QDEVBOT_SHELL_TARGET",
+    "$start.UseShellExecute = $true",
+    "$process = [Diagnostics.Process]::Start($start)",
+    "if (-not $process) { throw 'ShellExecute did not return a process activation.' }",
+  ].join("; "), { QDEVBOT_SHELL_TARGET: target });
+}
+
+function quoteWindowsArgument(value: string): string {
+  if (value.length > 0 && !/[\s"]/.test(value)) return value;
+  let output = '"';
+  let backslashes = 0;
+  for (const character of value) {
+    if (character === "\\") {
+      backslashes += 1;
+    } else if (character === '"') {
+      output += "\\".repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      output += "\\".repeat(backslashes) + character;
+      backslashes = 0;
+    }
+  }
+  return `${output}${"\\".repeat(backslashes * 2)}"`;
+}
+
+export function windowsShellExecuteApplication(executable: string, args: string[]): void {
+  const argumentsLine = args.map(quoteWindowsArgument).join(" ");
+  runWindowsPowerShell([
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "$ErrorActionPreference = 'Stop'",
+    "$start = New-Object Diagnostics.ProcessStartInfo",
+    "$start.FileName = $env:QDEVBOT_SHELL_EXECUTABLE",
+    "$start.Arguments = $env:QDEVBOT_SHELL_ARGUMENTS",
+    "$start.UseShellExecute = $true",
+    "$process = [Diagnostics.Process]::Start($start)",
+    "if (-not $process) { throw 'ShellExecute did not return an application activation.' }",
+  ].join("; "), {
+    QDEVBOT_SHELL_EXECUTABLE: executable,
+    QDEVBOT_SHELL_ARGUMENTS: argumentsLine,
+  });
+}
+
+export function windowsProcessTable(): WindowsProcessRow[] {
+  const output = runWindowsPowerShell([
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "$ErrorActionPreference = 'Stop'",
+    "$rows = foreach ($process in Get-CimInstance Win32_Process) {",
+    "  $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
+    "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = [string]$owner.Sid; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath }",
+    "}",
+    "ConvertTo-Json -InputObject @($rows) -Compress -Depth 3",
+  ].join("\n"), {}, 60_000);
+  const parsed: unknown = JSON.parse(output || "[]");
+  if (!Array.isArray(parsed)) throw new Error("Windows process inventory is not an array.");
+  return parsed.map((row) => {
+    if (!row || typeof row !== "object") throw new Error("Windows process inventory contains an invalid row.");
+    const value = row as Record<string, unknown>;
+    if (!Number.isSafeInteger(value.pid) || !Number.isSafeInteger(value.ppid)) throw new Error("Windows process inventory contains an invalid PID.");
+    return {
+      pid: value.pid as number,
+      ppid: value.ppid as number,
+      sid: typeof value.sid === "string" ? value.sid : "",
+      command: typeof value.command === "string" ? value.command : "",
+      executable: typeof value.executable === "string" ? value.executable : "",
+    };
+  });
+}
+
+export function windowsDescendantProcesses(rootPid: number): WindowsProcessRow[] {
+  if (!Number.isSafeInteger(rootPid) || rootPid <= 1) throw new Error(`Invalid Windows process identity: ${rootPid}`);
+  const rows = windowsProcessTable();
+  const pids = new Set([rootPid]);
+  for (;;) {
+    const next = rows.filter((row) => pids.has(row.ppid) && !pids.has(row.pid));
+    if (next.length === 0) break;
+    for (const row of next) pids.add(row.pid);
+  }
+  const result = rows.filter((row) => pids.has(row.pid));
+  if (!result.some((row) => row.pid === rootPid)) throw new Error(`Windows process ${rootPid} disappeared before it could be attested.`);
+  return result;
+}
+
+export function windowsProcessSecurityInventory(rootPid: number): WindowsProcessSecurityRow[] {
+  const rows = windowsDescendantProcesses(rootPid);
+  const output = execFileSync(environmentReader(), rows.map((row) => String(row.pid)), {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 60_000,
+  }).trim();
+  const parsed: unknown = JSON.parse(output || "[]");
+  if (!Array.isArray(parsed)) throw new Error("Windows process environment reader returned an invalid result.");
+  const environments = new Map<number, { environment: string | null; error: string | null }>();
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") throw new Error("Windows process environment reader returned an invalid row.");
+    const value = item as Record<string, unknown>;
+    if (!Number.isSafeInteger(value.pid)) throw new Error("Windows process environment reader returned an invalid PID.");
+    environments.set(value.pid as number, {
+      environment: typeof value.environment === "string" ? value.environment : null,
+      error: typeof value.error === "string" ? value.error : null,
+    });
+  }
+  const stillLive = new Set(windowsProcessTable().map((row) => row.pid));
+  return rows.flatMap((row) => {
+    const evidence = environments.get(row.pid);
+    if (evidence?.environment !== null && evidence?.environment !== undefined) {
+      return [{ ...row, environment: evidence.environment }];
+    }
+    if (!stillLive.has(row.pid)) return [];
+    throw new Error(`Could not read live Windows process ${row.pid} environment: ${evidence?.error ?? "missing evidence"}`);
+  });
+}
+
+export function windowsProcessPerformanceTable(): WindowsProcessPerformanceRow[] {
+  const output = runWindowsPowerShell([
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "$ErrorActionPreference = 'Stop'",
+    "$performance = @{}",
+    "foreach ($item in Get-CimInstance Win32_PerfFormattedData_PerfProc_Process) { $performance[[int]$item.IDProcess] = $item }",
+    "$rows = foreach ($process in Get-CimInstance Win32_Process) {",
+    "  $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
+    "  $sample = $performance[[int]$process.ProcessId]",
+    "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = [string]$owner.Sid; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath; cpu = [double]$sample.PercentProcessorTime; workingSetBytes = [double]$sample.WorkingSet; privateBytes = [double]$sample.PrivateBytes }",
+    "}",
+    "ConvertTo-Json -InputObject @($rows) -Compress -Depth 3",
+  ].join("\n"), {}, 60_000);
+  const parsed: unknown = JSON.parse(output || "[]");
+  if (!Array.isArray(parsed)) throw new Error("Windows performance inventory is not an array.");
+  return parsed.map((row) => {
+    if (!row || typeof row !== "object") throw new Error("Windows performance inventory contains an invalid row.");
+    const value = row as Record<string, unknown>;
+    for (const name of ["pid", "ppid", "cpu", "workingSetBytes", "privateBytes"] as const) {
+      if (typeof value[name] !== "number" || !Number.isFinite(value[name]) || value[name] < 0) {
+        throw new Error(`Windows performance inventory contains an invalid ${name}.`);
+      }
+    }
+    return {
+      pid: value.pid as number,
+      ppid: value.ppid as number,
+      sid: typeof value.sid === "string" ? value.sid : "",
+      command: typeof value.command === "string" ? value.command : "",
+      executable: typeof value.executable === "string" ? value.executable : "",
+      cpu: value.cpu as number,
+      workingSetBytes: value.workingSetBytes as number,
+      privateBytes: value.privateBytes as number,
+    };
+  });
+}
+
+export function windowsCurrentUserSid(): string {
+  const sid = runWindowsPowerShell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
+  if (!/^S-1-(?:\d+-)+\d+$/.test(sid)) throw new Error("Windows did not report the current user SID.");
+  return sid;
+}
+
+export function windowsWindowSnapshot(pid: number): { windowCount: number; text: string } {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  const output = runWindowsPowerShell(String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$env:QDEVBOT_WINDOW_PID)
+$windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $condition)
+$labels = New-Object System.Collections.Generic.List[string]
+foreach ($window in $windows) {
+  foreach ($value in @($window.Current.Name, $window.Current.HelpText, $window.Current.AutomationId)) {
+    if (-not [string]::IsNullOrWhiteSpace($value)) { $labels.Add($value) }
+  }
+  $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+  $limit = [Math]::Min($nodes.Count, 4000)
+  for ($index = 0; $index -lt $limit; $index++) {
+    $node = $nodes.Item($index)
+    foreach ($value in @($node.Current.Name, $node.Current.HelpText, $node.Current.AutomationId)) {
+      if (-not [string]::IsNullOrWhiteSpace($value)) { $labels.Add($value) }
+    }
+  }
+}
+[pscustomobject]@{ windowCount = $windows.Count; text = ($labels -join [Environment]::NewLine) } | ConvertTo-Json -Compress
+`, { QDEVBOT_WINDOW_PID: String(pid) }, 30_000);
+  const parsed = JSON.parse(output) as { windowCount?: unknown; text?: unknown };
+  if (!Number.isSafeInteger(parsed.windowCount) || typeof parsed.text !== "string") {
+    throw new Error("Windows UI Automation returned an invalid window snapshot.");
+  }
+  return { windowCount: parsed.windowCount as number, text: parsed.text };
+}
+
+export function closeWindowsProcessWindow(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  runWindowsPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class QDevBotWindowMessage {
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+}
+'@
+$process = Get-Process -Id ([int]$env:QDEVBOT_WINDOW_PID) -ErrorAction Stop
+$window = $process.MainWindowHandle
+if ($window -eq [IntPtr]::Zero) { throw 'The exact QDevBot process has no main window.' }
+if (-not [QDevBotWindowMessage]::PostMessage($window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'WM_CLOSE delivery failed.' }
+`, { QDEVBOT_WINDOW_PID: String(pid) });
+}
+
+export function requestWindowsProcessQuit(pid: number): void {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  runWindowsPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class QDevBotQuitShortcut {
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion U; }
+  [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public KEYBDINPUT keyboard; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort key; public ushort scan; public uint flags; public uint time; public IntPtr extra; }
+  [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
+  public static void Send(IntPtr window) {
+    if (!SetForegroundWindow(window)) throw new System.ComponentModel.Win32Exception("Could not focus the exact QDevBot window.");
+    INPUT[] values = new INPUT[4];
+    values[0].type = values[1].type = values[2].type = values[3].type = 1;
+    values[0].U.keyboard.key = 0x11;
+    values[1].U.keyboard.key = 0x51;
+    values[2].U.keyboard.key = 0x51; values[2].U.keyboard.flags = 2;
+    values[3].U.keyboard.key = 0x11; values[3].U.keyboard.flags = 2;
+    if (SendInput((uint)values.Length, values, Marshal.SizeOf(typeof(INPUT))) != values.Length) {
+      throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Ctrl+Q delivery failed");
+    }
+  }
+}
+'@
+$process = Get-Process -Id ([int]$env:QDEVBOT_WINDOW_PID) -ErrorAction Stop
+$window = $process.MainWindowHandle
+if ($window -eq [IntPtr]::Zero) { throw 'The exact QDevBot process has no main window.' }
+[QDevBotQuitShortcut]::Send($window)
+`, { QDEVBOT_WINDOW_PID: String(pid) });
+}
+
+export type WindowsAutomationNode = {
+  role: string;
+  subrole: string;
+  identifier: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+};
+
+function windowsAutomation(mode: string, pid: number, values: Record<string, string> = {}): unknown {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  const output = runWindowsPowerShell(String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$pidValue = [int]$env:QDEVBOT_WINDOW_PID
+$processCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $pidValue)
+$controlButton = [Windows.Automation.ControlType]::Button
+$controlEdit = [Windows.Automation.ControlType]::Edit
+
+function ProcessWindows {
+  return [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $processCondition)
+}
+
+function DialogWindow([int]$timeoutMs) {
+  $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
+  do {
+    $windows = ProcessWindows
+    foreach ($window in $windows) {
+      $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+      $hasDialogControl = $false
+      foreach ($node in $nodes) {
+        if (($node.Current.ControlType -eq $controlButton -and @('1', '2', 'CancelButton', 'OKButton') -contains $node.Current.AutomationId) -or
+            ($node.Current.ControlType -eq $controlEdit -and @('1148', 'FileNameControlHost') -contains $node.Current.AutomationId)) {
+          $hasDialogControl = $true
+          break
+        }
+      }
+      $isModal = $false
+      try {
+        $windowPattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
+        $isModal = [bool]$windowPattern.Current.IsModal
+      } catch {}
+      if ($hasDialogControl -or $isModal) { return $window }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ([DateTime]::UtcNow -lt $deadline)
+  throw 'The exact QDevBot native Windows dialog did not appear.'
+}
+
+function Descendants($root) {
+  return $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+}
+
+function InvokeButton($dialog, [string]$automationId, [string]$labelPattern) {
+  foreach ($node in (Descendants $dialog)) {
+    if ($node.Current.ControlType -ne $controlButton -or -not $node.Current.IsEnabled) { continue }
+    if (($automationId -and $node.Current.AutomationId -eq $automationId) -or ($labelPattern -and $node.Current.Name -match $labelPattern)) {
+      $pattern = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+      $pattern.Invoke()
+      return
+    }
+  }
+  throw 'The requested enabled Windows dialog button was not found.'
+}
+
+$mode = $env:QDEVBOT_UIA_MODE
+if ($mode -eq 'snapshot') {
+  $rows = New-Object System.Collections.Generic.List[object]
+  $windows = ProcessWindows
+  foreach ($window in $windows) {
+    $all = New-Object System.Collections.Generic.List[object]
+    [void]$all.Add($window)
+    foreach ($node in (Descendants $window)) { [void]$all.Add($node) }
+    foreach ($node in $all) {
+      $ariaRole = ''
+      try { $ariaRole = [string]$node.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::AriaRoleProperty, $true) } catch {}
+      [void]$rows.Add([pscustomobject]@{
+        role = $(if ([string]::IsNullOrWhiteSpace($ariaRole)) { [string]$node.Current.ControlType.ProgrammaticName } else { 'ARIA.' + $ariaRole })
+        subrole = [string]$node.Current.ClassName
+        identifier = [string]$node.Current.AutomationId
+        name = [string]$node.Current.Name
+        description = [string]$node.Current.HelpText
+        enabled = [bool]$node.Current.IsEnabled
+      })
+      if ($rows.Count -ge 5000) { break }
+    }
+    if ($rows.Count -ge 5000) { break }
+  }
+  ConvertTo-Json -InputObject @($rows) -Compress -Depth 3
+  exit 0
+}
+
+$dialog = DialogWindow 15000
+if ($mode -eq 'cancel') {
+  InvokeButton $dialog '2' '^(Cancel|取消)$'
+  exit 0
+}
+if ($mode -eq 'select-path') {
+  $edit = $null
+  foreach ($node in (Descendants $dialog)) {
+    if ($node.Current.ControlType -ne $controlEdit -or -not $node.Current.IsEnabled) { continue }
+    if (@('1148', 'FileNameControlHost') -contains $node.Current.AutomationId -or $node.Current.Name -match 'File name|文件名|Folder|文件夹') {
+      $edit = $node
+      break
+    }
+  }
+  if ($null -eq $edit) { throw 'The Windows file dialog filename field was not found.' }
+  $value = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+  $value.SetValue($env:QDEVBOT_UIA_PATH)
+  InvokeButton $dialog '1' '^(Open|Save|Select Folder|Select|打开|保存|选择文件夹|选择)$'
+  exit 0
+}
+if ($mode -eq 'buttons') {
+  $labels = foreach ($node in (Descendants $dialog)) {
+    if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled -and -not [string]::IsNullOrWhiteSpace($node.Current.Name)) {
+      [string]$node.Current.Name
+    }
+  }
+  ConvertTo-Json -InputObject @($labels) -Compress
+  exit 0
+}
+if ($mode -eq 'press-label') {
+  $escaped = [Regex]::Escape($env:QDEVBOT_UIA_LABEL)
+  InvokeButton $dialog '' ("^" + $escaped + "$")
+  exit 0
+}
+throw 'Unknown Windows UI Automation operation.'
+`, {
+    QDEVBOT_WINDOW_PID: String(pid),
+    QDEVBOT_UIA_MODE: mode,
+    ...values,
+  }, 30_000);
+  return output ? JSON.parse(output) : null;
+}
+
+export function cancelWindowsNativePanel(pid: number): void {
+  windowsAutomation("cancel", pid);
+}
+
+export function selectWindowsNativePanelPath(pid: number, path: string): void {
+  windowsAutomation("select-path", pid, { QDEVBOT_UIA_PATH: path });
+}
+
+export function windowsNativeAlertButtons(pid: number): string[] {
+  const result = windowsAutomation("buttons", pid);
+  if (!Array.isArray(result) || result.some((value) => typeof value !== "string")) {
+    throw new Error("Windows UI Automation returned invalid native alert buttons.");
+  }
+  return result as string[];
+}
+
+export function clickWindowsNativeAlertButton(pid: number, label: string): void {
+  windowsAutomation("press-label", pid, { QDEVBOT_UIA_LABEL: label });
+}
+
+export function windowsAccessibilitySnapshot(pid: number): WindowsAutomationNode[] {
+  const result = windowsAutomation("snapshot", pid);
+  if (!Array.isArray(result)) throw new Error("Windows UI Automation returned an invalid accessibility snapshot.");
+  return result as WindowsAutomationNode[];
+}

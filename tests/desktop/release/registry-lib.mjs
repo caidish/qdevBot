@@ -218,12 +218,12 @@ export function validateReleaseRegistry(registry, repoRoot) {
     if (suite.paid !== (suite.level === "L7")) errors.push(`${suite.id}: only L7 may be paid, and L7 must be paid`);
     const disposableColdLaunch = suite.id === "native-cold-deeplink";
     if (disposableColdLaunch) {
-      if (suite.requiresDisposableMacosSession !== true) errors.push(`${suite.id}: requiresDisposableMacosSession must be true`);
+      if (suite.requiresDisposableGuiSession !== true) errors.push(`${suite.id}: requiresDisposableGuiSession must be true`);
       if (suite.disposableSessionAttestationEnvironment !== "QDEVBOT_DISPOSABLE_SESSION_ATTESTATION") {
         errors.push(`${suite.id}: disposableSessionAttestationEnvironment must be QDEVBOT_DISPOSABLE_SESSION_ATTESTATION`);
       }
     } else {
-      if (suite.requiresDisposableMacosSession !== undefined) errors.push(`${suite.id}: requiresDisposableMacosSession belongs only to native-cold-deeplink`);
+      if (suite.requiresDisposableGuiSession !== undefined) errors.push(`${suite.id}: requiresDisposableGuiSession belongs only to native-cold-deeplink`);
       if (suite.disposableSessionAttestationEnvironment !== undefined) errors.push(`${suite.id}: disposableSessionAttestationEnvironment belongs only to native-cold-deeplink`);
     }
     if (!new Set(["off", "retain-on-failure"]).has(suite.trace)) errors.push(`${suite.id}: invalid trace policy`);

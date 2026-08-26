@@ -45,7 +45,7 @@ function exactFamilyCard(
   expect(matches, `${family} must produce exactly one independently visible notification card`).toHaveLength(1);
   for (const card of cards.filter((candidate) => candidate.identity !== matches[0]!.identity)) {
     const historicalFamilies = [...consumedFamilies].filter((consumed) => FAMILY[consumed].test(card.label));
-    expect(historicalFamilies, `${family} may coexist only with an already-consumed macOS grouped-history family`).not.toEqual([]);
+    expect(historicalFamilies, `${family} may coexist only with an already-consumed native grouped-history family`).not.toEqual([]);
   }
   return matches[0]!;
 }

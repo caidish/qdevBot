@@ -7,6 +7,7 @@ import { scanBoundedCorpus } from "../support/bounded-corpus-scan.js";
 import { readQdevbotNotificationLabels } from "../support/macos-notification-center.js";
 import { test, expect } from "../support/native-app.js";
 import { finishTutorialRecovery, runTutorialToResult } from "../support/tutorial-journey.js";
+import { windowsProcessSecurityInventory } from "../support/windows-shell.js";
 
 function pathSha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -20,6 +21,9 @@ async function openSettings(frame: Frame): Promise<void> {
 }
 
 function packageProcessContainsSecret(rootPid: number, secret: string): boolean {
+  if (process.platform === "win32") {
+    return windowsProcessSecurityInventory(rootPid).some((row) => row.command.includes(secret) || row.environment.includes(secret));
+  }
   const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
     const match = line.trim().match(/^(\d+)\s+(\d+)\s+([\s\S]+)$/);
     return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] }] : [];

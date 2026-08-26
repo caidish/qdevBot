@@ -10,7 +10,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
 }) => {
   const pid = nativeApp.process().pid;
 
-  await test.step("cancelling a real macOS panel preserves the exact prior state", async () => {
+  await test.step("cancelling a real native panel preserves the exact prior state", async () => {
     await qdevbotWebview.getByTestId("action-open").click();
     const path = qdevbotWebview.getByRole("textbox", { name: "Project directory" });
     await expect(path).toHaveValue("");
@@ -20,7 +20,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
   });
 
-  await test.step("a real macOS panel returns the canonical Station file", async () => {
+  await test.step("a real native panel returns the canonical Station file", async () => {
     const stationDirectory = join(releaseHome, "picker-fixtures");
     mkdirSync(stationDirectory, { recursive: true, mode: 0o700 });
     const stationPath = join(stationDirectory, "station.yaml");
@@ -114,7 +114,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     await expect(diagnosticsField).toHaveValue("");
     await qdevbotWebview.getByTestId("diagnostics-export-browse").click();
     selectInQdevbotNativePanel(pid, diagnosticsDirectory);
-    await expect(diagnosticsField).toHaveValue(`${realpathSync(diagnosticsDirectory)}/qdevbot-diagnostics.json.gz`);
+    await expect(diagnosticsField).toHaveValue(join(realpathSync(diagnosticsDirectory), "qdevbot-diagnostics.json.gz"));
     await qdevbotWebview.getByTestId("settings-back").click();
 
     await qdevbotWebview.getByTestId("action-new").click();

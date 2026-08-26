@@ -16,7 +16,7 @@ import {
   verifyRuntimeOracleTitles,
 } from "./release-gate-lib.mjs";
 import { validateGlobalOracleTitleBindings, validateReleaseRegistry } from "./registry-lib.mjs";
-import { verifyDisposableMacOsSession } from "./disposable-session.mjs";
+import { verifyDisposableGuiSession } from "./disposable-session.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -203,7 +203,7 @@ function fixtureWindowsSignatureEvidence(fixture) {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 21, files: 113, oracles: 86 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 21, files: 114, oracles: 86 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
@@ -246,12 +246,12 @@ test("registry validation keeps package and credentials at their real boundaries
   assert.match(validateReleaseRegistry(paidTrace, repoRoot).errors.join("\n"), /credential provisioning requires trace=off/);
 
   const missingDisposable = clone();
-  delete missingDisposable.suites.find((entry) => entry.id === "native-cold-deeplink").requiresDisposableMacosSession;
-  assert.match(validateReleaseRegistry(missingDisposable, repoRoot).errors.join("\n"), /requiresDisposableMacosSession must be true/);
+  delete missingDisposable.suites.find((entry) => entry.id === "native-cold-deeplink").requiresDisposableGuiSession;
+  assert.match(validateReleaseRegistry(missingDisposable, repoRoot).errors.join("\n"), /requiresDisposableGuiSession must be true/);
 
   const disposableLie = clone();
-  disposableLie.suites.find((entry) => entry.id === "native-package").requiresDisposableMacosSession = true;
-  assert.match(validateReleaseRegistry(disposableLie, repoRoot).errors.join("\n"), /requiresDisposableMacosSession belongs only/);
+  disposableLie.suites.find((entry) => entry.id === "native-package").requiresDisposableGuiSession = true;
+  assert.match(validateReleaseRegistry(disposableLie, repoRoot).errors.join("\n"), /requiresDisposableGuiSession belongs only/);
 
   const platformLie = clone();
   platformLie.suites.find((entry) => entry.id === "native-driver-capability-windows").platforms = ["win32", "darwin"];
@@ -431,14 +431,7 @@ test("L4 fails before executing any suite when the packaged app is absent", () =
     encoding: "utf8",
   });
   assert.equal(result.status, 1);
-  // The property is that L4 refuses before running anything, and the assertion
-  // below on stdout is what proves it. The stated reason differs by platform
-  // and both are correct: Windows blocks every packageRequired suite outright,
-  // so it never reaches the app-path check that POSIX stops at. Asserting the
-  // POSIX wording on Windows would be asserting an ordering it does not have.
-  assert.match(result.stderr, process.platform === "win32"
-    ? /Windows packaged release acceptance is not implemented/
-    : /QDEVBOT_DESKTOP_APP_PATH is required/);
+  assert.match(result.stderr, /QDEVBOT_DESKTOP_APP_PATH is required/);
   assert.doesNotMatch(result.stdout, /\[desktop-release\]/);
 });
 
@@ -495,26 +488,58 @@ test("Windows package evidence verifies the native layout and product identity",
   assert.equal(evidence.windowsInstallation.signerThumbprint, fixture.manifest.authenticode.certificate.thumbprint);
 });
 
-// Asserts a different true thing on each platform rather than skipping, because
-// the gate counts a skipped test as a failure — and rightly, since a skip hides
-// whether the coverage exists. On macOS this is the full readiness contract. On
-// Windows the honest statement is that the evaluator refuses: LaunchServices
-// disposable sessions are a macOS concept, and the fixture below fabricates a
-// darwin observation precisely to reach the checks past that guard, which is
-// something no Windows host can truthfully produce.
-test("cold LaunchServices readiness proves a clean disposable GUI user before open", (t) => {
+test("cold native URL readiness proves a clean disposable GUI user before open", (t) => {
   if (process.platform === "win32") {
-    assert.throws(
-      // An explicit observation, because the default one shells out to
-      // /usr/bin/stat and would fail on the missing binary before reaching the
-      // platform guard this asserts.
-      () => verifyDisposableMacOsSession({
-        attestationPath: "unused",
-        executable: "unused",
-        observed: { platform: process.platform },
-      }),
-      /cold LaunchServices evidence requires macOS/,
-    );
+    const fixture = packageFixture(t, "win32");
+    const home = join(fixture.root, "qdevbot-release-fixture01");
+    mkdirSync(home, { mode: 0o700 });
+    const marker = join(home, ".qdevbot-disposable-session.json");
+    const sid = "S-1-5-21-1000-1001-1002-1003";
+    const username = "FIXTURE\\qdevbot-release-fixture01";
+    write(marker, `${JSON.stringify({
+      schemaVersion: 1,
+      kind: "qdevbot-disposable-windows-gui-session",
+      purpose: "qdevbot-native-cold-launch",
+      username,
+      sid,
+      home,
+      sessionId: 1,
+      shellPid: 42,
+      nonce: "a".repeat(64),
+      bootIdentity: "fixture-boot-session",
+      createdAt: new Date().toISOString(),
+    })}\n`, 0o600);
+    const observed = {
+      platform: "win32",
+      sid,
+      username,
+      profileHome: home,
+      effectiveHome: home,
+      roamingAppData: join(home, "AppData", "Roaming"),
+      localAppData: join(home, "AppData", "Local"),
+      sessionId: 1,
+      shellPids: [42],
+      bootIdentity: "fixture-boot-session",
+      markerSecurity: {
+        ownerSid: sid,
+        protected: true,
+        rules: [{ sid, type: "Allow", rights: "FullControl" }],
+      },
+      processes: [],
+    };
+    const evidence = verifyDisposableGuiSession({ attestationPath: marker, executable: fixture.executable, observed });
+    assert.equal(evidence.currentUserSid, sid);
+    assert.deepEqual(evidence.initialPackageProcessPids, []);
+    assert.throws(() => verifyDisposableGuiSession({
+      attestationPath: marker,
+      executable: fixture.executable,
+      observed: { ...observed, processes: [{ pid: 91, ppid: 1, sid, sessionId: 1, command: `"${fixture.executable}"`, executable: fixture.executable }] },
+    }), /zero existing packaged-app processes/);
+    assert.throws(() => verifyDisposableGuiSession({
+      attestationPath: marker,
+      executable: fixture.executable,
+      observed: { ...observed, shellPids: [] },
+    }), /interactive Explorer GUI session/);
     return;
   }
   const fixture = packageFixture(t);
@@ -548,15 +573,15 @@ test("cold LaunchServices readiness proves a clean disposable GUI user before op
     bootSessionUuid: "fixture-boot-session",
     processes: [],
   };
-  const evidence = verifyDisposableMacOsSession({ attestationPath: marker, executable: fixture.executable, observed });
+  const evidence = verifyDisposableGuiSession({ attestationPath: marker, executable: fixture.executable, observed });
   assert.equal(evidence.home, home);
   assert.deepEqual(evidence.initialPackageProcessPids, []);
-  assert.throws(() => verifyDisposableMacOsSession({
+  assert.throws(() => verifyDisposableGuiSession({
     attestationPath: marker,
     executable: fixture.executable,
     observed: { ...observed, processes: [{ pid: 91, ppid: 1, uid: observed.uid, command: fixture.executable }] },
   }), /zero existing packaged-app processes/);
-  assert.throws(() => verifyDisposableMacOsSession({
+  assert.throws(() => verifyDisposableGuiSession({
     attestationPath: marker,
     executable: fixture.executable,
     observed: { ...observed, consoleUser: "somebody-else" },

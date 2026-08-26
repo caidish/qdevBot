@@ -8,6 +8,7 @@ import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SE
 import { startHeldProviderEndpoint } from "../support/held-provider-endpoint.js";
 import { findPackagedExtensionHost, killPackagedExtensionHost } from "../support/native-faults.js";
 import { launchPackagedApplication, packagedAppRoot, rejectDevelopmentWindow, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
+import { windowsProcessPerformanceTable } from "../support/windows-shell.js";
 
 function percentile95(samples: number[]): number {
   if (samples.length === 0) throw new Error("p95 requires at least one sample");
@@ -55,10 +56,18 @@ function directoryBytes(root: string): number {
 type ProcessSample = { pid: number; ppid: number; cpu: number; rssKiB: number; command: string };
 
 function processTreeSample(rootPid: number): { cpu: number; rssBytes: number; processes: ProcessSample[] } {
-  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,%cpu=,rss=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), cpu: Number(match[3]), rssKiB: Number(match[4]), command: match[5] }] : [];
-  }) satisfies ProcessSample[];
+  const rows = process.platform === "win32"
+    ? windowsProcessPerformanceTable().map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      cpu: row.cpu,
+      rssKiB: row.workingSetBytes / 1024,
+      command: row.command,
+    }))
+    : execFileSync("/bin/ps", ["-axo", "pid=,ppid=,%cpu=,rss=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
+      const match = line.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/);
+      return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), cpu: Number(match[3]), rssKiB: Number(match[4]), command: match[5] }] : [];
+    }) satisfies ProcessSample[];
   const pids = new Set([rootPid]);
   for (;;) {
     const next = rows.filter((row) => pids.has(row.ppid) && !pids.has(row.pid));
@@ -74,6 +83,7 @@ function processTreeSample(rootPid: number): { cpu: number; rssBytes: number; pr
 }
 
 function processTreePhysicalFootprint(sample: ReturnType<typeof processTreeSample>): number {
+  if (process.platform === "win32") return sample.rssBytes;
   const output = execFileSync("/usr/bin/footprint", [
     ...sample.processes.flatMap((process) => ["--pid", String(process.pid)]),
     "--noCategories",
@@ -130,7 +140,7 @@ async function discoverVisibleWelcomeFrame(page: Page, timeoutMs = 30_000): Prom
 }
 
 async function reloadWebAppThroughProductShortcut(page: Page): Promise<void> {
-  await page.keyboard.press("Meta+R");
+  await page.keyboard.press(process.platform === "win32" ? "Control+R" : "Meta+R");
 }
 
 type PerfBridgeRecord = { receivedAt: number; message: unknown };

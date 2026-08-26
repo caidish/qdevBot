@@ -3,11 +3,12 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "
 import { basename, join, relative, sep } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_ROOT_SELECTOR } from "./frame-discovery.js";
+import { windowsCurrentUserSid, windowsProcessTable } from "./windows-shell.js";
 
 type OwnedProcess = {
   pid: number;
   ppid: number;
-  uid: number;
+  owner: string;
   command: string;
 };
 
@@ -27,16 +28,18 @@ export type ManagedJupyterProcess = {
   rootDirectory: string;
 };
 
-function currentUid(): number {
-  if (typeof process.getuid !== "function") throw new Error("Native process fault injection requires a POSIX user identity");
-  return process.getuid();
+function currentOwner(): string {
+  return process.platform === "win32" ? windowsCurrentUserSid() : String(process.getuid!());
 }
 
 function processTable(): OwnedProcess[] {
+  if (process.platform === "win32") {
+    return windowsProcessTable().map((row) => ({ pid: row.pid, ppid: row.ppid, owner: row.sid, command: row.command }));
+  }
   const output = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8" });
   return output.split("\n").flatMap((line) => {
     const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4] }] : [];
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), owner: match[3], command: match[4] }] : [];
   });
 }
 
@@ -56,7 +59,7 @@ function descendants(processes: OwnedProcess[], rootPid: number): OwnedProcess[]
 export function findPackagedExtensionHost(nativeApp: ElectronApplication): OwnedProcess {
   const appPid = nativeApp.process().pid;
   if (!appPid) throw new Error("Packaged QDevBot application PID is unavailable");
-  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.uid === currentUid());
+  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.owner === currentOwner());
   const extensionHosts = owned.filter((candidate) => (
     /(?:Helper \(Plugin\)|extensionHostProcess|extension-host)/i.test(candidate.command)
     && /QDevBot Desktop/i.test(candidate.command)
@@ -93,9 +96,12 @@ export async function crashPackagedWebviewRenderer(nativeApp: ElectronApplicatio
 
   const appPid = nativeApp.process().pid;
   if (!appPid) throw new Error("Packaged QDevBot application PID is unavailable");
-  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.uid === currentUid());
+  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.owner === currentOwner());
   const targetProcess = owned.find((candidate) => candidate.pid === target.pid);
-  if (!targetProcess || !/QDevBot Desktop Helper \(Renderer\)/.test(targetProcess.command)) {
+  const expectedRenderer = process.platform === "win32"
+    ? /QDevBot Desktop\.exe[\s\S]*--type=renderer/i
+    : /QDevBot Desktop Helper \(Renderer\)/;
+  if (!targetProcess || !expectedRenderer.test(targetProcess.command)) {
     throw new Error(`Refusing to crash unverified QDevBot WebApp renderer PID ${target.pid}`);
   }
   process.kill(target.pid, "SIGKILL");
@@ -262,7 +268,7 @@ export function readManagedJupyterProcess(releaseHome: string): ManagedJupyterPr
     const record = JSON.parse(readFileSync(path, "utf8")) as { pid?: unknown; url?: unknown; root_dir?: unknown };
     if (!Number.isInteger(record.pid) || typeof record.url !== "string" || typeof record.root_dir !== "string") return [];
     const pid = record.pid as number;
-    const process = processTable().find((candidate) => candidate.pid === pid && candidate.uid === currentUid());
+    const process = processTable().find((candidate) => candidate.pid === pid && candidate.owner === currentOwner());
     if (!process) return [];
     const rootDirectory = realpathSync(record.root_dir);
     if (!isInside(home, path) || !isInside(home, rootDirectory)) throw new Error(`Managed Jupyter attestation escapes isolated HOME: ${path}`);

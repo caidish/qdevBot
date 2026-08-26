@@ -14,7 +14,7 @@ import {
   verifyBehavioralComponentOracleTitles,
   verifyRuntimeOracleTitles,
 } from "./release-gate-lib.mjs";
-import { verifyDisposableMacOsSession } from "./disposable-session.mjs";
+import { verifyDisposableGuiSession } from "./disposable-session.mjs";
 import { verifyObservedProcessTree, verifyPackageEvidence } from "./package-evidence.mjs";
 import { LEVELS, readReleaseRegistry } from "./registry-lib.mjs";
 
@@ -39,8 +39,8 @@ const requestedIndex = requested === "RELEASE" ? LEVELS.length - 1 : LEVELS.inde
 const requestedSuites = registry.suites.filter((suite) => LEVELS.indexOf(suite.level) <= requestedIndex);
 const nonApplicableSuites = requestedSuites.filter((suite) => suite.platforms && !suite.platforms.includes(hostPlatform));
 const applicableSuites = requestedSuites.filter((suite) => !nonApplicableSuites.includes(suite));
-const platformBlockedSuites = applicableSuites.filter((suite) => hostPlatform === "win32" && suite.packageRequired);
-const suites = applicableSuites.filter((suite) => !platformBlockedSuites.includes(suite));
+const platformBlockedSuites = [];
+const suites = applicableSuites;
 const appPath = process.env.QDEVBOT_DESKTOP_APP_PATH ? resolve(process.env.QDEVBOT_DESKTOP_APP_PATH) : null;
 const packageManifestPath = process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST
   ? resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST)
@@ -98,7 +98,7 @@ function disposableSessionEvidence(suite) {
   const pkg = packageEvidence();
   if (!pkg) return null;
   try {
-    verifiedDisposableSession = verifyDisposableMacOsSession({ attestationPath, executable: pkg.executable });
+    verifiedDisposableSession = verifyDisposableGuiSession({ attestationPath, executable: pkg.executable });
     writeFileSync(resolve(artifactDirectory, "disposable-session-evidence.json"), `${JSON.stringify(verifiedDisposableSession, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   } catch (error) {
     disposableSessionVerificationError = error instanceof Error ? error.message : String(error);
@@ -120,25 +120,17 @@ function suiteReadiness(suite) {
     if (process.env[suite.optInEnvironment] !== "1") errors.push(`${suite.optInEnvironment}=1 is required for the paid suite`);
     for (const name of suite.requiredCredentials) if (!credentialValue(name)) errors.push(`${name} is required for the paid suite`);
   }
-  if (suite.requiresDisposableMacosSession) {
+  if (suite.requiresDisposableGuiSession) {
     const name = suite.disposableSessionAttestationEnvironment;
-    if (!process.env[name]) errors.push(`${name} is required for the exact cold LaunchServices suite`);
+    if (!process.env[name]) errors.push(`${name} is required for the exact cold native URL suite`);
     else if (errors.length === 0 && !disposableSessionEvidence(suite)) {
-      errors.push(disposableSessionVerificationError ?? "disposable macOS GUI-session evidence is unavailable");
+      errors.push(disposableSessionVerificationError ?? "disposable GUI-session evidence is unavailable");
     }
   }
   return errors;
 }
 
-const platformReadiness = platformBlockedSuites.length > 0
-  ? [[
-    "Windows packaged release acceptance is not implemented; the registered L4-L7 suites require macOS",
-    "LaunchServices, NSWindow, native dialogs, Notification Center, or AX/VoiceOver.",
-    `Blocked suites: ${platformBlockedSuites.map((suite) => suite.id).join(", ")}`,
-  ].join(" ")]
-  : [];
 const readiness = [
-  ...platformReadiness,
   ...suites.flatMap((suite) => suiteReadiness(suite).map((error) => `${suite.id}: ${error}`)),
 ];
 if (preflight) {

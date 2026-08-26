@@ -3,6 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  activateWindowsQdevbotNotification,
+  closeWindowsNotificationCenter,
+  dismissWindowsQdevbotNotification,
+  openWindowsNotificationCenter,
+  readWindowsQdevbotNotificationCards,
+  windowsNotificationCenterIsOpen,
+} from "./windows-notification-center.js";
 
 export type QdevbotNotificationCard = {
   identity: string;
@@ -52,6 +60,7 @@ function notificationCardAlreadyGone(error: unknown): boolean {
 }
 
 function notificationCenterIsOpen(): boolean {
+  if (process.platform === "win32") return windowsNotificationCenterIsOpen();
   const state = JSON.parse(runHelper("state")) as { open?: unknown };
   return state.open === true;
 }
@@ -64,6 +73,10 @@ function toggleNotificationCenter(): void {
 }
 
 function openNotificationCenter(): void {
+  if (process.platform === "win32") {
+    openWindowsNotificationCenter();
+    return;
+  }
   if (notificationCenterIsOpen()) return;
   toggleNotificationCenter();
   const deadline = Date.now() + 5_000;
@@ -74,6 +87,10 @@ function openNotificationCenter(): void {
 }
 
 function closeNotificationCenter(): void {
+  if (process.platform === "win32") {
+    closeWindowsNotificationCenter();
+    return;
+  }
   if (!notificationCenterIsOpen()) return;
   toggleNotificationCenter();
   const deadline = Date.now() + 5_000;
@@ -85,6 +102,7 @@ function closeNotificationCenter(): void {
 
 export function readQdevbotNotificationCards(): QdevbotNotificationCard[] {
   openNotificationCenter();
+  if (process.platform === "win32") return readWindowsQdevbotNotificationCards();
   const cards = JSON.parse(runHelper("list")) as unknown;
   if (!Array.isArray(cards)) throw new Error("NotificationCenter returned an invalid QDevBot card list");
   return cards.map((card) => {
@@ -111,7 +129,8 @@ export async function clearQdevbotNotifications(timeoutMs = 15_000): Promise<voi
     }
     for (const card of cards) {
       try {
-        runHelper("dismiss", [card.identity, card.label]);
+        if (process.platform === "win32") dismissWindowsQdevbotNotification(card);
+        else runHelper("dismiss", [card.identity, card.label]);
       } catch (error) {
         // Activation or macOS grouping can replace a card between list and
         // dismiss. Re-list until the QDevBot baseline is actually empty.
@@ -153,5 +172,6 @@ export async function waitForQdevbotNotificationCards(
 
 export function activateQdevbotNotification(card: QdevbotNotificationCard): void {
   openNotificationCenter();
-  runHelper("activate", [card.identity, card.label]);
+  if (process.platform === "win32") activateWindowsQdevbotNotification(card);
+  else runHelper("activate", [card.identity, card.label]);
 }

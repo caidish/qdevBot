@@ -447,7 +447,7 @@ test("WB-SAFE-PKG-05 traps and restores safety-dialog focus, cancels without dis
   await expect(terminalAnnouncement).toBeFocused();
 });
 
-test("WB-SAFE-PKG-06 keeps native safety in keyboard and macOS AX order for every dead-frame fault", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+test("WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order for every dead-frame fault", async ({ nativeApp, appWindow, qdevbotWebview }) => {
   let frame = qdevbotWebview;
   for (const fault of ["missing-iframe", "hung-iframe", "crashed-webview", "killed-extension-host"] as const) {
     await ensureActiveTutorialControl(frame);

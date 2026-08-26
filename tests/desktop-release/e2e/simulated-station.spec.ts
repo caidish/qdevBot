@@ -128,7 +128,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
     await expect(safetyLock).toHaveCount(0);
   });
 
-  test("reattaches the same live Session after Cmd+W and LaunchServices reopen in the same app process", async ({
+  test("reattaches the same live Session after native close and shell reopen in the same app process", async ({
     nativeApp,
     appWindow,
     qdevbotWebview,

@@ -744,7 +744,10 @@ test.describe.serial("shipped CSP product journeys", () => {
     await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
     const terminal = appWindow.locator(".terminal-outer-container .xterm textarea");
     await expect(appWindow.locator(".terminal-outer-container .xterm-screen canvas").first()).toBeVisible();
-    await terminal.pressSequentially(`/usr/bin/printf QDB_CSP_TERMINAL_OK > ${JSON.stringify(terminalProof)}`);
+    const terminalCommand = process.platform === "win32"
+      ? `[IO.File]::WriteAllText('${terminalProof.replace(/'/g, "''")}', 'QDB_CSP_TERMINAL_OK')`
+      : `/usr/bin/printf QDB_CSP_TERMINAL_OK > ${JSON.stringify(terminalProof)}`;
+    await terminal.pressSequentially(terminalCommand);
     await terminal.press("Enter");
     await expect.poll(() => {
       try { return readFileSync(terminalProof, "utf8"); } catch { return null; }
