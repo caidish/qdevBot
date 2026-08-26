@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -26,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 
 const POLICY = fileURLToPath(new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url));
+const WINDOWS_SANDBOX_HOST_DIR = fileURLToPath(new URL("../../dist/desktop/", import.meta.url));
 let temporaryRoots: string[] = [];
 
 afterEach(() => {
@@ -60,6 +62,16 @@ function fixture() {
   writeFileSync(join(webviewDist, "index.html"), "<main>QDevBot</main>\n");
   writeFileSync(join(webviewDist, "assets", "index.js"), "export {};\n");
   writeFileSync(join(adapterDist, "cli.js"), "console.log('adapter');\n");
+  if (process.platform === "win32") {
+    const desktopDist = join(adapterDist, "desktop");
+    mkdirSync(desktopDist, { recursive: true });
+    for (const file of [
+      "qdevbot-windows-sandbox-host.exe",
+      "qdevbot-windows-sandbox-host.exe.attestation.json",
+    ]) {
+      copyFileSync(join(WINDOWS_SANDBOX_HOST_DIR, file), join(desktopDist, file));
+    }
+  }
   writeFileSync(join(workspaceTemplate, "AGENTS.md"), "# Packaged workspace\n");
   writeFileSync(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = 1;\n");
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool"), { recursive: true });

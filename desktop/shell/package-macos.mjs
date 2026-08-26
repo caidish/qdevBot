@@ -317,7 +317,12 @@ function packageDesktop(options, targetPlatform) {
     ? prepareNativeRuntime({ tree: prepared.tree })
     : null;
 
-  const installOptions = { repoRoot: prepared.repoRoot, cacheDir: prepared.cacheDir, ...(options.installOptions ?? {}) };
+  const installOptions = {
+    repoRoot: prepared.repoRoot,
+    cacheDir: prepared.cacheDir,
+    ...(options.installOptions ?? {}),
+    platform: targetPlatform,
+  };
   const sourceInputs = computeInstallSourceInputs(installOptions);
 
   const outputDirectory = join(prepared.cacheDir, `VSCode-${targetPlatform}-${requestedArch}`);

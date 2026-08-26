@@ -25,13 +25,14 @@ const ADAPTER_MODULE_PACKAGE = `${JSON.stringify({ private: true, type: "module"
 
 function paths(options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const platform = options.platform ?? process.platform;
   const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
   const extensionSrc = options.extensionSrc ?? process.env.QDEVBOT_EXT_SRC ?? join(repoRoot, "desktop", "extension");
   const webviewDist = options.webviewDist ?? join(repoRoot, "desktop", "webview", "dist");
   const adapterDist = options.adapterDist ?? join(repoRoot, "dist");
   const workspaceTemplate = options.workspaceTemplate ?? join(repoRoot, "workspace");
   const packageLockPath = options.packageLockPath ?? join(repoRoot, "package-lock.json");
-  return { repoRoot, cacheDir, extensionSrc, webviewDist, adapterDist, workspaceTemplate, packageLockPath };
+  return { repoRoot, platform, cacheDir, extensionSrc, webviewDist, adapterDist, workspaceTemplate, packageLockPath };
 }
 
 function requireArtifacts(resolved) {
@@ -43,7 +44,7 @@ function requireArtifacts(resolved) {
     join(resolved.adapterDist, "cli.js"),
     resolved.workspaceTemplate,
   ];
-  if (process.platform === "win32") requiredArtifacts.push(
+  if (resolved.platform === "win32") requiredArtifacts.push(
     join(resolved.adapterDist, "desktop", "qdevbot-windows-sandbox-host.exe"),
     join(resolved.adapterDist, "desktop", "qdevbot-windows-sandbox-host.exe.attestation.json"),
   );
