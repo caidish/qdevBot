@@ -62,7 +62,9 @@ function writeFakeWindowsPywin32Layout(directory: string): FakeWindowsInterprete
   const evidenceFiles = [...files].map(([relativePath]) => {
     const bytes = readFileSync(join(directory, ...relativePath.split("/")));
     return {
-      path: relativePath,
+      // The official wheel records this directory in lowercase even though
+      // Windows enumerates the installed directory as `Pythonwin`.
+      path: relativePath.replace(/^Pythonwin\//, "pythonwin/"),
       size: bytes.length,
       sha256Base64Url: createHash("sha256").update(bytes).digest("base64url"),
     };

@@ -1423,7 +1423,6 @@ export function validateWindowsPywin32LaunchLayout(
 
   const allowedRoots = ["win32", "Pythonwin", "pywin32_system32"] as const;
   const fileEvidence = new Map<string, WindowsPywin32DistributionEvidence["files"][number]>();
-  const foldedPaths = new Set<string>();
   let totalBytes = 0;
   for (const file of evidence.files) {
     if (
@@ -1435,21 +1434,21 @@ export function validateWindowsPywin32LaunchLayout(
     if (parts.some((part) => !part || part === "." || part === "..")) {
       throw new Error("Windows pywin32 RECORD file path is unsafe.");
     }
-    const allowed = file.path === "pywin32.pth"
-      || allowedRoots.some((root) => file.path.startsWith(`${root}/`));
     const folded = file.path.toLocaleLowerCase("en-US");
-    if (!allowed || foldedPaths.has(folded)) {
+    const allowed = folded === "pywin32.pth"
+      || allowedRoots.some((root) => folded.startsWith(`${root.toLocaleLowerCase("en-US")}/`));
+    if (!allowed || fileEvidence.has(folded)) {
       throw new Error("Windows pywin32 RECORD contains an unexpected or case-colliding launch file.");
     }
     totalBytes += file.size;
     if (totalBytes > 512 * 1024 * 1024) throw new Error("Windows pywin32 RECORD launch inventory is too large.");
-    foldedPaths.add(folded);
-    fileEvidence.set(file.path, file);
+    fileEvidence.set(folded, file);
   }
 
   const verifiedFiles = new Set<string>();
   const verifyFile = (relativePath: string): Buffer => {
-    const expected = fileEvidence.get(relativePath);
+    const folded = relativePath.toLocaleLowerCase("en-US");
+    const expected = fileEvidence.get(folded);
     if (!expected) throw new Error(`Windows pywin32 launch file is not bound to RECORD: ${relativePath}.`);
     const actualPath = join(basePath, ...relativePath.split("/"));
     if (!containedPath(basePath, actualPath)) throw new Error("Windows pywin32 launch file escapes its distribution root.");
@@ -1457,7 +1456,7 @@ export function validateWindowsPywin32LaunchLayout(
     if (actual.size !== expected.size || actual.sha256Base64Url !== expected.sha256Base64Url) {
       throw new Error(`Windows pywin32 launch file does not match RECORD: ${relativePath}.`);
     }
-    verifiedFiles.add(relativePath);
+    verifiedFiles.add(folded);
     return actual.bytes;
   };
   const visit = (directory: string, relativeDirectory: string): void => {
@@ -1498,7 +1497,9 @@ export function validateWindowsPywin32LaunchLayout(
     `pywin32_system32/pywintypes${version[1]}${version[2]}.dll`,
     `pywin32_system32/pythoncom${version[1]}${version[2]}.dll`,
   ]) {
-    if (!verifiedFiles.has(required)) throw new Error(`Windows pywin32 launch file is missing: ${required}.`);
+    if (!verifiedFiles.has(required.toLocaleLowerCase("en-US"))) {
+      throw new Error(`Windows pywin32 launch file is missing: ${required}.`);
+    }
   }
 
   return {
@@ -2750,7 +2751,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "        target_files = []",
       "        for item in files:",
       "            item_path = item.as_posix()",
-      "            if item_path != 'pywin32.pth' and not item_path.startswith(('win32/', 'Pythonwin/', 'pywin32_system32/')): continue",
+      "            item_path_folded = item_path.lower()",
+      "            if item_path_folded != 'pywin32.pth' and not item_path_folded.startswith(('win32/', 'pythonwin/', 'pywin32_system32/')): continue",
       "            item_hash = item.hash",
       "            item_size = item.size",
       "            item_parts = pathlib.PurePosixPath(item_path).parts",

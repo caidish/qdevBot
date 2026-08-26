@@ -1958,6 +1958,40 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       });
   });
 
+  it("matches hash-bound pywin32 RECORD paths using Windows case semantics", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-record-case-"));
+    roots.push(root);
+    const fixture = writeSyntheticPywin32Layout(root);
+    const pythonwinFile = fixture.evidence.files.find((file) => file.path === "Pythonwin/pythonwin.py");
+    expect(pythonwinFile).toBeDefined();
+    pythonwinFile!.path = "pythonwin/pythonwin.py";
+    const record = readFileSync(fixture.evidence.recordPath, "utf8")
+      .replace("Pythonwin/pythonwin.py", "pythonwin/pythonwin.py");
+    writeFileSync(fixture.evidence.recordPath, record, "utf8");
+    fixture.evidence.recordSha256 = createHash("sha256").update(record).digest("hex");
+
+    expect(validateWindowsPywin32LaunchLayout(root, [fixture.sitePackages], fixture.evidence, "3.12.12"))
+      .toMatchObject({
+        importPaths: expect.arrayContaining([join(fixture.sitePackages, "Pythonwin")]),
+      });
+  });
+
+  it("rejects case-colliding pywin32 RECORD launch evidence", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-record-collision-"));
+    roots.push(root);
+    const fixture = writeSyntheticPywin32Layout(root);
+    const pythonwinFile = fixture.evidence.files.find((file) => file.path === "Pythonwin/pythonwin.py");
+    expect(pythonwinFile).toBeDefined();
+    fixture.evidence.files.push({ ...pythonwinFile!, path: "pythonwin/pythonwin.py" });
+
+    expect(() => validateWindowsPywin32LaunchLayout(
+      root,
+      [fixture.sitePackages],
+      fixture.evidence,
+      "3.12.12",
+    )).toThrow(/case-colliding/i);
+  });
+
   it("rejects pywin32 .pth and RECORD bytes changed after discovery", () => {
     const pthRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-pth-tamper-"));
     const recordRoot = mkdtempSync(join(tmpdir(), "qdevbot-pywin32-record-tamper-"));

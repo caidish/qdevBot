@@ -255,6 +255,8 @@ describe("native Code OSS release support", () => {
 
   it("excludes only installer-generated pywin32 bytecode from RECORD launch evidence", () => {
     const source = readFileSync(new URL("../../../src/desktop/local-runtime-driver.ts", import.meta.url), "utf8");
+    expect(source).toContain("item_path_folded = item_path.lower()");
+    expect(source).toContain("('win32/', 'pythonwin/', 'pywin32_system32/')");
     expect(source).toContain("item_path.endswith('.pyc') and '__pycache__' in item_parts");
     expect(source).toContain("if generated_bytecode: continue");
     expect(source).toContain("pywin32 launch file is not hash-bound in RECORD: ' + item_path");
