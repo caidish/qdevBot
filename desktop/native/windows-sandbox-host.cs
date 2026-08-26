@@ -227,7 +227,11 @@ internal static class QDevBotWindowsSandboxHost
 
     private static void Require(bool result, string operation)
     {
-        if (!result) throw new Win32Exception(Marshal.GetLastWin32Error(), operation + " failed");
+        if (!result)
+        {
+            int code = Marshal.GetLastWin32Error();
+            throw new Win32Exception(code, operation + " failed with Windows error " + code.ToString());
+        }
     }
 
     private static IntPtr AppContainerSid()
