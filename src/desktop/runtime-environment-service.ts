@@ -660,7 +660,7 @@ export class DesktopRuntimeEnvironmentService {
   private runFingerprintProbe(pythonPath: string, dependencies: string[]): RuntimeFingerprintProbeResult {
     const layout = resolveSelectedPythonLayout(pythonPath);
     const script = [
-      "import base64, binascii, csv, hashlib, io, json, os, platform, stat, urllib.parse",
+      "import base64, binascii, csv, hashlib, io, json, os, platform, stat, urllib.parse, urllib.request",
       ...isolatedPythonEnvironmentBootstrap(1, layout.managedRelocatable),
       "from packaging.requirements import Requirement",
       "MAX_FILE_BYTES = 128 * 1024 * 1024",
@@ -781,7 +781,7 @@ export class DesktopRuntimeEnvironmentService {
       "        if not editable: return False, None",
       "        parsed = urllib.parse.urlparse(direct.get('url', ''))",
       "        if parsed.scheme != 'file' or parsed.netloc not in ('', 'localhost'): return True, None",
-      "        root = pathlib.Path(urllib.parse.unquote(parsed.path)).resolve()",
+      "        root = pathlib.Path(urllib.request.url2pathname(parsed.path)).resolve()",
       "    else: root = legacy_root",
       "    if root is None or not root.is_dir(): return True, None",
       "    top_levels = [line.strip() for line in (distribution.read_text('top_level.txt') or '').splitlines() if line.strip()]",
