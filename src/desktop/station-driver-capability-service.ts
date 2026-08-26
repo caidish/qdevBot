@@ -476,10 +476,12 @@ def descriptor_path(descriptor):
     get_final_path = ctypes.WinDLL('kernel32', use_last_error=True).GetFinalPathNameByHandleW
     get_final_path.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar), ctypes.c_uint32, ctypes.c_uint32]
     get_final_path.restype = ctypes.c_uint32
-    required = get_final_path(handle, None, 0, 0)
+    # FILE_NAME_OPENED avoids a normalized-name traversal above the granted
+    # runtime root, which an AppContainer correctly cannot read.
+    required = get_final_path(handle, None, 0, 8)
     if required == 0: raise ctypes.WinError(ctypes.get_last_error())
     output = ctypes.create_unicode_buffer(required + 1)
-    copied = get_final_path(handle, output, len(output), 0)
+    copied = get_final_path(handle, output, len(output), 8)
     if copied == 0 or copied >= len(output): raise ctypes.WinError(ctypes.get_last_error())
     pinned = output.value
     slash = chr(92)
@@ -488,6 +490,10 @@ def descriptor_path(descriptor):
     return pinned
 
 def read_pinned_source(path, expected_hash, limit):
+    candidate = pathlib.Path(path)
+    named_before = candidate.lstat()
+    if candidate.is_symlink() or not stat.S_ISREG(named_before.st_mode) or named_before.st_nlink != 1 or named_before.st_size > limit:
+        raise ValueError('unsafe package module input')
     flags = os.O_RDONLY | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(path, flags)
     try:
@@ -507,9 +513,20 @@ def read_pinned_source(path, expected_hash, limit):
         after = os.fstat(descriptor)
     finally:
         os.close(descriptor)
+    named_after = candidate.lstat()
+    if candidate.is_symlink() or not stat.S_ISREG(named_after.st_mode) or named_after.st_nlink != 1:
+        raise ValueError('package module changed or hash mismatched')
+    verification_descriptor = os.open(path, flags)
+    try:
+        named_opened = os.fstat(verification_descriptor)
+    finally:
+        os.close(verification_descriptor)
     identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
     identity_after = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
-    if len(raw) != before.st_size or identity_before != identity_after or hashlib.sha256(raw).hexdigest() != expected_hash:
+    identity_named_before = (named_before.st_dev, named_before.st_ino, named_before.st_size, named_before.st_mtime_ns, named_before.st_ctime_ns)
+    identity_named_after = (named_after.st_dev, named_after.st_ino, named_after.st_size, named_after.st_mtime_ns, named_after.st_ctime_ns)
+    identity_named_opened = (named_opened.st_dev, named_opened.st_ino, named_opened.st_size, named_opened.st_mtime_ns, named_opened.st_ctime_ns)
+    if len(raw) != before.st_size or len({identity_before, identity_after, identity_named_before, identity_named_after, identity_named_opened}) != 1 or hashlib.sha256(raw).hexdigest() != expected_hash:
         raise ValueError('package module changed or hash mismatched')
     return raw
 
@@ -543,7 +560,7 @@ except ImportError:
 
 protocol = os.fdopen(os.dup(1), 'w', encoding='utf-8', closefd=True)
 allowed_roots = tuple(os.path.abspath(value) for value in request['allowedReadRoots'])
-allowed_devices = ('/dev/null', '/dev/random', '/dev/urandom', '/dev/zero')
+allowed_devices = ('/dev/null', '/dev/random', '/dev/urandom', '/dev/zero') if os.name != 'nt' else (os.path.abspath(os.devnull),)
 windows_system_roots = tuple(os.path.abspath(value) for value in (os.environ.get('SystemRoot'), os.environ.get('WINDIR')) if value)
 windows_system_libraries = frozenset(('advapi32', 'bcrypt', 'kernel32', 'msvcrt', 'ntdll', 'ole32', 'shell32', 'user32', 'ws2_32'))
 attempts, issues = [], []
@@ -635,8 +652,8 @@ def audit(event, args):
         if isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND): writing = True
         raw_target = os.fsdecode(os.fspath(target))
         absolute = os.path.abspath(raw_target)
-        if writing: record('file-write', diagnostic_operation('open-write', absolute), absolute)
-        if device_path(target) and raw_target not in allowed_devices: record('device', 'open-device', absolute)
+        if writing and absolute not in allowed_devices: record('file-write', diagnostic_operation('open-write', absolute), absolute)
+        if device_path(target) and absolute not in allowed_devices: record('device', 'open-device', absolute)
         if absolute not in allowed_devices and not within_allowed(absolute): record('file-read', 'open-read', absolute)
     elif event in ('os.listdir', 'os.scandir'):
         target = args[0] if args else '.'

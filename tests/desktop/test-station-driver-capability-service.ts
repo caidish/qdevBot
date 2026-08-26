@@ -612,7 +612,11 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     const outsideRoot = tempRoot("qdevbot-capability-outside-");
     const outsideFile = join(outsideRoot, "current-user-readable.txt");
     writeFileSync(outsideFile, "sandbox must not read this\n", "utf8");
-    const listener = createServer(() => {});
+    let acceptedConnections = 0;
+    const listener = createServer((socket) => {
+      acceptedConnections += 1;
+      socket.destroy();
+    });
     await new Promise<void>((resolvePromise, rejectPromise) => {
       listener.once("error", rejectPromise);
       listener.listen(0, "127.0.0.1", () => resolvePromise());
@@ -659,7 +663,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       "            ws2.connect.restype = ctypes.c_int",
       "            connect_result = ws2.connect(raw_socket, ctypes.byref(target), ctypes.sizeof(target))",
       "            connect_error = ws2.WSAGetLastError()",
-      "            if connect_result != -1 or connect_error != 10013:",
+      "            if connect_result != -1 or connect_error not in (10013, 10060):",
       "                raise OSError(connect_error, 'raw AppContainer socket connect was not denied as expected')",
       "            ws2.closesocket(raw_socket)",
       "        else:",
@@ -684,6 +688,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     expect(inventory.trustedInventoryCompletion).toBe(false);
     expect(inventory.allowedParameterPaths).toEqual([]);
     expect(inventory.sandbox.attested).toBe(true);
+    expect(acceptedConnections, "the AppContainer must not establish a loopback connection").toBe(0);
   }, 60_000);
 
   it("returns incomplete evidence for uncaught constructor I/O without leaking exception text", async () => {
