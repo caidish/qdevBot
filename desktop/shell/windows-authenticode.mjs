@@ -102,7 +102,6 @@ function runPowerShell(script, environment, additions = {}) {
   try {
     writeFileSync(scriptPath, [
       "$ErrorActionPreference = 'Stop'",
-      "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop",
       script,
     ].join("\n"), { encoding: "utf8", mode: 0o600 });
     return execFileSync(powershellExecutable(environment), [
@@ -121,16 +120,22 @@ function runPowerShell(script, environment, additions = {}) {
 function importPfx(request, environment) {
   const output = runPowerShell(String.raw`
 $ErrorActionPreference = 'Stop'
-$password = ConvertTo-SecureString $env:QDEVBOT_SIGN_PFX_PASSWORD -AsPlainText -Force
-$data = Get-PfxData -FilePath $env:QDEVBOT_SIGN_PFX_PATH -Password $password
-$leaf = @($data.EndEntityCertificates)
-if ($leaf.Count -ne 1) { throw 'PFX must contain exactly one end-entity certificate.' }
+$collection = New-Object Security.Cryptography.X509Certificates.X509Certificate2Collection
+$flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet
+$collection.Import($env:QDEVBOT_SIGN_PFX_PATH, $env:QDEVBOT_SIGN_PFX_PASSWORD, $flags)
+$leaf = @($collection | Where-Object { $_.HasPrivateKey })
+if ($leaf.Count -ne 1) { throw 'PFX must contain exactly one private-key leaf certificate.' }
 $thumbprint = $leaf[0].Thumbprint.ToUpperInvariant()
-$storePath = "Cert:\CurrentUser\My\$thumbprint"
-$existed = Test-Path -LiteralPath $storePath
-if (-not $existed) {
-  $imported = Import-PfxCertificate -FilePath $env:QDEVBOT_SIGN_PFX_PATH -CertStoreLocation Cert:\CurrentUser\My -Password $password
-  if (-not $imported -or $imported.Thumbprint.ToUpperInvariant() -ne $thumbprint) { throw 'PFX import identity mismatch.' }
+$store = New-Object Security.Cryptography.X509Certificates.X509Store('My', [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+try {
+  $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  $existing = @($store.Certificates | Where-Object { $_.Thumbprint.ToUpperInvariant() -eq $thumbprint })
+  $existed = $existing.Count -ne 0
+  if (-not $existed) { $store.Add($leaf[0]) }
+  $imported = @($store.Certificates | Where-Object { $_.Thumbprint.ToUpperInvariant() -eq $thumbprint })
+  if ($imported.Count -ne 1 -or -not $imported[0].HasPrivateKey) { throw 'PFX import identity mismatch.' }
+} finally {
+  $store.Close()
 }
 [pscustomobject]@{ thumbprint = $thumbprint; imported = (-not $existed) } | ConvertTo-Json -Compress
 `, environment, {
@@ -148,7 +153,12 @@ function certificateEvidence(thumbprint, environment) {
   const output = runPowerShell(String.raw`
 $ErrorActionPreference = 'Stop'
 $thumbprint = $env:QDEVBOT_SIGN_CERTIFICATE_THUMBPRINT
-$cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint"
+$store = New-Object Security.Cryptography.X509Certificates.X509Store('My', [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+$store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+try {
+$matches = @($store.Certificates | Where-Object { $_.Thumbprint.ToUpperInvariant() -eq $thumbprint })
+if ($matches.Count -ne 1) { throw 'Authenticode certificate must resolve to exactly one CurrentUser/My certificate.' }
+$cert = $matches[0]
 if (-not $cert.HasPrivateKey) { throw 'Authenticode certificate has no accessible private key.' }
 $now = [DateTime]::UtcNow
 if ($cert.NotBefore.ToUniversalTime() -gt $now -or $cert.NotAfter.ToUniversalTime() -le $now) { throw 'Authenticode certificate is not currently valid.' }
@@ -165,6 +175,9 @@ if (-not $codeSigning) { throw 'Authenticode certificate lacks the Code Signing 
   subject = $cert.Subject
   notAfter = $cert.NotAfter.ToUniversalTime().ToString('o')
 } | ConvertTo-Json -Compress
+} finally {
+  $store.Close()
+}
 `, environment, { QDEVBOT_SIGN_CERTIFICATE_THUMBPRINT: thumbprint });
   const result = JSON.parse(output.split(/\r?\n/).at(-1));
   if (result.thumbprint !== thumbprint || typeof result.subject !== "string" || !Number.isFinite(Date.parse(result.notAfter))) {
@@ -176,7 +189,15 @@ if (-not $codeSigning) { throw 'Authenticode certificate lacks the Code Signing 
 function removeImportedCertificate(thumbprint, environment) {
   runPowerShell(String.raw`
 $ErrorActionPreference = 'Stop'
-Remove-Item -LiteralPath "Cert:\CurrentUser\My\$env:QDEVBOT_SIGN_CERTIFICATE_THUMBPRINT" -Force
+$store = New-Object Security.Cryptography.X509Certificates.X509Store('My', [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+try {
+  $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  $matches = @($store.Certificates | Where-Object { $_.Thumbprint.ToUpperInvariant() -eq $env:QDEVBOT_SIGN_CERTIFICATE_THUMBPRINT })
+  if ($matches.Count -ne 1) { throw 'Imported Authenticode certificate is missing or ambiguous during cleanup.' }
+  $store.Remove($matches[0])
+} finally {
+  $store.Close()
+}
 `, environment, { QDEVBOT_SIGN_CERTIFICATE_THUMBPRINT: thumbprint });
 }
 
@@ -188,12 +209,16 @@ export function attestWindowsAuthenticodeHost(options = {}) {
   const signtool = signtoolExecutable(environment, options.signtoolPath ?? environment.QDEVBOT_SIGNTOOL);
   const output = runPowerShell(String.raw`
 $ErrorActionPreference = 'Stop'
-$store = Get-Item -LiteralPath Cert:\CurrentUser\My
-if ($store.PSProvider.Name -ne 'Certificate') { throw 'CurrentUser certificate store provider is unavailable.' }
-[pscustomobject]@{ provider = $store.PSProvider.Name; accessible = $true } | ConvertTo-Json -Compress
+$store = New-Object Security.Cryptography.X509Certificates.X509Store('My', [Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+try {
+  $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+  [pscustomobject]@{ provider = 'X509Store'; accessible = $true; certificateCount = $store.Certificates.Count } | ConvertTo-Json -Compress
+} finally {
+  $store.Close()
+}
 `, environment);
   const store = JSON.parse(output.split(/\r?\n/).at(-1));
-  if (store.provider !== "Certificate" || store.accessible !== true) {
+  if (store.provider !== "X509Store" || store.accessible !== true || !Number.isSafeInteger(store.certificateCount) || store.certificateCount < 0) {
     throw new Error("Windows certificate-store preflight returned invalid evidence.");
   }
   return {
