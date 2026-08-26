@@ -35,6 +35,7 @@ export interface DesktopChildBridgeOptions {
   command: string;
   args: string[];
   cwd?: string;
+  env?: NodeJS.ProcessEnv;
   expectedSchemaVersion: string;
   handshakeTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -105,7 +106,7 @@ export class DesktopChildBridge implements DesktopTransportBridge {
     this.child = spawn(this.options.command, this.options.args, {
       cwd: this.options.cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
+      env: this.options.env ?? process.env,
     });
 
     this.child.on("error", (error) => {

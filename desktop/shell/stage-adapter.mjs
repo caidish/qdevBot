@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { shellCacheDir } from "./integrity.mjs";
 
@@ -15,6 +15,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const STAGE_DIR = join(shellCacheDir(REPO_ROOT), "adapter-stage");
 const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
+const UPSTREAM = JSON.parse(readFileSync(join(HERE, "UPSTREAM.json"), "utf8"));
+const PINNED_ELECTRON = UPSTREAM.electron;
 
 function lockHash() {
   return createHash("sha256").update(readFileSync(join(REPO_ROOT, "package-lock.json"))).digest("hex");
@@ -22,14 +24,44 @@ function lockHash() {
 
 function preparedElectron(cacheDir) {
   const stampPath = join(cacheDir, "PREPARED.json");
-  if (!existsSync(stampPath)) throw new Error("No prepared Code OSS stamp. Run desktop:prepare first.");
+  if (!existsSync(stampPath)) return null;
   const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  if (!stamp || typeof stamp.commit !== "string" || !/^[a-f0-9]{40}$/.test(stamp.commit)) {
+    throw new Error("Prepared Code OSS stamp is invalid.");
+  }
   const electronRoot = join(cacheDir, `vscode-${stamp.commit}`, "node_modules", "electron", "dist");
   const executable = process.platform === "win32"
     ? join(electronRoot, "electron.exe")
-    : join(electronRoot, "Electron.app", "Contents", "MacOS", "Electron");
-  if (!existsSync(executable)) throw new Error(`Prepared Electron executable is missing: ${executable}`);
+    : process.platform === "darwin"
+      ? join(electronRoot, "Electron.app", "Contents", "MacOS", "Electron")
+      : join(electronRoot, "electron");
+  return existsSync(executable) ? executable : null;
+}
+
+function rootElectron(repoRoot) {
+  const packageRoot = join(repoRoot, "node_modules", "electron");
+  const packagePath = join(packageRoot, "package.json");
+  const runtimePath = join(packageRoot, "path.txt");
+  if (!existsSync(packagePath) || !existsSync(runtimePath)) {
+    throw new Error("Pinned root Electron is unavailable. Run npm install before staging adapter dependencies.");
+  }
+  const packageVersion = JSON.parse(readFileSync(packagePath, "utf8")).version;
+  if (packageVersion !== PINNED_ELECTRON) {
+    throw new Error(`Root Electron ${String(packageVersion)} does not match pinned Code OSS Electron ${PINNED_ELECTRON}.`);
+  }
+  const executable = resolve(packageRoot, "dist", readFileSync(runtimePath, "utf8").trim());
+  const relation = relative(packageRoot, executable);
+  if (!relation || relation.startsWith("..") || isAbsolute(relation) || !existsSync(executable)) {
+    throw new Error("Pinned root Electron executable is unavailable or escapes its package.");
+  }
   return executable;
+}
+
+export function resolveAdapterElectron({
+  cacheDir = shellCacheDir(REPO_ROOT),
+  repoRoot = REPO_ROOT,
+} = {}) {
+  return preparedElectron(cacheDir) ?? rootElectron(repoRoot);
 }
 
 function electronRuntime(executable) {
@@ -45,6 +77,9 @@ function electronRuntime(executable) {
   const runtime = JSON.parse(output);
   if (typeof runtime.electron !== "string" || typeof runtime.modules !== "string") {
     throw new Error("Prepared Electron did not report a valid native-module runtime.");
+  }
+  if (runtime.electron !== PINNED_ELECTRON) {
+    throw new Error(`Electron runtime ${runtime.electron} does not match pinned Code OSS Electron ${PINNED_ELECTRON}.`);
   }
   return runtime;
 }
@@ -68,7 +103,7 @@ export function stageAdapterDeps({
   force = false,
   cacheDir = shellCacheDir(REPO_ROOT),
   stageDir = STAGE_DIR,
-  electronExecutable = preparedElectron(cacheDir),
+  electronExecutable = resolveAdapterElectron({ cacheDir }),
 } = {}) {
   const hash = lockHash();
   const runtime = electronRuntime(electronExecutable);

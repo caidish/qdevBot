@@ -12,16 +12,19 @@ import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { DesktopChildBridge } from "../../desktop/extension/src/child-bridge";
+import { resolveAdapterElectron } from "../../desktop/shell/stage-adapter.mjs";
 
 const REPO_ROOT = resolve(__dirname, "../..");
 const STAGE = join(REPO_ROOT, ".cache", "qdevbot-desktop-shell", "adapter-stage");
 const SCHEMA = "1.0.0";
+const ELECTRON = resolveAdapterElectron();
 
 function bridgeFor(cliPath: string, cwd: string) {
   return new DesktopChildBridge({
-    command: process.execPath,
+    command: ELECTRON,
     args: [cliPath, "--mode", "desktop"],
     cwd,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     expectedSchemaVersion: SCHEMA,
     handshakeTimeoutMs: 5000,
     killGraceMs: 300,
