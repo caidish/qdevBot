@@ -444,6 +444,8 @@ def hash_file(path, limit):
     descriptor = os.open(candidate, os.O_RDONLY)
     try:
         opened_before = os.fstat(descriptor)
+        if not stat.S_ISREG(opened_before.st_mode) or opened_before.st_nlink != 1 or opened_before.st_size > limit:
+            raise ValueError('unsafe input')
         chunks, remaining = [], opened_before.st_size + 1
         while remaining > 0:
             chunk = os.read(descriptor, min(remaining, 65536))
@@ -452,11 +454,18 @@ def hash_file(path, limit):
             remaining -= len(chunk)
         raw = b''.join(chunks)
         opened_after = os.fstat(descriptor)
-        named_after = candidate.lstat()
     finally:
         os.close(descriptor)
-    def identity(value): return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
-    if len(raw) != before.st_size or identity(before) != identity(opened_before) or identity(before) != identity(opened_after) or identity(before) != identity(named_after):
+    named_after = candidate.lstat()
+    if candidate.is_symlink() or not stat.S_ISREG(named_after.st_mode) or named_after.st_nlink != 1:
+        raise ValueError('input changed')
+    verification_descriptor = os.open(candidate, os.O_RDONLY)
+    try:
+        named_opened = os.fstat(verification_descriptor)
+    finally:
+        os.close(verification_descriptor)
+    def identity(value): return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+    if len(raw) != opened_before.st_size or identity(opened_before) != identity(opened_after) or identity(opened_before) != identity(named_opened):
         raise ValueError('input changed')
     return os.path.abspath(os.fspath(candidate)), hashlib.sha256(raw).hexdigest()
 
