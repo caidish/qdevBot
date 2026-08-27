@@ -87,6 +87,8 @@ describe("Windows packaged release evidence helpers", () => {
       const source = readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8");
       expect(source).toContain("Win32_PerfFormattedData_PerfProc_Process");
       expect(source).toContain("windowsProcessSecurityInventory");
+      expect(source).toContain("$observerPid = [int]$PID");
+      expect(source).toContain("const retryRows = rows.filter");
       expect(source).toContain("UIAutomationClient");
       return;
     }

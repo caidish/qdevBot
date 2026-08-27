@@ -93,6 +93,7 @@ export interface DesktopRuntimeDriver {
   waitForControlFrontend(
     kernelId: string,
     stationSnapshotId: string,
+    timeoutMs?: number,
   ): Promise<void | "attested" | "safety-only">;
   issueIdentityQueryConsentReceipt(
     scope: DesktopIdentityQueryConsentScope,

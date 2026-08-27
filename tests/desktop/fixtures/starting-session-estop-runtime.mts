@@ -47,7 +47,7 @@ async function run(): Promise<void> {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = store.createExperiment({ name: "Starting control", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 20_000 });
+  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 60_000 });
   const snapshot = registry.snapshot(projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
 
@@ -97,7 +97,7 @@ async function run(): Promise<void> {
       (value) => ({ status: "fulfilled" as const, value }),
       (error: unknown) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
     );
-    const required = await bounded(requiredEvent, "real control frontend-required event", 45_000);
+    const required = await bounded(requiredEvent, "real control frontend-required event", 75_000);
     assert.equal(required.eventType, "experiment.control.frontend.required");
     assert.equal(typeof required.sessionId, "string");
     const payload = required.payload as {

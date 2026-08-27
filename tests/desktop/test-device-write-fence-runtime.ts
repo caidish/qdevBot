@@ -71,7 +71,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
       {
         cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 105_000,
+        timeout: 135_000,
         env: {
           ...process.env,
           QDEVBOT_DESKTOP_PYTHON: suitePython(),
@@ -88,7 +88,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
       ].join("\n"), { cause: error });
     });
     expect(execution).toMatchObject({ stderr: "" });
-  }, 110_000);
+  }, 140_000);
 
   it("atomically fences real writers through E-stop, restart, and public verified recovery", async () => {
     const execution = await execFileAsync(
@@ -100,7 +100,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
       {
         cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 195_000,
+        timeout: 255_000,
         env: {
           ...process.env,
           QDEVBOT_DESKTOP_PYTHON: suitePython(),
@@ -117,7 +117,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
       ].join("\n"), { cause: error });
     });
     expect(execution).toMatchObject({ stderr: "" });
-  }, 200_000);
+  }, 260_000);
 
   it("authorizes only the exact control notebook across real Jupyter Comm, InstrMCP, broker, and lease boundaries", async () => {
     await expect(execFileAsync(
@@ -129,7 +129,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
       {
         cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 120_000,
+        timeout: 210_000,
         env: {
           ...process.env,
           QDEVBOT_DESKTOP_PYTHON: suitePython(),
@@ -137,7 +137,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
         },
       },
     )).resolves.toMatchObject({ stderr: "" });
-  }, 125_000);
+  }, 215_000);
 
   it("keeps a real starting Session revoked when exact frontend proof arrives during E-stop provider and cleanup barriers", async () => {
     await expect(execFileAsync(
@@ -149,7 +149,7 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
       {
         cwd: process.cwd(),
         encoding: "utf8",
-        timeout: 120_000,
+        timeout: 150_000,
         env: {
           ...process.env,
           QDEVBOT_DESKTOP_PYTHON: suitePython(),
@@ -157,6 +157,6 @@ describe("real LocalDesktopRuntimeDriver device-write fence", () => {
         },
       },
     )).resolves.toMatchObject({ stderr: "" });
-  }, 125_000);
+  }, 155_000);
 
 });

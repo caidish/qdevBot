@@ -3790,6 +3790,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   async waitForControlFrontend(
     kernelId: string,
     stationSnapshotId: string,
+    timeoutMs = this.startTimeoutMs,
   ): Promise<"attested" | "safety-only"> {
     if (
       !this.controlBinding
@@ -3807,8 +3808,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const mayUseSafetyOnlyControl = this.allowHeadlessSafetyProviderOnlyControl
       && reviewedExternalSafetyProvider;
     const deadline = Date.now() + (mayUseSafetyOnlyControl
-      ? Math.min(this.startTimeoutMs, 2_000)
-      : this.startTimeoutMs);
+      ? Math.min(timeoutMs, 2_000)
+      : timeoutMs);
     let lastError: unknown;
     while (Date.now() < deadline) {
       try {
@@ -5120,7 +5121,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "client.load_connection_file()",
       "client.start_channels()",
       "try:",
-      "    client.wait_for_ready(timeout=max(1.0, deadline - time.monotonic()))",
+      "    last_ready_error = None",
+      "    while time.monotonic() < deadline:",
+      "        try:",
+      "            client.wait_for_ready(timeout=min(2.0, max(0.1, deadline - time.monotonic())))",
+      "            break",
+      "        except RuntimeError as error:",
+      "            last_ready_error = error",
+      "            time.sleep(0.1)",
+      "    else:",
+      "        raise RuntimeError(f'kernel did not become ready: {last_ready_error}')",
       "    code = f\"exec(compile({source!r}, {source_name!r}, 'exec'), globals(), globals())\"",
       "    message_id = client.execute(code, store_history=False, allow_stdin=False)",
       "    while time.monotonic() < deadline:",

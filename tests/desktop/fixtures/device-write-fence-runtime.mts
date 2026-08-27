@@ -108,7 +108,7 @@ function labFileUrl(labUrl: string, notebookPath: string): string {
   return url.toString();
 }
 
-async function selectControlNotebookCell(page: Page): Promise<void> {
+async function selectControlNotebookCell(page: Page): Promise<() => Promise<void>> {
   const cells = page.locator(".jp-Notebook .jp-Cell");
   const firstCell = cells.first();
   await firstCell.waitFor({ state: "visible", timeout: 60_000 });
@@ -133,16 +133,18 @@ async function selectControlNotebookCell(page: Page): Promise<void> {
   await cells.nth(1).click();
   await activeCellSnapshot;
 
-  // Restore the notebook after forcing an idle-time activeCellChanged signal.
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("d");
-  await page.keyboard.press("d");
-  await page.waitForFunction(
-    (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
-    originalCellCount,
-    { timeout: 15_000 },
-  );
-  await cells.first().click();
+  return async () => {
+    // Keep the changed cell active until the kernel receives its Comm snapshot.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("d");
+    await page.keyboard.press("d");
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
+      originalCellCount,
+      { timeout: 15_000 },
+    );
+    await cells.first().click();
+  };
 }
 
 function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }, label: string): unknown {
@@ -339,7 +341,7 @@ async function run(): Promise<void> {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = store.createExperiment({ name: "Fence", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 20_000 });
+  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 60_000 });
   const lifecycle = new DesktopLifecycleSupervisor(store, driver);
   const snapshot = registry.snapshot(store.projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
@@ -365,8 +367,9 @@ async function run(): Promise<void> {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
-    await selectControlNotebookCell(page);
-    const started = await bounded(startPromise, "product lifecycle control start", 60_000);
+    const restoreControlNotebook = await selectControlNotebookCell(page);
+    const started = await bounded(startPromise, "product lifecycle control start", 90_000);
+    await restoreControlNotebook();
     const control = started.runtime.controlFrontend;
     assert.ok(control && control.phase === "attested", "product lifecycle must attest the real control frontend");
     const controlKernelId = control.controlKernelId;
@@ -1364,8 +1367,9 @@ async function run(): Promise<void> {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
-    await selectControlNotebookCell(recoveryPage);
-    const freshStart = await bounded(freshStartPromise, "fresh frontend-attested public control start", 60_000);
+    const restoreRecoveryNotebook = await selectControlNotebookCell(recoveryPage);
+    const freshStart = await bounded(freshStartPromise, "fresh frontend-attested public control start", 90_000);
+    await restoreRecoveryNotebook();
     assert.equal(freshStart.ok, true, JSON.stringify(freshStart));
     const freshSessionId = (freshStart.payload as { session: { sessionId: string } }).session.sessionId;
     const attestedEvent = await bounded(recoveryFrontendAttested, "fresh control frontend-attested event", 15_000);

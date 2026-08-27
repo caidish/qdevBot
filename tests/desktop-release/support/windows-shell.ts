@@ -152,7 +152,9 @@ export function windowsProcessTable(): WindowsProcessRow[] {
   const output = runWindowsPowerShell([
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
     "$ErrorActionPreference = 'Stop'",
+    "$observerPid = [int]$PID",
     "$rows = foreach ($process in Get-CimInstance Win32_Process) {",
+    "  if ([int]$process.ProcessId -eq $observerPid) { continue }",
     "  $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
     "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = [string]$owner.Sid; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath }",
     "}",
@@ -190,24 +192,47 @@ export function windowsDescendantProcesses(rootPid: number): WindowsProcessRow[]
 
 export function windowsProcessSecurityInventory(rootPid: number): WindowsProcessSecurityRow[] {
   const rows = windowsDescendantProcesses(rootPid);
-  const output = execFileSync(environmentReader(), rows.map((row) => String(row.pid)), {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 60_000,
-  }).trim();
-  const parsed: unknown = JSON.parse(output || "[]");
-  if (!Array.isArray(parsed)) throw new Error("Windows process environment reader returned an invalid result.");
   const environments = new Map<number, { environment: string | null; error: string | null }>();
-  for (const item of parsed) {
-    if (!item || typeof item !== "object") throw new Error("Windows process environment reader returned an invalid row.");
-    const value = item as Record<string, unknown>;
-    if (!Number.isSafeInteger(value.pid)) throw new Error("Windows process environment reader returned an invalid PID.");
-    environments.set(value.pid as number, {
-      environment: typeof value.environment === "string" ? value.environment : null,
-      error: typeof value.error === "string" ? value.error : null,
-    });
-  }
-  const stillLive = new Set(windowsProcessTable().map((row) => row.pid));
+  const readEnvironments = (targets: WindowsProcessRow[]): void => {
+    const output = execFileSync(environmentReader(), targets.map((row) => String(row.pid)), {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 60_000,
+    }).trim();
+    const parsed: unknown = JSON.parse(output || "[]");
+    if (!Array.isArray(parsed)) throw new Error("Windows process environment reader returned an invalid result.");
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") throw new Error("Windows process environment reader returned an invalid row.");
+      const value = item as Record<string, unknown>;
+      if (!Number.isSafeInteger(value.pid)) throw new Error("Windows process environment reader returned an invalid PID.");
+      environments.set(value.pid as number, {
+        environment: typeof value.environment === "string" ? value.environment : null,
+        error: typeof value.error === "string" ? value.error : null,
+      });
+    }
+  };
+  const matchingLiveRows = (): Map<number, WindowsProcessRow> => {
+    const current = new Map(windowsProcessTable().map((row) => [row.pid, row]));
+    return new Map(rows.flatMap((row) => {
+      const live = current.get(row.pid);
+      if (!live || live.ppid !== row.ppid) return [];
+      if (row.executable.toLowerCase() !== live.executable.toLowerCase()) return [];
+      if (row.command !== live.command) return [];
+      return [[row.pid, live] as const];
+    }));
+  };
+
+  readEnvironments(rows);
+  // A descendant can exit between the CIM snapshot and OpenProcess. Retry only
+  // the same live process identity; a stable unreadable process still fails.
+  const firstLive = matchingLiveRows();
+  const retryRows = rows.filter((row) => {
+    const environment = environments.get(row.pid)?.environment;
+    return (environment === null || environment === undefined) && firstLive.has(row.pid);
+  });
+  if (retryRows.length > 0) readEnvironments(retryRows);
+
+  const stillLive = matchingLiveRows();
   return rows.flatMap((row) => {
     const evidence = environments.get(row.pid);
     if (evidence?.environment !== null && evidence?.environment !== undefined) {

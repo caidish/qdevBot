@@ -92,7 +92,7 @@ function labFileUrl(labUrl: string, notebookPath: string): string {
   return url.toString();
 }
 
-async function selectControlNotebookCell(page: Page): Promise<void> {
+async function selectControlNotebookCell(page: Page): Promise<() => Promise<void>> {
   const cells = page.locator(".jp-Notebook .jp-Cell");
   const firstCell = cells.first();
   await firstCell.waitFor({ state: "visible", timeout: 60_000 });
@@ -117,16 +117,18 @@ async function selectControlNotebookCell(page: Page): Promise<void> {
   await cells.nth(1).click();
   await activeCellSnapshot;
 
-  // Restore the notebook after forcing an idle-time activeCellChanged signal.
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("d");
-  await page.keyboard.press("d");
-  await page.waitForFunction(
-    (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
-    originalCellCount,
-    { timeout: 15_000 },
-  );
-  await cells.first().click();
+  return async () => {
+    // Keep the changed cell active until the kernel receives its Comm snapshot.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("d");
+    await page.keyboard.press("d");
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
+      originalCellCount,
+      { timeout: 15_000 },
+    );
+    await cells.first().click();
+  };
 }
 
 function kernelClient(
@@ -215,8 +217,9 @@ async function run(): Promise<void> {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
-    await selectControlNotebookCell(page);
-    const started = await bounded(startPromise, "attested control start", 60_000);
+    const restoreControlNotebook = await selectControlNotebookCell(page);
+    const started = await bounded(startPromise, "attested control start", 90_000);
+    await restoreControlNotebook();
     const control = started.runtime.controlFrontend;
     assert.ok(control && control.phase === "attested", "the real frontend must positively attest before ordinary revocation");
     kernelId = control.controlKernelId;

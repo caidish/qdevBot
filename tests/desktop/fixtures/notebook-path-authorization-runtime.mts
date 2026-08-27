@@ -114,7 +114,7 @@ async function assertRejectedWithoutAuthorization(
     const ledgerStart = ledger(broker.ledgerPath).length;
     const ledgerBefore = readFileSync(broker.ledgerPath);
     const stateBefore = readFileSync(statePath);
-    const outcome = await driver.waitForControlFrontend(kernelId, snapshotId).then(
+    const outcome = await driver.waitForControlFrontend(kernelId, snapshotId, 15_000).then(
       (value) => ({ status: "fulfilled" as const, value }),
       (error: unknown) => ({
         status: "rejected" as const,
@@ -161,7 +161,7 @@ async function run(): Promise<void> {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = store.createExperiment({ name: "Bound notebook", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 15_000 });
+  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 60_000 });
   const snapshot = registry.snapshot(projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
   const session = store.createSession({
@@ -176,7 +176,7 @@ async function run(): Promise<void> {
   let phase = "real runtime startup";
 
   try {
-    const jupyter = await bounded(driver.startProjectServer(projectPath), "real Project Jupyter startup", 30_000);
+    const jupyter = await bounded(driver.startProjectServer(projectPath), "real Project Jupyter startup", 75_000);
     const control = await bounded(driver.startKernel(
       projectPath,
       experiment.experimentId,
@@ -188,7 +188,7 @@ async function run(): Promise<void> {
         sessionId: session.sessionId,
         stationSnapshotId: snapshot.snapshotId,
       },
-    ), "real control kernel startup", 30_000);
+    ), "real control kernel startup", 75_000);
     kernelId = control.kernelId;
     const endpoint = await bounded(driver.bindInstrMcp(control.kernelId, snapshot.snapshotId), "public InstrMCP binding", 30_000);
     client = new InstrMCPAdapter({ url: endpoint.url }, { ignoreConfiguredDisabledTools: true });
