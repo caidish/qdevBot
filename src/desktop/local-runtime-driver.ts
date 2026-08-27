@@ -13,6 +13,7 @@ import {
   realpathSync,
   rmSync,
   rmdirSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -94,7 +95,9 @@ import { runDeclarativeStationSafety } from "./declarative-station-safety-runner
 import {
   applyPrivateDescriptorMode,
   applyPrivateMode,
+  hasCurrentUserOwnership,
   isolatedExecutablePath,
+  isGroupOrWorldAccessible,
   openCreateNoFollowSync,
   openNoFollowSync,
   platformSystemEnvironment,
@@ -332,7 +335,7 @@ function projectHash(projectPath: string): string {
   return createHash("sha256").update(projectPath).digest("hex").slice(0, 16);
 }
 
-function lstatIfPresent(path: string): ReturnType<typeof lstatSync> | null {
+function lstatIfPresent(path: string): Stats | null {
   try {
     return lstatSync(path);
   } catch (error) {
@@ -2932,8 +2935,29 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       validateCandidatePaths();
 
       const createDirectory = (path: string, recursive = false): void => {
-        if (lstatIfPresent(path)) {
+        const existing = lstatIfPresent(path);
+        if (existing) {
+          if (existing.isSymbolicLink() || !existing.isDirectory()) {
+            throw new Error(`Runtime directory must remain a non-symbolic-link directory: ${path}`);
+          }
+          const identityBefore = runtimeFilesystemIdentity(path, path);
+          const alreadyPrivate = hasCurrentUserOwnership(existing, path)
+            && !isGroupOrWorldAccessible(existing, path);
+          const identityAfterInspection = runtimeFilesystemIdentity(path, path);
+          if (!sameRuntimeFilesystemIdentity(identityBefore, identityAfterInspection)) {
+            throw new Error(`Runtime directory changed while its private access was inspected: ${path}`);
+          }
+          if (alreadyPrivate) return;
           applyPrivateMode(path, 0o700);
+          const secured = lstatSync(path);
+          const identityAfterHardening = runtimeFilesystemIdentity(path, path);
+          if (
+            !sameRuntimeFilesystemIdentity(identityBefore, identityAfterHardening)
+            || secured.isSymbolicLink()
+            || !secured.isDirectory()
+            || !hasCurrentUserOwnership(secured, path)
+            || isGroupOrWorldAccessible(secured, path)
+          ) throw new Error(`Runtime directory could not be hardened without replacement: ${path}`);
           return;
         }
         mkdirSync(path, { recursive, mode: 0o700 });

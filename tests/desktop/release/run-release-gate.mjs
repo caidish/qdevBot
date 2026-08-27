@@ -270,7 +270,14 @@ function executeSuite(suite) {
     titles = evaluation.titles;
     errors.push(...evaluation.errors);
   } else if (suite.runner === "vitest") {
-    run("npx", ["vitest", "run", ...suite.files, "--reporter=json", `--outputFile=${reportPath}`]);
+    run("npx", [
+      "vitest",
+      "run",
+      ...suite.files,
+      "--reporter=default",
+      "--reporter=json",
+      `--outputFile.json=${reportPath}`,
+    ]);
     const report = readJsonReport(reportPath, "Vitest report");
     if (report.error) errors.push(report.error);
     else {

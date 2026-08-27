@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import {
   DesktopAdapter,
   type CreateDesktopAgentBridgeOptions,
@@ -106,6 +106,12 @@ function labFileUrl(labUrl: string, notebookPath: string): string {
   const url = new URL(labUrl);
   url.pathname = `/lab/tree/${notebookPath.split("/").filter(Boolean).map(encodeURIComponent).join("/")}`;
   return url.toString();
+}
+
+async function selectControlNotebookCell(page: Page): Promise<void> {
+  const cell = page.locator(".jp-Notebook .jp-Cell").first();
+  await cell.waitFor({ state: "visible", timeout: 60_000 });
+  await cell.click();
 }
 
 function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }, label: string): unknown {
@@ -328,6 +334,7 @@ async function run(): Promise<void> {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
+    await selectControlNotebookCell(page);
     const started = await bounded(startPromise, "product lifecycle control start", 60_000);
     const control = started.runtime.controlFrontend;
     assert.ok(control && control.phase === "attested", "product lifecycle must attest the real control frontend");
@@ -1326,6 +1333,7 @@ async function run(): Promise<void> {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
+    await selectControlNotebookCell(recoveryPage);
     const freshStart = await bounded(freshStartPromise, "fresh frontend-attested public control start", 60_000);
     assert.equal(freshStart.ok, true, JSON.stringify(freshStart));
     const freshSessionId = (freshStart.payload as { session: { sessionId: string } }).session.sessionId;

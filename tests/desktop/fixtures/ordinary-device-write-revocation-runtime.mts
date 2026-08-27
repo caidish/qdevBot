@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import type {
   DesktopDeviceWriteBrokerStatus,
   DesktopDeviceWriteLedgerRecord,
@@ -92,6 +92,12 @@ function labFileUrl(labUrl: string, notebookPath: string): string {
   return url.toString();
 }
 
+async function selectControlNotebookCell(page: Page): Promise<void> {
+  const cell = page.locator(".jp-Notebook .jp-Cell").first();
+  await cell.waitFor({ state: "visible", timeout: 60_000 });
+  await cell.click();
+}
+
 function kernelClient(
   runtimeRoot: string,
   kernelId: string,
@@ -178,6 +184,7 @@ async function run(): Promise<void> {
       waitUntil: "domcontentloaded",
       timeout: 60_000,
     });
+    await selectControlNotebookCell(page);
     const started = await bounded(startPromise, "attested control start", 60_000);
     const control = started.runtime.controlFrontend;
     assert.ok(control && control.phase === "attested", "the real frontend must positively attest before ordinary revocation");

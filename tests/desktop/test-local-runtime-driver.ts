@@ -144,7 +144,15 @@ function immediateDirectoryMetadata(path: string): Record<string, unknown> {
 }
 
 function waitForFilesystemSignal(path: string, timeoutMs = 2_000): Promise<void> {
-  if (existsSync(path)) return Promise.resolve();
+  const signalIsComplete = (): boolean => {
+    try {
+      const entry = lstatSync(path);
+      return entry.isFile() && entry.size > 0;
+    } catch {
+      return false;
+    }
+  };
+  if (signalIsComplete()) return Promise.resolve();
   return new Promise<void>((resolveSignal, rejectSignal) => {
     let settled = false;
     let timeout: NodeJS.Timeout | undefined;
@@ -154,7 +162,7 @@ function waitForFilesystemSignal(path: string, timeoutMs = 2_000): Promise<void>
       watcher.close();
     };
     const resolveIfPresent = (): void => {
-      if (settled || !existsSync(path)) return;
+      if (settled || !signalIsComplete()) return;
       settled = true;
       cleanup();
       resolveSignal();
@@ -185,22 +193,58 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
+function canonicalTestPath(path: string): string {
+  return process.platform === "win32" ? realpathSync.native(path) : realpathSync(path);
+}
+
 function filesystemIdentity(path: string): { canonicalPath: string; dev: string; ino: string } {
   const stat = lstatSync(path, { bigint: true });
   return {
-    canonicalPath: realpathSync(path),
+    canonicalPath: canonicalTestPath(path),
     dev: stat.dev.toString(),
     ino: stat.ino.toString(),
   };
 }
 
-function stopRecordedTestChildren(path: string): void {
+function pathsReferenceSameFilesystemEntry(left: string, right: string): boolean {
+  try {
+    const leftIdentity = filesystemIdentity(left);
+    const rightIdentity = filesystemIdentity(right);
+    return leftIdentity.canonicalPath === rightIdentity.canonicalPath
+      && leftIdentity.dev === rightIdentity.dev
+      && leftIdentity.ino === rightIdentity.ino;
+  } catch {
+    const normalize = (value: string): string => process.platform === "win32"
+      ? resolve(value).toLowerCase()
+      : resolve(value);
+    return normalize(left) === normalize(right);
+  }
+}
+
+async function stopRecordedTestChildren(path: string): Promise<void> {
   if (!existsSync(path)) return;
   const records = readFileSync(path, "utf8").trim().split("\n").filter(Boolean)
     .map((line) => JSON.parse(line) as { pid?: unknown });
-  for (const record of records) {
-    if (!Number.isInteger(record.pid) || !processIsAlive(record.pid as number)) continue;
-    try { process.kill(record.pid as number, "SIGTERM"); } catch {}
+  const pids = [...new Set(records
+    .map(({ pid }) => pid)
+    .filter((pid): pid is number => Number.isInteger(pid) && (pid as number) > 0))];
+  for (const pid of pids) {
+    if (!processIsAlive(pid)) continue;
+    try { process.kill(pid, "SIGTERM"); } catch {}
+  }
+  const waitForExit = async (pid: number, timeoutMs: number): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (processIsAlive(pid) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return !processIsAlive(pid);
+  };
+  for (const pid of pids) {
+    if (await waitForExit(pid, 1_500)) continue;
+    try { process.kill(pid, "SIGKILL"); } catch {}
+    if (!await waitForExit(pid, 1_500)) {
+      throw new Error(`Recorded fake Jupyter child ${pid} did not exit during bounded cleanup.`);
+    }
   }
 }
 
@@ -2354,7 +2398,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           workspacePath: assignment === undefined ? undefined : JSON.parse(assignment) as string,
           settingsPath: settingsAssignment === undefined ? undefined : JSON.parse(settingsAssignment) as string,
         });
-        expect(consumed?.cwd).toBe(realpathSync(canonicalProjectPath));
+        expect(filesystemIdentity(consumed!.cwd)).toEqual(filesystemIdentity(canonicalProjectPath));
       } finally {
         await driver.stopProjectServer();
       }
@@ -2701,11 +2745,11 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect.soft(spawnRecords).toHaveLength(1);
         expect.soft(spawnRecords[0]).toMatchObject({
           configPath: expectedConfigPath,
-          cwd: realpathSync(projectPath),
           pid: expect.any(Number),
           workspacePath: expectedWorkspacePath,
         });
         if (spawnRecords[0]) {
+          expect.soft(filesystemIdentity(spawnRecords[0].cwd)).toEqual(filesystemIdentity(projectPath));
           expect.soft(pathIsAtOrWithin(realpathSync(spawnRecords[0].configPath), canonicalRuntimePath)).toBe(true);
           expect.soft(pathIsAtOrWithin(realpathSync(spawnRecords[0].workspacePath), canonicalRuntimePath)).toBe(true);
         }
@@ -2891,7 +2935,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       projectBBefore = exactFilesystemManifest(projectB);
       if (!reservationProven) {
         await waitForFilesystemSignal(fakeRuntime.spawnedPath, 500).catch(() => {});
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
         await Promise.allSettled([winner, loser]);
         return;
       }
@@ -2945,11 +2989,18 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         pid: spawned.pid,
         configPath: join(runtimeA, "jupyter_server_config.py"),
       }]);
-      const configAEvents = phaseTwoMutations.events.filter(({ path }) => path === join(runtimeA, "jupyter_server_config.py"));
-      expect.soft(configAEvents.length, "the winner must have exactly one candidate config event sequence before its child blocks")
-        .toBeGreaterThan(0);
+      const configAPath = join(runtimeA, "jupyter_server_config.py");
+      const configAEvents = phaseTwoMutations.events.filter(({ path }) => pathsReferenceSameFilesystemEntry(path, configAPath));
+      if (process.platform === "win32") {
+        expect.soft(existsSync(configAPath), "the winner candidate config must exist even when Windows coalesces fs.watch events").toBe(true);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toEqual(spawnBeforeLoser);
+        expect.soft(exactFilesystemManifest(runtimeA)).toEqual(winnerRuntimeBeforeLoser);
+      } else {
+        expect.soft(configAEvents.length, "the winner must have exactly one candidate config event sequence before its child blocks")
+          .toBeGreaterThan(0);
+      }
       await phaseTwoMutations.drainTurns(32);
-      expect.soft(phaseTwoMutations.events.filter(({ path }) => path === join(runtimeA, "jupyter_server_config.py")))
+      expect.soft(phaseTwoMutations.events.filter(({ path }) => pathsReferenceSameFilesystemEntry(path, configAPath)))
         .toEqual(configAEvents);
       expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toEqual(spawnBeforeLoser);
       expect.soft(exactFilesystemManifest(fakeRuntime.requestLedgerPath)).toEqual(requestBeforeLoser);
@@ -3022,7 +3073,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           phaseOneRuntimeClosed = true;
         }
         restorePermissions();
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
         await driver.stopProjectServer();
         await Promise.all([
           phaseTwoMutations.drainTurns(32),
@@ -3100,7 +3151,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       projectBefore = exactFilesystemManifest(projectPath);
       if (!reservationProven) {
         await waitForFilesystemSignal(fakeRuntime.spawnedPath, 500).catch(() => {});
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
         await Promise.allSettled([first, second]);
         return;
       }
@@ -3118,11 +3169,18 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expectBrokerUnavailable(driver, "second same-Project call observed before release");
       expect.soft(jsonLines<{ phase: string }>(fakeRuntime.candidateJournalPath).map(({ phase }) => phase))
         .toEqual(["child-spawned"]);
-      const configEventsAfterFirstSpawn = mutations.events.filter(({ path }) => path === join(runtimePath, "jupyter_server_config.py"));
-      expect.soft(configEventsAfterFirstSpawn.length, "the one reserved candidate must create/write one observable config sequence")
-        .toBeGreaterThan(0);
+      const configPath = join(runtimePath, "jupyter_server_config.py");
+      const configEventsAfterFirstSpawn = mutations.events.filter(({ path }) => pathsReferenceSameFilesystemEntry(path, configPath));
+      if (process.platform === "win32") {
+        expect.soft(existsSync(configPath), "the reserved candidate config must exist even when Windows coalesces fs.watch events").toBe(true);
+        expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.spawnLedgerPath)).toEqual(spawnBeforeSecond);
+        expect.soft(exactFilesystemManifest(runtimePath)).toEqual(runtimeBeforeSecond);
+      } else {
+        expect.soft(configEventsAfterFirstSpawn.length, "the one reserved candidate must create/write one observable config sequence")
+          .toBeGreaterThan(0);
+      }
       await mutations.drainTurns(32);
-      expect.soft(mutations.events.filter(({ path }) => path === join(runtimePath, "jupyter_server_config.py")),
+      expect.soft(mutations.events.filter(({ path }) => pathsReferenceSameFilesystemEntry(path, configPath)),
         "the back-to-back second call must not rewrite the first candidate config across any event-loop turn")
         .toEqual(configEventsAfterFirstSpawn);
 
@@ -3165,7 +3223,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     } finally {
       restorePermissions();
       mutations.close();
-      stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
       await driver.stopProjectServer();
     }
   });
@@ -3192,6 +3250,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const kernelJsonPath = join(analysisPath, "kernel.json");
       const outside = join(root, "outside");
       mkdirSync(runtimeA, { recursive: true, mode: 0o700 });
+      applyPrivateMode(runtimeRoot, 0o700);
       mkdirSync(outside, { mode: 0o700 });
       const outsideMarker = join(outside, "marker.bin");
       writeFileSync(outsideMarker, Buffer.from([0x00, 0x51, 0x44, 0x42, 0xff]), { mode: 0o600 });
@@ -3270,7 +3329,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect.soft(exactFilesystemManifest(targetPath)).toEqual(targetBefore);
       } finally {
         await driver.stopProjectServer();
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
       }
     },
   );
@@ -3301,7 +3360,29 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expectBrokerUnavailable(driver, "pre-replacement candidate");
       await expectKernelUnavailable(driver, projectA, "pre-replacement candidate");
 
-      renameSync(runtimeA, parkedRuntime);
+      try {
+        renameSync(runtimeA, parkedRuntime);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== "win32" || !code || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw error;
+        expect.soft(filesystemIdentity(runtimeA), "Windows must leave the kernel-locked runtime directory on its original identity")
+          .toEqual(originalRuntimeIdentity);
+        expect.soft(filesystemIdentity(join(runtimeA, "jupyter_server_config.py")), "Windows must preserve the locked config identity")
+          .toEqual(originalConfigIdentity);
+        expect.soft(sha256(readFileSync(join(runtimeA, "jupyter_server_config.py"), "utf8"))).toBe(originalConfigSha256);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        const blockedOutcome = await boundedOutcome(start, 2_000, "Windows kernel-blocked runtime replacement outcome");
+        expect.soft(blockedOutcome).toMatchObject({
+          status: "rejected",
+          error: expect.stringMatching(/exit|closed|terminated|ready|attestation|runtime/i),
+        });
+        expect.soft(processIsAlive(spawned.pid), "the kernel-blocked candidate must leave no residual process").toBe(false);
+        expectBrokerUnavailable(driver, "Windows kernel-blocked runtime replacement");
+        await expectKernelUnavailable(driver, projectA, "Windows kernel-blocked runtime replacement");
+        expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
+        expect.soft(exactFilesystemManifest(projectB)).toEqual(projectBBefore);
+        return;
+      }
       cpSync(parkedRuntime, outsideRuntime, { recursive: true, preserveTimestamps: true });
       symlinkSync(outsideRuntime, runtimeA);
       const outsideBeforeRelease = exactFilesystemManifest(outsideRuntime);
@@ -3378,7 +3459,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expect.soft(exactFilesystemManifest(outsideRuntime)).toEqual(outsideBeforeRelease);
     } finally {
       await driver.stopProjectServer();
-      stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
     }
   });
 
@@ -3534,7 +3615,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       } finally {
         projectMutations.close();
         await driver.stopProjectServer();
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
       }
     }
 
@@ -3704,7 +3785,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           error: expect.stringMatching(/attestation|identity|challenge|config|runtime|kernel|schema|ready/i),
         });
         if (outcome.status !== "rejected") {
-          stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+          await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
           await driver.stopProjectServer();
           expectBrokerUnavailable(driver, `${attestationMode} unexpected-settlement cleanup`);
           const completedObserver = observer;
@@ -3766,7 +3847,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect.soft(pathIsAtOrWithin(driver.getDeviceWriteBroker().ledgerPath, join(realpathSync(projectB), ".qdevbot"))).toBe(true);
         expect.soft(exactFilesystemManifest(projectA)).toEqual(projectABefore);
       } finally {
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
         await driver.stopProjectServer();
         if (observer) await observer.stopAndAssert();
         await projectAMutations.drainTurns();
@@ -4006,7 +4087,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       } finally {
         if (firstFailure === "exit-before-ready") childProcessChannel.unsubscribe(childProcessSubscriber);
         await driver.stopProjectServer();
-        stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+        await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
       }
     },
   );
@@ -4171,9 +4252,9 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       expect(consumed).toMatchObject({
         configPath: projectAConfigPath,
         configSha256: (original.config as { hash: string }).hash,
-        cwd: realpathSync(projectA),
         pid: childPid,
       });
+      expect(filesystemIdentity(consumed.cwd)).toEqual(filesystemIdentity(projectA));
       expect(sessionA).toMatchObject({ status: "starting", sessionId: expect.any(String) });
       expect(original.brokerStatus).toMatchObject({
         writesRevoked: false,
@@ -6966,7 +7047,7 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
         projectAManifest: projectABefore,
         runtimeAManifest: [],
       });
-      expect.soft(report.recovery).toMatchObject({
+      expect.soft(report.recovery, JSON.stringify(report.recovery, null, 2)).toMatchObject({
         recoveredOutcome: { status: "fulfilled", value: { url: expect.stringMatching(/^http:\/\/localhost:\d+\/lab\?token=/) } },
         recoveryStartDiagnosticChildren: [{
           spawnfile: fakeRuntime.pythonPath,
@@ -6985,11 +7066,16 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
           nativeError: null,
           rejectionContainsExactNativeError: false,
         }],
-        recoveryBroker: {
-          available: true,
-          ledgerPath: expect.stringMatching(new RegExp(`^${realpathSync(projectB).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/\\.qdevbot/`)),
-        },
+        recoveryBroker: { available: true },
       });
+      const recoveryBroker = report.recovery.recoveryBroker as { available?: unknown; ledgerPath?: unknown };
+      expect.soft(typeof recoveryBroker.ledgerPath, JSON.stringify(report.recovery, null, 2)).toBe("string");
+      if (typeof recoveryBroker.ledgerPath === "string") {
+        expect.soft(
+          pathIsAtOrWithin(canonicalTestPath(recoveryBroker.ledgerPath), canonicalTestPath(join(projectB, ".qdevbot"))),
+          JSON.stringify(report.recovery, null, 2),
+        ).toBe(true);
+      }
       expect.soft(jsonLines<{ configPath: string }>(fakeRuntime.consumptionLedgerPath)).toEqual([
         expect.objectContaining({ configPath: join(runtimeB, "jupyter_server_config.py") }),
       ]);
@@ -7006,7 +7092,7 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
         if (existsSync(fakeRuntime.pythonPath)) rmSync(fakeRuntime.pythonPath);
         renameSync(fakeRuntime.parkedExecutablePath, fakeRuntime.pythonPath);
       }
-      stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
+      await stopRecordedTestChildren(fakeRuntime.spawnLedgerPath);
     }
   });
 });

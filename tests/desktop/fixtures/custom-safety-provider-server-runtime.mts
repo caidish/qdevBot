@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -194,18 +194,93 @@ class ProductCompositionBridge implements DesktopAgentBridge {
   setInstrMcpParamFilter() { return this.getInstrMcpConfiguration(); }
 }
 
-function connect(path: string): Promise<Socket> {
+const WINDOWS_PIPE_AUTH_SCHEMA = "qdevbot.named-pipe-auth/1";
+const WINDOWS_PIPE_KEY_SCHEMA = "qdevbot.named-pipe-key/1";
+
+async function authenticateWindowsPipe(socket: Socket, pipeKeyPath: string): Promise<void> {
+  const keyLines = readFileSync(pipeKeyPath, "utf8").trimEnd().split("\n");
+  const serverPid = Number(keyLines[1]);
+  const keyHex = keyLines[2] ?? "";
+  if (
+    keyLines.length !== 3
+    || keyLines[0] !== WINDOWS_PIPE_KEY_SCHEMA
+    || !Number.isInteger(serverPid)
+    || serverPid <= 0
+    || !/^[a-f0-9]{64}$/.test(keyHex)
+  ) throw new Error("Windows supervisor pipe key evidence is invalid.");
+
+  const nonce = randomBytes(32).toString("hex");
+  const mac = createHmac("sha256", Buffer.from(keyHex, "hex"))
+    .update(`${WINDOWS_PIPE_AUTH_SCHEMA}\n${serverPid}\n${nonce}`)
+    .digest("hex");
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    let buffered = Buffer.alloc(0);
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      socket.off("data", onData);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+    };
+    const fail = (error: Error): void => {
+      cleanup();
+      rejectPromise(error);
+    };
+    const onError = (error: Error): void => fail(error);
+    const onClose = (): void => fail(new Error("Windows supervisor pipe closed before authentication acknowledgement."));
+    const onData = (chunk: Buffer): void => {
+      buffered = Buffer.concat([buffered, chunk]);
+      if (buffered.length > 4096) {
+        fail(new Error("Windows supervisor pipe authentication acknowledgement is oversized."));
+        return;
+      }
+      const newline = buffered.indexOf(0x0a);
+      if (newline < 0) return;
+      let acknowledgement: { schemaVersion?: unknown; acceptedNonce?: unknown };
+      try {
+        acknowledgement = JSON.parse(buffered.subarray(0, newline).toString("utf8")) as typeof acknowledgement;
+      } catch {
+        fail(new Error("Windows supervisor pipe returned malformed authentication acknowledgement."));
+        return;
+      }
+      if (acknowledgement.schemaVersion !== WINDOWS_PIPE_AUTH_SCHEMA || acknowledgement.acceptedNonce !== nonce) {
+        fail(new Error("Windows supervisor pipe authentication acknowledgement did not match the request."));
+        return;
+      }
+      socket.pause();
+      const remainder = buffered.subarray(newline + 1);
+      if (remainder.length > 0) socket.unshift(remainder);
+      cleanup();
+      resolvePromise();
+    };
+    const timer = setTimeout(() => fail(new Error("Windows supervisor pipe authentication timed out.")), 5_000);
+    socket.on("data", onData);
+    socket.once("error", onError);
+    socket.once("close", onClose);
+    socket.write(`${JSON.stringify({ schemaVersion: WINDOWS_PIPE_AUTH_SCHEMA, serverPid, nonce, mac })}\n`);
+  });
+}
+
+function connect(path: string, pipeKeyPath?: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
-    const onConnect = (): void => {
+    const onConnect = async (): Promise<void> => {
       socket.off("error", onError);
-      resolve(socket);
+      try {
+        if (process.platform === "win32") {
+          if (!pipeKeyPath) throw new Error("Windows supervisor client requires the private pipe key.");
+          await authenticateWindowsPipe(socket, pipeKeyPath);
+        }
+        resolve(socket);
+      } catch (error) {
+        socket.destroy();
+        reject(error);
+      }
     };
     const onError = (error: Error): void => {
       socket.off("connect", onConnect);
       reject(error);
     };
-    socket.once("connect", onConnect);
+    socket.once("connect", () => { void onConnect(); });
     socket.once("error", onError);
   });
 }
@@ -944,7 +1019,7 @@ async function run(): Promise<void> {
       stationRegistry,
       createAgentBridge: async (options) => new ProductCompositionBridge(options),
     });
-    socket = await connect(supervisor.socketPath);
+    socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
     const initialized = await exchange(socket, "initialize-reviewed-provider", "initialize", { projectPath });
     assert.equal(initialized.ok, true, JSON.stringify(initialized));
     const projectId = store.getProject().projectId;
@@ -1012,7 +1087,7 @@ async function run(): Promise<void> {
       createAgentBridge: async (options) => new ProductCompositionBridge(options),
     });
     supervisor = restarted;
-    socket = await connect(restarted.socketPath);
+    socket = await connect(restarted.socketPath, restarted.pipeKeyPath);
     const reopened = await exchange(socket, "reopen-reviewed-provider", "project.open", { path: projectPath });
     assert.equal(reopened.ok, true, JSON.stringify(reopened));
     const lockedAfterRestart = await exchange(socket, "state-locked-after-reviewed-provider-restart", "desktop.state.get", {});
