@@ -31,7 +31,9 @@ vi.mock("@mariozechner/pi-agent-core", async () => {
   const actual = await vi.importActual<typeof import("@mariozechner/pi-agent-core")>("@mariozechner/pi-agent-core");
   return {
     ...actual,
-    Agent: vi.fn().mockImplementation(() => ({})),
+    Agent: vi.fn().mockImplementation(function MockAgent() {
+      return {};
+    }),
   };
 });
 
@@ -39,14 +41,16 @@ vi.mock("@mariozechner/pi-coding-agent", async () => {
   const actual = await vi.importActual<typeof import("@mariozechner/pi-coding-agent")>("@mariozechner/pi-coding-agent");
   return {
     ...actual,
-    AgentSession: vi.fn().mockImplementation((opts: any) => ({
-      setAutoCompactionEnabled: mockSetAutoCompaction,
-      subscribe: mockSubscribe,
-      prompt: mockPrompt,
-      abort: mockAbort,
-      getContextUsage: mockGetContextUsage,
-      dispose: mockSessionDispose,
-    })),
+    AgentSession: vi.fn().mockImplementation(function MockAgentSession(_opts: any) {
+      return {
+        setAutoCompactionEnabled: mockSetAutoCompaction,
+        subscribe: mockSubscribe,
+        prompt: mockPrompt,
+        abort: mockAbort,
+        getContextUsage: mockGetContextUsage,
+        dispose: mockSessionDispose,
+      };
+    }),
     SessionManager: {
       ...actual.SessionManager,
       inMemory: vi.fn().mockReturnValue({}),
@@ -55,9 +59,9 @@ vi.mock("@mariozechner/pi-coding-agent", async () => {
       ...actual.SettingsManager,
       inMemory: vi.fn().mockReturnValue({}),
     },
-    DefaultResourceLoader: vi.fn().mockImplementation(() => ({
-      reload: mockReload,
-    })),
+    DefaultResourceLoader: vi.fn().mockImplementation(function MockDefaultResourceLoader() {
+      return { reload: mockReload };
+    }),
   };
 });
 

@@ -946,7 +946,9 @@ export class DesktopRuntimeEnvironmentService {
       "}, sort_keys=True))",
     ].join("\n");
     const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath, JSON.stringify(dependencies)], {
-      timeout: 15_000,
+      // Windows package attestation hashes the complete immutable runtime tree;
+      // keep it bounded while allowing for slower antivirus-filtered disks.
+      timeout: 30_000,
       maxBuffer: 1024 * 1024,
     });
     return JSON.parse(output.trim()) as RuntimeFingerprintProbeResult;

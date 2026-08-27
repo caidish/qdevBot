@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   type Stats,
   writeFileSync,
@@ -485,9 +486,8 @@ async function removeCreatedRuntimePath(
     const currentIdentity = runtimeFilesystemIdentity(created.path, created.path);
     if (!sameRuntimeFilesystemIdentity(currentIdentity, created.identity)) return;
     try {
-      rmSync(created.path, created.directory
-        ? { recursive: true, force: false, maxRetries: 0 }
-        : { force: false });
+      if (created.directory) rmdirSync(created.path);
+      else rmSync(created.path, { force: false });
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;

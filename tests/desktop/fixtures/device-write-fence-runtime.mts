@@ -118,21 +118,22 @@ async function selectControlNotebookCell(page: Page): Promise<void> {
 
   const originalCellCount = await cells.count();
   assert.ok(originalCellCount > 0, "the control notebook must contain a selectable cell");
-  const activeCellSnapshot = page.waitForEvent("console", {
-    predicate: (message) => message.text().includes("MCP Active Cell Bridge: Sent snapshot"),
-    timeout: 30_000,
-  });
   await page.locator('.jp-NotebookPanel-toolbar [data-jp-item-name="insert"]').click();
-  await activeCellSnapshot;
   await page.waitForFunction(
     (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
     originalCellCount + 1,
     { timeout: 15_000 },
   );
 
-  // Restore the notebook after forcing an idle-time activeCellChanged signal.
   await firstCell.click();
+  const activeCellSnapshot = page.waitForEvent("console", {
+    predicate: (message) => message.text().includes("MCP Active Cell Bridge: Sent snapshot"),
+    timeout: 30_000,
+  });
   await cells.nth(1).click();
+  await activeCellSnapshot;
+
+  // Restore the notebook after forcing an idle-time activeCellChanged signal.
   await page.keyboard.press("Escape");
   await page.keyboard.press("d");
   await page.keyboard.press("d");

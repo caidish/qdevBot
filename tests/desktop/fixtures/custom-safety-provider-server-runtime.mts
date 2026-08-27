@@ -1543,6 +1543,7 @@ async function run(): Promise<void> {
     assert.equal(recovered.ok, true, JSON.stringify(recovered));
     assert.deepEqual(recovered.payload, {
       safety: { safetyLock: false },
+      runtime: { ...lockedPayload.runtime, safetyLock: false },
       verificationReadbacks: safeVerificationReadbacks,
       verificationEvidence: safeProviderEvidence,
     });

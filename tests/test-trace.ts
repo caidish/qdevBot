@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceEmitter } from "../src/telemetry/trace.js";
@@ -31,9 +31,9 @@ describe("TraceEmitter", () => {
   });
 
   it("noops gracefully when path is unwritable", () => {
-    // /unwritable does not exist and root is not writable in tests — should
-    // log a warning but not throw.
-    const emitter = new TraceEmitter("/proc/1/cannot/write/here.jsonl");
+    const parentFile = join(dir, "not-a-directory");
+    writeFileSync(parentFile, "occupied");
+    const emitter = new TraceEmitter(join(parentFile, "trace.jsonl"));
     expect(() => emitter.emit({ type: "agent_start" })).not.toThrow();
     expect(() => emitter.emit({ type: "agent_end", status: "completed" })).not.toThrow();
   });
