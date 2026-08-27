@@ -12,7 +12,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  rmdirSync,
   type Stats,
   writeFileSync,
 } from "node:fs";
@@ -316,19 +315,29 @@ async function portIsAvailable(port: number): Promise<boolean> {
   });
 }
 
-function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  return new Promise((resolvePromise) => {
-    const timeout = setTimeout(() => {
-      child.off("exit", onExit);
-      resolvePromise(false);
-    }, timeoutMs);
-    const onExit = () => {
-      clearTimeout(timeout);
-      resolvePromise(true);
-    };
-    child.once("exit", onExit);
-  });
+const childCloseSignals = new WeakMap<ChildProcess, Promise<void>>();
+
+function observeChildClose(child: ChildProcess): Promise<void> {
+  const current = childCloseSignals.get(child);
+  if (current) return current;
+  const closed = new Promise<void>((resolvePromise) => child.once("close", () => resolvePromise()));
+  childCloseSignals.set(child, closed);
+  return closed;
+}
+
+async function waitForClose(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  const closed = observeChildClose(child);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      closed.then(() => true),
+      new Promise<false>((resolvePromise) => {
+        timeout = setTimeout(() => resolvePromise(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
 }
 
 function projectHash(projectPath: string): string {
@@ -462,6 +471,35 @@ function sameRuntimeFilesystemIdentity(
   right: RuntimeFilesystemIdentity,
 ): boolean {
   return left.canonicalPath === right.canonicalPath && left.dev === right.dev && left.ino === right.ino;
+}
+
+async function removeCreatedRuntimePath(
+  created: { path: string; identity: RuntimeFilesystemIdentity; directory: boolean },
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const entry = lstatIfPresent(created.path);
+    if (!entry) return;
+    if (entry.isSymbolicLink()) return;
+    const currentIdentity = runtimeFilesystemIdentity(created.path, created.path);
+    if (!sameRuntimeFilesystemIdentity(currentIdentity, created.identity)) return;
+    try {
+      rmSync(created.path, created.directory
+        ? { recursive: true, force: false, maxRetries: 0 }
+        : { force: false });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        process.platform !== "win32"
+        || !code
+        || !["EACCES", "EBUSY", "ENOTEMPTY", "EPERM"].includes(code)
+        || Date.now() >= deadline
+      ) throw error;
+      await sleep(25);
+    }
+  }
 }
 
 function runtimeExecutableEvidence(path: string): RuntimeExecutableEvidence {
@@ -3149,6 +3187,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           detached: process.platform !== "win32",
           stdio: ["ignore", logFd, logFd, "pipe", "pipe", "pipe"],
         });
+        observeChildClose(child);
         candidateChild = child;
         // A failed native spawn can reject every auxiliary pipe independently.
         // Operation-specific listeners still receive their errors; this listener
@@ -3247,7 +3286,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       this.baseUrl = baseUrl;
       this.token = token;
       this.deviceWriteBroker ??= this.createProjectDeviceWriteBroker(requestedProjectPath);
-      child.once("exit", () => {
+      child.once("close", () => {
         if (this.child === child) {
           this.child = null;
           this.baseUrl = null;
@@ -3257,34 +3296,39 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return { url: embeddedJupyterLabUrl(baseUrl, token) };
     } catch (error) {
       startupPending = false;
-      if (candidateChild) await this.terminateCandidateChild(candidateChild);
-      for (const replacement of replacedFiles.reverse()) {
-        const entry = lstatIfPresent(replacement.path);
-        if (!entry || entry.isSymbolicLink() || !entry.isFile()) continue;
-        let currentIdentity: RuntimeFilesystemIdentity;
+      const rollbackFailures: Error[] = [];
+      if (candidateChild) {
         try {
-          currentIdentity = runtimeFilesystemIdentity(replacement.path, replacement.path);
-        } catch {
-          continue;
+          await this.terminateCandidateChild(candidateChild);
+        } catch (terminationError) {
+          rollbackFailures.push(terminationError instanceof Error ? terminationError : new Error(String(terminationError)));
         }
-        if (!sameRuntimeFilesystemIdentity(currentIdentity, replacement.identity)) continue;
-        writeFileSync(replacement.path, replacement.bytes, { mode: replacement.mode });
-        applyPrivateMode(replacement.path, replacement.mode);
+      }
+      for (const replacement of replacedFiles.reverse()) {
+        try {
+          const entry = lstatIfPresent(replacement.path);
+          if (!entry || entry.isSymbolicLink() || !entry.isFile()) continue;
+          const currentIdentity = runtimeFilesystemIdentity(replacement.path, replacement.path);
+          if (!sameRuntimeFilesystemIdentity(currentIdentity, replacement.identity)) continue;
+          writeFileSync(replacement.path, replacement.bytes, { mode: replacement.mode });
+          applyPrivateMode(replacement.path, replacement.mode);
+        } catch (replacementError) {
+          rollbackFailures.push(replacementError instanceof Error ? replacementError : new Error(String(replacementError)));
+        }
       }
       for (const created of createdPaths.reverse()) {
-        const entry = lstatIfPresent(created.path);
-        if (!entry || entry.isSymbolicLink()) continue;
-        let currentIdentity: RuntimeFilesystemIdentity;
         try {
-          currentIdentity = runtimeFilesystemIdentity(created.path, created.path);
-        } catch {
-          continue;
+          await removeCreatedRuntimePath(created);
+        } catch (removalError) {
+          rollbackFailures.push(removalError instanceof Error ? removalError : new Error(String(removalError)));
         }
-        if (!sameRuntimeFilesystemIdentity(currentIdentity, created.identity)) continue;
-        try {
-          if (created.directory) rmdirSync(created.path);
-          else rmSync(created.path, { force: true });
-        } catch {}
+      }
+      if (rollbackFailures.length > 0) {
+        const startupError = error instanceof Error ? error : new Error(String(error));
+        throw new Error(
+          `${startupError.message} Runtime startup rollback failed: ${rollbackFailures.map((failure) => failure.message).join(" ")}`,
+          { cause: new AggregateError([startupError, ...rollbackFailures]) },
+        );
       }
       throw error;
     } finally {
@@ -3294,10 +3338,14 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
 
   async stopProjectServer(): Promise<void> {
     const child = this.child;
+    let closeFailure: Error | null = null;
     if (child) {
       try { await this.jupyterFetch("/api/shutdown", { method: "POST" }); } catch {}
-      if (!await waitForExit(child, 5_000)) child.kill("SIGTERM");
-      if (!await waitForExit(child, 5_000)) child.kill("SIGKILL");
+      if (!await waitForClose(child, 5_000)) child.kill("SIGTERM");
+      if (!await waitForClose(child, 5_000)) child.kill("SIGKILL");
+      if (!await waitForClose(child, 2_000)) {
+        closeFailure = new Error("JupyterLab process handles did not close during bounded shutdown.");
+      }
     }
     await this.mcp?.disconnect().catch(() => {});
     this.mcp = null;
@@ -3309,6 +3357,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     await Promise.all([...this.simulatedProviders.values()].map((provider) => provider.stop()));
     this.simulatedProviders.clear();
     await this.stationOwnedVirtualStateHost?.stopAll();
+    if (closeFailure) throw closeFailure;
   }
 
   async startKernel(
@@ -5206,10 +5255,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private async terminateCandidateChild(child: ChildProcess): Promise<void> {
-    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGTERM");
-    if (!await waitForExit(child, 1_000)) child.kill("SIGKILL");
-    await waitForExit(child, 1_000);
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    if (!await waitForClose(child, 1_000)) child.kill("SIGKILL");
+    if (!await waitForClose(child, 2_000)) {
+      throw new Error("Rejected JupyterLab startup candidate did not close its process handles.");
+    }
   }
 
   private async waitForJupyter(

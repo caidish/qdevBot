@@ -3876,8 +3876,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const runtimeA = join(runtimeRoot, sha256(realpathSync(projectA)).slice(0, 16));
       const runtimeB = join(runtimeRoot, sha256(realpathSync(projectB)).slice(0, 16));
       mkdirSync(runtimeA, { recursive: true, mode: 0o700 });
+      applyPrivateMode(runtimeA, 0o700);
       const markerPath = join(runtimeA, "preexisting-safe-marker.bin");
       writeFileSync(markerPath, Buffer.from([0x00, 0x51, 0x44, 0x42, 0xff]), { mode: 0o600 });
+      applyPrivateMode(markerPath, 0o600);
       const markerBefore = exactFilesystemManifest(markerPath);
       const startTimeoutMs = 1_000;
       expect.soft(startTimeoutMs, "readiness timeout must be a positive production option").toBeGreaterThan(0);

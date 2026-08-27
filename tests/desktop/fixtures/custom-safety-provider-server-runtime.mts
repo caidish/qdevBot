@@ -260,29 +260,34 @@ async function authenticateWindowsPipe(socket: Socket, pipeKeyPath: string): Pro
   });
 }
 
-function connect(path: string, pipeKeyPath?: string): Promise<Socket> {
+function connectTransport(path: string): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(path);
-    const onConnect = async (): Promise<void> => {
+    const onConnect = (): void => {
       socket.off("error", onError);
-      try {
-        if (process.platform === "win32") {
-          if (!pipeKeyPath) throw new Error("Windows supervisor client requires the private pipe key.");
-          await authenticateWindowsPipe(socket, pipeKeyPath);
-        }
-        resolve(socket);
-      } catch (error) {
-        socket.destroy();
-        reject(error);
-      }
+      resolve(socket);
     };
     const onError = (error: Error): void => {
       socket.off("connect", onConnect);
       reject(error);
     };
-    socket.once("connect", () => { void onConnect(); });
+    socket.once("connect", onConnect);
     socket.once("error", onError);
   });
+}
+
+async function connect(path: string, pipeKeyPath?: string): Promise<Socket> {
+  const socket = await connectTransport(path);
+  try {
+    if (process.platform === "win32") {
+      if (!pipeKeyPath) throw new Error("Windows supervisor client requires the private pipe key.");
+      await authenticateWindowsPipe(socket, pipeKeyPath);
+    }
+    return socket;
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
 }
 
 interface PendingResponse {
@@ -618,7 +623,7 @@ async function proveConcurrentResponseMultiplexing(): Promise<void> {
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
-  const client = await connect(socketPath);
+  const client = await connectTransport(socketPath);
   try {
     const first = exchange(client, "multiplexer-proof-first", "proof.pending", {});
     const firstLatch = installSettlementLatch(first);
@@ -703,7 +708,7 @@ async function proveFailClosedResponseMultiplexing(
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
-  const client = await connect(socketPath);
+  const client = await connectTransport(socketPath);
   const socketClosed = new Promise<void>((resolve) => client.once("close", () => resolve()));
   try {
     const firstRequestId = `multiplexer-${caseName}-first`;

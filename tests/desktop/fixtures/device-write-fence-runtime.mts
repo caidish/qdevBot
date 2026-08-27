@@ -109,9 +109,39 @@ function labFileUrl(labUrl: string, notebookPath: string): string {
 }
 
 async function selectControlNotebookCell(page: Page): Promise<void> {
-  const cell = page.locator(".jp-Notebook .jp-Cell").first();
-  await cell.waitFor({ state: "visible", timeout: 60_000 });
-  await cell.click();
+  const cells = page.locator(".jp-Notebook .jp-Cell");
+  const firstCell = cells.first();
+  await firstCell.waitFor({ state: "visible", timeout: 60_000 });
+  await page.locator('.jp-Notebook-ExecutionIndicator[data-status="idle"]').first()
+    .waitFor({ state: "visible", timeout: 60_000 });
+  await firstCell.click();
+
+  const originalCellCount = await cells.count();
+  assert.ok(originalCellCount > 0, "the control notebook must contain a selectable cell");
+  const activeCellSnapshot = page.waitForEvent("console", {
+    predicate: (message) => message.text().includes("MCP Active Cell Bridge: Sent snapshot"),
+    timeout: 30_000,
+  });
+  await page.locator('.jp-NotebookPanel-toolbar [data-jp-item-name="insert"]').click();
+  await activeCellSnapshot;
+  await page.waitForFunction(
+    (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
+    originalCellCount + 1,
+    { timeout: 15_000 },
+  );
+
+  // Restore the notebook after forcing an idle-time activeCellChanged signal.
+  await firstCell.click();
+  await cells.nth(1).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("d");
+  await page.keyboard.press("d");
+  await page.waitForFunction(
+    (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
+    originalCellCount,
+    { timeout: 15_000 },
+  );
+  await cells.first().click();
 }
 
 function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }, label: string): unknown {

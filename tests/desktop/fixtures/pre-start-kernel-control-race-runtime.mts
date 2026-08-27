@@ -51,6 +51,33 @@ async function publicJupyterSessions(jupyterLabUrl: string): Promise<Array<{
   return payload as Array<{ id?: unknown; path?: unknown; kernel?: { id?: unknown } }>;
 }
 
+async function waitForPublicKernelIdle(
+  jupyterLabUrl: string,
+  kernelId: string,
+  timeoutMs = 45_000,
+): Promise<void> {
+  const lab = new URL(jupyterLabUrl);
+  const token = lab.searchParams.get("token");
+  assert.ok(token, "public JupyterLab URL must contain its runtime token");
+  const kernelUrl = new URL(`/api/kernels/${encodeURIComponent(kernelId)}`, lab.origin);
+  kernelUrl.searchParams.set("token", token);
+  const deadline = Date.now() + timeoutMs;
+  let lastState = "unavailable";
+  while (Date.now() < deadline) {
+    const response = await fetch(kernelUrl);
+    if (response.status === 200) {
+      const payload = await response.json() as { id?: unknown; execution_state?: unknown };
+      assert.equal(payload.id, kernelId, "public Jupyter kernel status must retain the exact Session kernel identity");
+      lastState = String(payload.execution_state ?? "missing");
+      if (payload.execution_state === "idle") return;
+    } else {
+      lastState = `HTTP ${response.status}`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Real Jupyter kernel did not become idle before Session Response release (${lastState}).`);
+}
+
 async function run(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-real-pre-start-kernel-race-"));
   const projectPath = join(root, "project");
@@ -154,6 +181,11 @@ async function run(): Promise<void> {
     assert.equal(typeof runtimeSessionsDuringRace[0]?.id, "string");
     assert.equal(typeof runtimeSessionsDuringRace[0]?.kernel?.id, "string");
     assert.equal(runtimeSessionsDuringRace[0]?.path, first.mainNotebook);
+    await waitForPublicKernelIdle(
+      jupyterLabUrl as string,
+      runtimeSessionsDuringRace[0]!.kernel!.id as string,
+    );
+    assert.equal(firstSettled, false, "the first start must remain pending after its real kernel reaches idle");
     assert.equal(persistedDuringRace.length, 1);
     assert.equal(persistedDuringRace[0]?.experimentId, first.experimentId);
     assert.equal(persistedDuringRace[0]?.kernelMode, "control");
