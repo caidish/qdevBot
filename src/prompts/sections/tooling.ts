@@ -64,19 +64,20 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
   lines.push("");
   lines.push("### Domain Tools");
   lines.push("- **instrmcp** — Proxy to instrMCP server (status/search/describe/call operations).");
+  lines.push("- **station_onboard** — Inspect legacy Python hardware source and persist a reviewed non-Desktop Station adapter; SG384 control onboarding starts with readbacks only and never invents setters.");
   lines.push("- **safety_check** — Validate measurement parameters before execution.");
   lines.push("- **measurement_plan** — Structure a measurement workflow.");
   lines.push("- **memory_save** — Save information to persistent categorized memory.");
   lines.push("- **memory_search** — Search past memories by keyword (FTS5 full-text search).");
   lines.push("- **check_background** — Check status of background tasks, list all, or wait for completion.");
-  lines.push("- **todo_write** — Create, update, or cancel session todos. Use frequently — pending items trigger an automatic reminder.");
+  lines.push("- **todo_write** — Track genuinely multi-step work. Do not create a todo list for a short bounded measurement.");
   lines.push("- **todo_read** — View the current todo list (useful after compaction or a subagent call).");
 
   if (ctx.hasDelegate) {
     lines.push("- **delegate** — Delegate a task to a specialized subagent (scout/worker/analyst/planner).");
     lines.push("");
     lines.push("### Delegation");
-    lines.push("Use `delegate` to offload specialized subtasks to isolated subagents:");
+    lines.push("Use `delegate` only when an independent specialist is genuinely needed. Execute short bounded measurements directly.");
     lines.push("- **scout**: Explore instruments, discover parameters, query databases (read-only MCP access).");
     lines.push("- **worker**: Execute measurements safely with full instrument access (own MCP session).");
     lines.push("- **analyst**: Analyze data with Python, create plots, extract insights (read-only MCP).");
@@ -89,11 +90,13 @@ export function buildToolingSection(ctx: PromptBuildContext): string {
   // Planning workflow
   lines.push("");
   lines.push("### Planning Workflow");
+  lines.push("For a short bounded measurement with known Station parameters, do not delegate or create a durable plan.");
+  lines.push("Inspect the relevant live values and limits, run the safety check, write one clear Notebook cell, execute it, and report the result.");
   lines.push("For strategic plans (multi-step measurements, safety-critical operations, new device characterization),");
   lines.push("use `delegate(role=\"planner\", task=\"<task>\")` to spawn the planner subagent. The planner has read-only");
   lines.push("MCP access, validates safety, and writes a versioned plan file to `plans/{date}-{slug}-v1.md`. Read the");
   lines.push("returned plan and execute it step-by-step, tracking progress with `todo_write`.");
-  lines.push("For lighter session task tracking, call `todo_write` directly. Pending items trigger an automatic reminder");
+  lines.push("For genuinely multi-step session work, call `todo_write` directly. Pending items trigger an automatic reminder");
   lines.push("at the start of subsequent turns; mark `completed` as you finish or `cancelled` if no longer relevant.");
 
   // Background tool execution

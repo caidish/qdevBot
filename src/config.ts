@@ -11,7 +11,7 @@
  * Auto-migrates from legacy single config.json on first load.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync, chmodSync } from "fs";
 import { join, resolve, relative, sep as pathSep } from "path";
 import { homedir } from "os";
 import {
@@ -31,6 +31,7 @@ export interface BackgroundConfig {
   enabled: boolean;
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
+  delegateTimeoutMs: number;
 }
 
 export type Profile = "measurement" | "coding";
@@ -133,7 +134,10 @@ export type { CompactionConfig, ToolResultPruningConfig };
 
 export interface ProviderConfig {
   baseUrl: string;
-  apiKey: string;
+  /** Legacy literal key. Prefer apiKeyEnv so secrets never live in model.json. */
+  apiKey?: string;
+  /** Environment variable containing the provider key. Missing variables fail closed. */
+  apiKeyEnv?: string;
   api: string;
   /**
    * Optional custom HTTP headers sent with every request to this provider.
@@ -150,6 +154,29 @@ export interface ProviderConfig {
     contextWindow: number;
     maxTokens: number;
   }>;
+}
+
+const API_KEY_ENV_PATTERN = /^[A-Z_][A-Z0-9_]{0,127}$/;
+
+export function resolveProviderApiKey(
+  providerName: string,
+  config: ProviderConfig,
+  environment: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (config.apiKeyEnv && config.apiKey) {
+    throw new Error(`Provider ${providerName} must configure apiKeyEnv or apiKey, not both.`);
+  }
+  if (config.apiKeyEnv) {
+    if (!API_KEY_ENV_PATTERN.test(config.apiKeyEnv)) {
+      throw new Error(`Provider ${providerName} has an invalid apiKeyEnv name.`);
+    }
+    const value = environment[config.apiKeyEnv];
+    if (!value) {
+      throw new Error(`Provider ${providerName} requires environment variable ${config.apiKeyEnv}.`);
+    }
+    return value;
+  }
+  return config.apiKey || undefined;
 }
 
 export interface MCPServerConfig {
@@ -273,7 +300,9 @@ function loadJsonFile<T>(path: string, fallback: T): T {
 
 function saveJsonFile(path: string, data: unknown): void {
   ensureDir(CONFIG_DIR);
-  writeFileSync(path, JSON.stringify(data, null, 2), "utf-8");
+  chmodSync(CONFIG_DIR, 0o700);
+  writeFileSync(path, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+  chmodSync(path, 0o600);
 }
 
 // --- Individual config load/save ---
@@ -698,6 +727,7 @@ const DEFAULT_BACKGROUND: BackgroundConfig = {
   enabled: true,
   instrMcpTimeoutMs: 60_000,
   bashTimeoutMs: 120_000,
+  delegateTimeoutMs: 60_000,
 };
 
 const DEFAULT_TOOLS: ToolsConfig = {

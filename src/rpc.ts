@@ -131,6 +131,7 @@ export async function startRPCServer(opts: {
             thinkingLevel:
               (req.params?.thinkingLevel as any) || opts.thinkingLevel,
             ephemeral: true,
+            surface: "standalone",
           });
           // Forward goal.recap.updated for the lifetime of the session.
           botSession.goalController.onRecapUpdated((e) =>

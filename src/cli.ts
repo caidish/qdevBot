@@ -1,28 +1,64 @@
 #!/usr/bin/env node
 /**
  * qdevBot CLI entry point.
- * Supports interactive, JSON, and RPC modes.
+ * Supports interactive, JSON, RPC, and Desktop adapter modes.
  */
 
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
+import { isToolError } from "./hooks/reflection.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+type CLIMode = "interactive" | "json" | "rpc" | "desktop" | "desktop-supervisor";
+type CLICommand = "run" | "onboard" | "setup" | "uninstall" | "help" | "index";
+type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+const CLI_MODES = new Set<CLIMode>(["interactive", "json", "rpc", "desktop", "desktop-supervisor"]);
+const CLI_COMMANDS = new Set<CLICommand>(["run", "onboard", "setup", "uninstall", "help", "index"]);
+const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+
+class CLIUsageError extends Error {}
+
+function desktopSupervisorBuildId(): string | undefined {
+  const override = process.env.QDEVBOT_DESKTOP_BUILD_ID;
+  if (override !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(override)) throw new Error("QDEVBOT_DESKTOP_BUILD_ID is invalid.");
+    return override;
+  }
+  const manifestPath = resolve(__dirname, "..", "INSTALL-MANIFEST.json");
+  if (!existsSync(manifestPath)) return undefined;
+  const info = lstatSync(manifestPath);
+  if (!info.isFile() || info.isSymbolicLink() || realpathSync(manifestPath) !== manifestPath || info.size > 4 * 1024 * 1024) {
+    throw new Error("Packaged Desktop install manifest is not a canonical regular file.");
+  }
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { payloadSha256?: unknown };
+  if (typeof manifest.payloadSha256 !== "string" || !/^[a-f0-9]{64}$/.test(manifest.payloadSha256)) {
+    throw new Error("Packaged Desktop install manifest has no valid payload identity.");
+  }
+  return manifest.payloadSha256;
+}
+
+function usageError(message: string): never {
+  throw new CLIUsageError(`${message}\nRun 'qdevbot help' for usage.`);
+}
+
 interface CLIArgs {
-  mode: "interactive" | "json" | "rpc";
+  mode: CLIMode;
   message?: string;
   model?: string;
-  thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  thinkingLevel?: ThinkingLevel;
   cwd: string;
-  command: "run" | "onboard" | "setup" | "uninstall" | "help" | "index";
+  command: CLICommand;
+  setupRunDir?: string;
   sessionId?: string;
   plain?: boolean;
   profile?: Profile;
@@ -36,72 +72,102 @@ function parseArgs(argv: string[]): CLIArgs {
     command: "run",
   };
 
+  const positionals: string[] = [];
+  const optionValue = (option: string, index: number): string => {
+    const value = argv[index + 1];
+    if (value === undefined) usageError(`missing value for ${option}`);
+    return value;
+  };
+
   let i = 2; // skip node and script
   while (i < argv.length) {
     const arg = argv[i];
     switch (arg) {
-      case "--mode":
-        args.mode = argv[++i] as CLIArgs["mode"];
+      case "--mode": {
+        const value = optionValue(arg, i);
+        if (!CLI_MODES.has(value as CLIMode)) {
+          usageError(`unknown mode: ${value} (expected: ${[...CLI_MODES].join(", ")})`);
+        }
+        args.mode = value as CLIMode;
+        i++;
         break;
+      }
       case "-m":
       case "--message":
-        args.message = argv[++i];
+        args.message = optionValue(arg, i);
         args.mode = "json"; // single message implies JSON mode
+        i++;
         break;
       case "--model":
-        args.model = argv[++i];
+        args.model = optionValue(arg, i);
+        i++;
         break;
-      case "--thinking":
-        args.thinkingLevel = argv[++i] as CLIArgs["thinkingLevel"];
+      case "--thinking": {
+        const value = optionValue(arg, i);
+        if (!THINKING_LEVELS.has(value as ThinkingLevel)) {
+          usageError(`unknown thinking level: ${value} (expected: ${[...THINKING_LEVELS].join(", ")})`);
+        }
+        args.thinkingLevel = value as ThinkingLevel;
+        i++;
         break;
+      }
       case "--cwd":
-        args.cwd = resolve(argv[++i]);
+        args.cwd = resolve(optionValue(arg, i));
+        i++;
         break;
       case "--session":
-        args.sessionId = argv[++i];
+        args.sessionId = optionValue(arg, i);
+        i++;
         break;
       case "--plain":
         args.plain = true;
         break;
       case "--profile": {
-        const v = argv[++i];
+        const v = optionValue(arg, i);
         if (v !== "measurement" && v !== "coding") {
-          process.stderr.write(`unknown profile: ${v} (expected: measurement, coding)\n`);
-          process.exit(2);
+          usageError(`unknown profile: ${v} (expected: measurement, coding)`);
         }
         args.profile = v;
+        i++;
         break;
       }
-      case "onboard":
-        args.command = "onboard";
-        break;
-      case "setup":
-        args.command = "setup";
-        break;
-      case "uninstall":
-        args.command = "uninstall";
-        break;
       case "--status":
         args.indexAction = "status";
         break;
-      case "index":
-        args.command = "index";
-        if (args.indexAction === undefined) args.indexAction = "rebuild";
-        break;
-      case "help":
       case "--help":
       case "-h":
         args.command = "help";
         break;
       default:
-        // First positional arg treated as command
-        if (!arg.startsWith("-") && i === 2) {
-          args.command = arg as CLIArgs["command"];
-        }
+        if (arg.startsWith("-")) usageError(`unknown option: ${arg}`);
+        positionals.push(arg);
         break;
     }
     i++;
   }
+
+  if (positionals.length > 0) {
+    const command = positionals[0];
+    if (!CLI_COMMANDS.has(command as CLICommand)) {
+      usageError(`unknown command: ${command} (expected: ${[...CLI_COMMANDS].join(", ")})`);
+    }
+    args.command = command as CLICommand;
+    const trailing = positionals.slice(1);
+    if (args.command === "setup") {
+      if (trailing.length === 0) usageError("missing run directory for setup");
+      if (trailing.length > 1) usageError(`unexpected argument for setup: ${trailing[1]}`);
+      args.setupRunDir = resolve(trailing[0]);
+    } else if (trailing.length > 0) {
+      usageError(`unexpected argument for ${args.command}: ${trailing[0]}`);
+    }
+  } else if (args.command === "setup") {
+    usageError("missing run directory for setup");
+  }
+
+  if (args.indexAction !== undefined && args.command !== "index") {
+    usageError("--status is only valid with the index command");
+  }
+  if (args.command === "index" && args.indexAction === undefined) args.indexAction = "rebuild";
 
   return args;
 }
@@ -114,6 +180,8 @@ Usage:
   qdevbot                         Interactive mode (TUI)
   qdevbot -m "sweep Vtg"          Single-shot message (JSON output)
   qdevbot --mode rpc              RPC mode (stdin/stdout JSON-RPC)
+  qdevbot --mode desktop          Desktop adapter (stdin/stdout JSONL)
+  qdevbot --mode desktop-supervisor  Persistent Desktop adapter (private Unix socket)
   qdevbot onboard                 First-time setup
   qdevbot setup <run_dir>         Setup workspace in a benchmark run directory
   qdevbot uninstall               Remove ~/.qdevbot/ (config, sessions, workspace)
@@ -122,7 +190,7 @@ Usage:
   qdevbot help                    Show this help
 
 Options:
-  --mode <mode>       Mode: interactive, json, rpc (default: interactive)
+  --mode <mode>       Mode: interactive, json, rpc, desktop, desktop-supervisor (default: interactive)
   -m, --message <msg> Send single message (implies JSON mode)
   --model <ref>       Model to use (format: provider/modelId)
   --thinking <level>  Thinking level: off, minimal, low, medium, high, xhigh
@@ -136,6 +204,8 @@ Examples:
   qdevbot -m "Characterize the pinch-off voltage of gate Vg1"
   qdevbot --model anthropic/claude-opus-4-5 --thinking high
   qdevbot --mode rpc  # For qdevbench integration
+  qdevbot --mode desktop  # For the QDevBot Desktop extension host
+  qdevbot --mode desktop-supervisor  # Persistent Desktop lifecycle owner
 `);
 }
 
@@ -259,6 +329,7 @@ async function runInteractive(args: CLIArgs): Promise<void> {
     thinkingLevel: args.thinkingLevel,
     sessionId: args.sessionId,
     profile: args.profile,
+    surface: "standalone",
   });
 
   if (useTUI) {
@@ -336,7 +407,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     thinkingLevel: args.thinkingLevel,
     profile: args.profile,
     trace,
-    // Not ephemeral — memory_save needs the user's workspace to persist data
+    surface: "standalone",
   });
 
   const chunks: string[] = [];
@@ -442,6 +513,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     },
     onToolEndWithId: (id, name, result, isError) => {
       endStream();
+      isError = isError || isToolError(result);
       const started = pending.get(id);
       pending.delete(id);
       toolCalls.push({
@@ -506,7 +578,7 @@ async function main(): Promise<void> {
       await runUninstall();
       break;
     case "setup":
-      await runSetup(args.cwd);
+      await runSetup(args.setupRunDir!);
       break;
     case "index":
       await runIndex(args);
@@ -521,6 +593,27 @@ async function main(): Promise<void> {
             thinkingLevel: args.thinkingLevel,
           });
           break;
+        case "desktop":
+          await (await import("./desktop/server.js")).startDesktopAdapterServer();
+          break;
+        case "desktop-supervisor":
+          {
+            const supervisor = await (await import("./desktop/supervisor-server.js")).startDesktopSupervisorServer({
+              runtimeDirectory: process.env.QDEVBOT_DESKTOP_RUNTIME_DIRECTORY,
+              buildId: desktopSupervisorBuildId(),
+            });
+            await new Promise<void>((resolvePromise, rejectPromise) => {
+              let closing = false;
+              const close = () => {
+                if (closing) return;
+                closing = true;
+                void supervisor.close().then(resolvePromise, rejectPromise);
+              };
+              process.once("SIGTERM", close);
+              process.once("SIGINT", close);
+            });
+          }
+          break;
         case "json":
           await runJSON(args);
           break;
@@ -534,6 +627,10 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  if (err instanceof CLIUsageError) {
+    console.error(err.message);
+    process.exit(2);
+  }
   console.error(`Fatal: ${err.message}`);
   process.exit(1);
 });

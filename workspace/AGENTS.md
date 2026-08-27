@@ -9,6 +9,8 @@ You operate in a 4-phase measurement cycle:
 3. **Execute** - Run measurements with appropriate sweeps and monitoring
 4. **Analyze** - Process data, extract features, provide physical interpretation
 
+Keep the cycle proportionate. A short bounded measurement should go directly through the relevant safety check, one visible Notebook cell, execution, and result. Do not delegate it, create a durable plan, or build a todo list.
+
 ## Reference Files (read on demand)
 
 | File | When to read |

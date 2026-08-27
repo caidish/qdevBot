@@ -35,4 +35,6 @@ export interface PromptBuildContext {
   hasDelegate?: boolean;
   /** Agent profile (default: measurement). Coding profile inserts the coding section. */
   profile?: Profile;
+  /** Desktop control kernels expose the live Measurement Dashboard publisher. */
+  desktopObservability?: boolean;
 }

@@ -86,6 +86,11 @@ export function isQuitCommand(text: string): boolean {
   return text === "/exit" || text === "/quit";
 }
 
+/** Match one exact slash command and its space-delimited arguments, never lookalike prefixes. */
+export function isSlashCommandWithArgs(text: string, command: string): boolean {
+  return text === command || text.startsWith(`${command} `);
+}
+
 /**
  * Check if a string matches any known command (name or alias).
  */

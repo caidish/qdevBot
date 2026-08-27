@@ -10,7 +10,7 @@ import { BackgroundSignal } from "../src/background/signal.js";
 import { wrapToolForBackground, wrapToolDefinitionForBackground } from "../src/background/wrapper.js";
 import { createCheckBackgroundTool } from "../src/tools/check-background.js";
 import { tuiReducer, initialState } from "../src/tui/reducer.js";
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { TUIState, TUIAction } from "../src/tui/types.js";
 import { Type } from "typebox";
 
@@ -177,6 +177,58 @@ describe("BackgroundTaskManager", () => {
 
     expect(mgr.get(t1.id)!.status).toBe("completed"); // Already completed
     expect(mgr.get(t2.id)!.status).toBe("cancelled");
+  });
+
+  it("invokes each registered execution abort exactly once before reporting cancellation", () => {
+    const firstAbort = vi.fn();
+    const secondAbort = vi.fn();
+    const first = mgr.create({
+      toolCallId: "tc-1",
+      toolName: "bash",
+      args: {},
+      triggerReason: "timeout",
+      abortExecution: firstAbort,
+    });
+    const second = mgr.create({
+      toolCallId: "tc-2",
+      toolName: "instrmcp",
+      args: {},
+      triggerReason: "user",
+      abortExecution: secondAbort,
+    });
+
+    expect(mgr.cancelAll()).toEqual([first.id, second.id]);
+    expect(firstAbort).toHaveBeenCalledOnce();
+    expect(secondAbort).toHaveBeenCalledOnce();
+    expect(mgr.cancel(first.id)).toBe(false);
+    expect(firstAbort).toHaveBeenCalledOnce();
+  });
+
+  it("waits for detached execution settlement and reports an uncooperative remainder honestly", async () => {
+    let settleFirst!: () => void;
+    const firstSettled = new Promise<void>((resolve) => { settleFirst = resolve; });
+    const first = mgr.create({
+      toolCallId: "tc-1",
+      toolName: "bash",
+      args: {},
+      triggerReason: "timeout",
+      abortExecution: settleFirst,
+      executionSettled: firstSettled,
+    });
+    const neverSettled = new Promise<void>(() => {});
+    const second = mgr.create({
+      toolCallId: "tc-2",
+      toolName: "instrmcp",
+      args: {},
+      triggerReason: "user",
+      abortExecution: vi.fn(),
+      executionSettled: neverSettled,
+    });
+
+    await expect(mgr.cancelAllAndWait(25)).resolves.toEqual({
+      requestedIds: [first.id, second.id],
+      remainingIds: [second.id],
+    });
   });
 });
 
@@ -348,6 +400,37 @@ describe("wrapToolForBackground", () => {
     expect(task.isError).toBeFalsy();
   });
 
+  it("manager cancellation aborts the detached execution instead of only relabeling it", async () => {
+    let receivedSignal: AbortSignal | undefined;
+    let observedAbort!: () => void;
+    const aborted = new Promise<void>((resolve) => { observedAbort = resolve; });
+    const tool = makeTool("long", async (_tc: string, _p: any, signal?: AbortSignal) => {
+      receivedSignal = signal;
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          observedAbort();
+          reject(signal.reason);
+        }, { once: true });
+      });
+      return makeResult("unreachable");
+    });
+    const wrapped = wrapToolForBackground(tool, {
+      autoBackgroundMs: 20,
+      manager: mgr,
+      signal,
+    });
+
+    const result = await wrapped.execute("tc-1", {});
+    expect(JSON.parse(result.content[0].text as string).taskId).toBe("bg-001");
+    expect(receivedSignal?.aborted).toBe(false);
+
+    const reconciliation = mgr.cancelAllAndWait(1_000);
+    await aborted;
+    await expect(reconciliation).resolves.toEqual({ requestedIds: ["bg-001"], remainingIds: [] });
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(mgr.get("bg-001")?.status).toBe("cancelled");
+  });
+
   it("parent abort before backgrounding propagates to detached signal", async () => {
     const parentAbort = new AbortController();
     let receivedSignal: AbortSignal | undefined;
@@ -489,6 +572,18 @@ describe("check_background tool", () => {
     const result = await tool.execute("tc-check", { task_id: "bg-001", wait: true, wait_timeout: 0.05 });
     const data = getResult(result);
     expect(data.status).toBe("running");
+  });
+
+  it("stops waiting promptly when the Agent turn is aborted", async () => {
+    mgr.create({ toolCallId: "tc-1", toolName: "delegate", args: {}, triggerReason: "timeout" });
+    const controller = new AbortController();
+    const pending = tool.execute("tc-check", { task_id: "bg-001", wait: true, wait_timeout: 300 }, controller.signal);
+
+    controller.abort();
+
+    const data = getResult(await pending);
+    expect(data).toMatchObject({ task_id: "bg-001", status: "running" });
+    expect(data.message).toContain("cancelled");
   });
 
   it("returns error when no task_id or list", async () => {
@@ -650,6 +745,7 @@ describe("resolveBackgroundConfig", () => {
     expect(bg.enabled).toBe(true);
     expect(bg.instrMcpTimeoutMs).toBe(60_000);
     expect(bg.bashTimeoutMs).toBe(120_000);
+    expect(bg.delegateTimeoutMs).toBe(60_000);
   });
 
   it("merges partial overrides", async () => {
@@ -664,5 +760,6 @@ describe("resolveBackgroundConfig", () => {
     expect(bg.enabled).toBe(false);
     expect(bg.instrMcpTimeoutMs).toBe(60_000); // Default
     expect(bg.bashTimeoutMs).toBe(60_000); // Overridden
+    expect(bg.delegateTimeoutMs).toBe(60_000); // Default
   });
 });

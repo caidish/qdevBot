@@ -3,8 +3,8 @@
  * Creates base tool overrides and custom tools for AgentSession.
  */
 
-import type { AgentTool } from "@mariozechner/pi-agent-core";
-import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { BackgroundTaskManager } from "../background/manager.js";
 import type { BackgroundSignal } from "../background/signal.js";
@@ -31,6 +31,7 @@ import {
 import { createSemSearchTool } from "./sem-search.js";
 import type { WorkspaceIndexer } from "../retrieval/index.js";
 import { createCheckBackgroundTool } from "./check-background.js";
+import { createStationOnboardingTool } from "./station-onboarding.js";
 import { createDelegateTool } from "./delegate.js";
 import type { DelegateOrchestrator } from "../subagent/orchestrator.js";
 import type { RoleConfig } from "../subagent/types.js";
@@ -41,6 +42,7 @@ export interface BackgroundWrapConfig {
   signal: BackgroundSignal;
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
+  delegateTimeoutMs: number;
   enabled: boolean;
 }
 
@@ -95,6 +97,7 @@ export function createCustomTools(
   roles?: Map<string, RoleConfig> | null,
   planningTools?: PlanningTools | null,
   trace?: TraceEmitter,
+  includeInstrMcpTool = true,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -116,7 +119,8 @@ export function createCustomTools(
     wrap(createFsSearchTool(cwd, toolsConfig.search)),
     wrap(createFindFilesTool(cwd, toolsConfig.findFiles)),
     // Domain
-    instrmcp,
+    ...(includeInstrMcpTool ? [instrmcp] : []),
+    wrap(createStationOnboardingTool()),
     createSafetyCheckTool(),       // intentionally NOT wrapped (in neverReflectTools default)
     wrap(createMeasurementPlanTool()),
     wrap(createMemorySaveTool(memoryManager)),
@@ -134,16 +138,34 @@ export function createCustomTools(
   }
 
   if (orchestrator && roles) {
-    tools.push(wrap(createDelegateTool(orchestrator, roles)));
+    let delegate: ToolDefinition = createDelegateTool(orchestrator, roles);
+    if (bgConfig?.enabled && bgConfig.delegateTimeoutMs > 0) {
+      delegate = wrapToolDefinitionForBackground(delegate, {
+        autoBackgroundMs: bgConfig.delegateTimeoutMs,
+        manager: bgConfig.manager,
+        signal: bgConfig.signal,
+      }) as ToolDefinition;
+    }
+    tools.push(wrap(delegate));
   }
 
   return tools;
+}
+
+/** Minimal non-Desktop qdevbot main surface. */
+export function createStandaloneTools(adapter: InstrMCPAdapter | null): ToolDefinition[] {
+  return [
+    createInstrMCPProxyTool(adapter),
+    createStationOnboardingTool(),
+    createSafetyCheckTool(),
+  ];
 }
 
 export { createReadTool } from "./read.js";
 export { createBashTool } from "./bash.js";
 export { createWriteTool } from "./write.js";
 export { createPatchTool, createMultiPatchTool } from "./patch.js";
+export { createStationOnboardingTool } from "./station-onboarding.js";
 export { createFsSearchTool, createFindFilesTool } from "./search.js";
 export {
   createInstrMCPProxyTool,

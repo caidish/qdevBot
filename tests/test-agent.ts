@@ -2,10 +2,11 @@
  * Tests for qdevBot agent core functionality.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
-  loadConfig, parseModelRef, getQdevBotDir, removeUserDir,
+  parseModelRef, getQdevBotDir, removeUserDir,
   splitOldConfig, composeConfig,
+  resolveProviderApiKey,
   type QdevBotConfig, type ModelConfig, type InstrMCPConfig, type GenericMCPConfig, type SettingConfig,
 } from "../src/config.js";
 import {
@@ -18,12 +19,15 @@ import {
 } from "../src/context.js";
 import {
   buildQdevBotSystemPrompt,
+  buildStandaloneSystemPrompt,
   PromptMode,
 } from "../src/prompts/index.js";
-import { createBaseToolsOverride, createCustomTools, SnapshotMap } from "../src/tools/index.js";
+import { createBaseToolsOverride, createCustomTools, createStandaloneTools, SnapshotMap } from "../src/tools/index.js";
 import { resolveToolsConfig } from "../src/config.js";
 import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
+import { BackgroundTaskManager } from "../src/background/manager.js";
+import { BackgroundSignal } from "../src/background/signal.js";
 import {
   createAutoRecallTransform,
   extractLastUserText,
@@ -41,11 +45,36 @@ const __dirname = dirname(__filename);
 const WORKSPACE_DIR = resolve(__dirname, "..", "workspace");
 
 describe("config", () => {
-  it("should return default config when no config file exists", () => {
-    const config = loadConfig();
-    expect(config).toBeDefined();
-    expect(config.agent).toBeDefined();
-    expect(config.agent.thinkingLevel).toBe("high");
+  it("resolves provider credentials from an explicit environment variable without a plaintext fallback", () => {
+    const provider = {
+      baseUrl: "https://api.deepseek.com",
+      apiKeyEnv: "DEEPSEEK_API_KEY",
+      api: "openai-completions",
+      models: [],
+    };
+    expect(resolveProviderApiKey("deepseek", provider, { DEEPSEEK_API_KEY: "secret" })).toBe("secret");
+    expect(() => resolveProviderApiKey("deepseek", provider, {})).toThrow(/requires environment variable/i);
+    expect(() => resolveProviderApiKey("deepseek", { ...provider, apiKey: "plaintext" }, { DEEPSEEK_API_KEY: "secret" }))
+      .toThrow(/not both/i);
+  });
+
+  it("should return default config when no config file exists", async () => {
+    const isolatedHome = mkdtempSync(join(tmpdir(), "qdevbot-config-default-"));
+    const previousHome = process.env.HOME;
+    try {
+      process.env.HOME = isolatedHome;
+      vi.resetModules();
+      const isolatedConfig = await import("../src/config.js");
+      const config = isolatedConfig.loadConfig();
+      expect(config).toBeDefined();
+      expect(config.agent).toBeDefined();
+      expect(config.agent.thinkingLevel).toBe("high");
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      vi.resetModules();
+      rmSync(isolatedHome, { recursive: true, force: true });
+    }
   });
 
   it("should parse model references correctly", () => {
@@ -248,6 +277,21 @@ describe("context", () => {
 });
 
 describe("prompts", () => {
+  it("builds a standalone main prompt without Desktop or full-agent capabilities", () => {
+    const prompt = buildStandaloneSystemPrompt({
+      mode: PromptMode.Sub,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["instrmcp", "station_onboard", "safety_check"],
+      mcpToolNames: ["qcodes_instrument_info", "notebook_add_cell"],
+    });
+    expect(prompt).toContain("# qdevBot Main");
+    expect(prompt).toContain("standalone qdevBot laboratory agent");
+    expect(prompt).toContain("one visible Notebook cell");
+    expect(prompt).not.toContain("Live Measurement Dashboard");
+    expect(prompt).not.toContain("memory_save");
+    expect(prompt).not.toContain("delegate");
+  });
+
   it("should build Full mode system prompt with all sections", () => {
     const prompt = buildQdevBotSystemPrompt({
       mode: PromptMode.Full,
@@ -267,6 +311,7 @@ describe("prompts", () => {
     // Always present sections
     expect(prompt).toContain("Available Tools");
     expect(prompt).toContain("Tool Call Instructions");
+    expect(prompt).toContain("Do not narrate routine tool calls");
     expect(prompt).toContain("## instrMCP");
     expect(prompt).toContain("Interpreting Results");
     expect(prompt).toContain("Response Style");
@@ -354,6 +399,80 @@ describe("prompts", () => {
     expect(prompt).toContain("instrmcp({ search:");
     expect(prompt).toContain("instrmcp({ describe:");
     expect(prompt).toContain("instrmcp({ tool:");
+  });
+
+  it("keeps ordinary measurements visible in the Experiment notebook", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: [
+        "notebook_add_cell",
+        "notebook_execute_active_cell",
+        "notebook_execute_code",
+      ],
+    });
+
+    expect(prompt).toContain("Keep every measurement visible and reproducible");
+    expect(prompt).toContain("add the complete code with `notebook_add_cell`");
+    expect(prompt).toContain("execute that new cell with `notebook_execute_active_cell`");
+    expect(prompt).toContain("Do not use `notebook_execute_code` as the normal execution path");
+    expect(prompt).toContain("Only after two consecutive notebook frontend calls");
+    expect(prompt).toContain("Do not load an unrelated historical database");
+    expect(prompt).toContain("Never report commanded setpoints as measured readbacks");
+    expect(prompt).toContain("call each readable parameter after every set operation");
+    expect(prompt).toContain("A declined Notebook consent rejects only that proposed execution");
+    expect(prompt).toContain("rewrite the cell to satisfy the corrected measurement goal and request consent again");
+    expect(prompt).toContain("ask at most one clarification round");
+    expect(prompt).toContain("do not demand an unrelated response channel");
+    expect(prompt).toContain("proceed to the visible Notebook cell and consent request");
+    expect(prompt).toContain("fresh readbacks of the controlled parameters themselves");
+    expect(prompt).toContain("Do not search for MeasureIt, SimulSweep, resource templates");
+    expect(prompt).toContain("Put final-state restoration and verification in `finally`");
+    expect(prompt).toContain("call `ensure_qt()` in the same visible notebook cell");
+    expect(prompt).toContain("monitor it with bounded `measureit_get_status` calls");
+    expect(prompt).toContain("Desktop does not expose `measureit_wait_for_sweep`");
+    expect(prompt).toContain("Keep ordinary diagnostics visible too");
+    expect(prompt).toContain("do not search repeatedly for `qcodes_set_parameter`");
+    expect(prompt).toContain("Never use `time.sleep()`");
+    expect(prompt).toContain("use `load_by_id(run_id)` without a `path` keyword");
+    expect(prompt).toContain("conservative shared interior setpoint");
+    expect(prompt).toContain("resolved virtual safety provider");
+    expect(prompt).toContain("execute it directly instead of delegating a planning subtask");
+  });
+
+  it("teaches only Desktop control Sessions to publish live Dashboard data", () => {
+    const desktopControlPrompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: ["notebook_add_cell", "notebook_execute_active_cell"],
+      desktopObservability: true,
+    });
+    const ordinaryPrompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash"],
+      mcpToolNames: ["notebook_add_cell", "notebook_execute_active_cell"],
+    });
+
+    expect(desktopControlPrompt).toContain("### Live Measurement Dashboard");
+    expect(desktopControlPrompt).toContain("`qdevbot_publish_observability(payload)`");
+    expect(desktopControlPrompt).toContain("`qdevbot_publish_observability({\"measurements\": [measurement], \"outputs\": outputs})`");
+    expect(desktopControlPrompt).toContain("Never pass a measurement object directly");
+    expect(desktopControlPrompt).toContain("separate top-level array");
+    expect(desktopControlPrompt).toContain("let the user describe the physics only");
+    expect(desktopControlPrompt).toContain("never ask them for measurement IDs, source IDs, or channel strings");
+    expect(desktopControlPrompt).toContain("finite row-major values");
+    expect(desktopControlPrompt).toContain("The only valid statuses are `queued`, `running`, `completed`, `failed`, and `aborted`");
+    expect(desktopControlPrompt).toContain("never publish `error`");
+    expect(desktopControlPrompt).toContain("`experiment_data_dir = Path(qdevbot_database_path).resolve().parent`");
+    expect(desktopControlPrompt).toContain("`project_root = Path(qdevbot_database_path).resolve().parents[2]`");
+    expect(desktopControlPrompt).toContain("do not invent `qdevbot_project_root` or `qdevbot_experiment_id` globals");
+    expect(desktopControlPrompt).toContain("Valid `sourceKind` values are `measureit`, `qdevbot`, and `instrmcp`");
+    expect(desktopControlPrompt).toContain("use `qdevbot` for a CSV");
+    expect(ordinaryPrompt).not.toContain("### Live Measurement Dashboard");
+    expect(ordinaryPrompt).not.toContain("qdevbot_publish_observability");
   });
 
   it("preloads station inventory and core MCP tool schemas", () => {
@@ -500,7 +619,7 @@ describe("tools", () => {
 
   it("should create custom tools with explicit MemoryManager", () => {
     const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
-    expect(tools.length).toBe(9);
+    expect(tools.length).toBe(10);
 
     const names = tools.map((t) => t.name);
     expect(names).toContain("patch");
@@ -512,6 +631,92 @@ describe("tools", () => {
     expect(names).toContain("measurement_plan");
     expect(names).toContain("memory_save");
     expect(names).toContain("memory_search");
+    expect(names).toContain("station_onboard");
+  });
+
+  it("creates the standalone qdevbot main surface with only three laboratory tools", () => {
+    expect(createStandaloneTools(null).map((tool) => tool.name)).toEqual([
+      "instrmcp",
+      "station_onboard",
+      "safety_check",
+    ]);
+  });
+
+  it("moves a long-running delegate to the background", async () => {
+    const manager = new BackgroundTaskManager();
+    const signal = new BackgroundSignal();
+    const orchestrator = {
+      runMany: vi.fn(async () => new Promise<never>(() => {})),
+    };
+    const roles = new Map([["scout", {
+      role: "scout",
+      label: "Scout",
+      workspaceFiles: [],
+      baseTools: [],
+      customTools: [],
+      mcpAccess: "shared-readonly",
+      maxTurns: 1,
+      maxTokens: 1,
+      promptBody: "Inspect the station.",
+    }]]) as any;
+    const tools = createCustomTools(
+      "/tmp/test",
+      toolsConfig,
+      DEFAULT_HOOKS,
+      new SnapshotMap(),
+      null,
+      memoryManager,
+      null,
+      {
+        manager,
+        signal,
+        instrMcpTimeoutMs: 60_000,
+        bashTimeoutMs: 120_000,
+        delegateTimeoutMs: 5,
+        enabled: true,
+      },
+      orchestrator as any,
+      roles,
+    );
+
+    const delegate = tools.find((tool) => tool.name === "delegate")!;
+    const result = await delegate.execute(
+      "delegate-1",
+      { tasks: [{ role: "scout", task: "Inspect the station." }] },
+      undefined,
+      undefined,
+      undefined as any,
+    );
+
+    expect(JSON.parse((result.content[0] as any).text)).toMatchObject({
+      backgrounded: true,
+      taskId: "bg-001",
+    });
+    expect(manager.get("bg-001")).toMatchObject({
+      toolName: "delegate",
+      status: "running",
+      triggerReason: "timeout",
+    });
+  });
+
+  it("omits the InstrMCP proxy entirely when Desktop instrument access is disabled", () => {
+    const tools = createCustomTools(
+      "/tmp/test",
+      toolsConfig,
+      DEFAULT_HOOKS,
+      new SnapshotMap(),
+      null,
+      memoryManager,
+      null,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+
+    expect(tools.map((tool) => tool.name)).not.toContain("instrmcp");
   });
 
   it("safety_check should pass valid parameters", async () => {
@@ -628,6 +833,26 @@ describe("events", () => {
     expect(typeof subscribeToSession).toBe("function");
   });
 
+  it("reports the complete message list only when the Agent run ends", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe(callback: (event: any) => void) {
+        listener = callback;
+        return () => {};
+      },
+    };
+    const ended: unknown[][] = [];
+    subscribeToSession(session as any, { onAgentEnd: (messages) => ended.push(messages) });
+
+    listener?.({ type: "turn_end", message: { role: "assistant" }, toolResults: [] });
+    expect(ended).toEqual([]);
+
+    const messages = [{ role: "assistant", content: [{ type: "text", text: "done" }] }];
+    listener?.({ type: "agent_end", messages });
+    expect(ended).toEqual([messages]);
+  });
+
   it("forwards completed messages to subscribers", async () => {
     const { subscribeToSession } = await import("../src/events.js");
     let listener: ((event: any) => void) | undefined;
@@ -646,6 +871,68 @@ describe("events", () => {
 
     listener?.({ type: "message_end", message });
     expect(seen).toEqual([message]);
+  });
+
+  it("forwards the authoritative final message when a turn ends", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const message = { role: "assistant", content: [{ type: "text", text: "final answer" }] };
+    const seen: unknown[] = [];
+
+    subscribeToSession(session as any, { onTurnEnd: (completed) => seen.push(completed) });
+    listener?.({ type: "turn_end", message, toolResults: [] });
+
+    expect(seen).toEqual([message]);
+  });
+
+  it("forwards thinking found only in a completed assistant message", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const seen: string[] = [];
+    subscribeToSession(session as any, { onThinkingDelta: (text) => seen.push(text) });
+
+    listener?.({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "final-only thinking" }] },
+    });
+
+    expect(seen).toEqual(["final-only thinking"]);
+  });
+
+  it("does not duplicate thinking already delivered as deltas", async () => {
+    const { subscribeToSession } = await import("../src/events.js");
+    let listener: ((event: any) => void) | undefined;
+    const session = {
+      subscribe: (fn: (event: any) => void) => {
+        listener = fn;
+        return () => {};
+      },
+    };
+    const seen: string[] = [];
+    subscribeToSession(session as any, { onThinkingDelta: (text) => seen.push(text) });
+
+    listener?.({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", delta: "streamed" },
+    });
+    listener?.({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "thinking", thinking: "streamed and final" }] },
+    });
+
+    expect(seen).toEqual(["streamed", " and final"]);
   });
 });
 
@@ -678,6 +965,16 @@ describe("auto-recall", () => {
   afterEach(() => {
     memoryManager.close();
     rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("reports only real memory categories and their latest filesystem update", () => {
+    expect(memoryManager.status()).toEqual({ categories: [], updatedAt: undefined });
+    memoryManager.save("knowledge", "Known device fact");
+    memoryManager.save("log", "Measurement observation");
+
+    const status = memoryManager.status();
+    expect(status.categories).toEqual(["knowledge", "log"]);
+    expect(status.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
   it("extractLastUserText should return text from string content", () => {

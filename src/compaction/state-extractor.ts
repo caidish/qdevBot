@@ -33,7 +33,11 @@ export function extractTag(summary: string, tagName: string): string | null {
  * Parse compaction summary for XML tags and write state files.
  * If a tag is absent in the summary, the corresponding file is left untouched.
  */
-export function extractStateFiles(summary: string, workspaceDir: string): void {
+export function extractStateFiles(
+  summary: string,
+  workspaceDir: string,
+  opts: { includeLegacyTodos?: boolean } = {},
+): void {
   const compactionDir = join(workspaceDir, "compaction");
   mkdirSync(compactionDir, { recursive: true });
 
@@ -45,8 +49,10 @@ export function extractStateFiles(summary: string, workspaceDir: string): void {
   }
 
   // Delegate the <todos> tag to the planning module
-  const todosContent = extractTag(summary, "todos");
-  if (todosContent !== null) {
-    extractTodosBlock(todosContent, workspaceDir);
+  if (opts.includeLegacyTodos !== false) {
+    const todosContent = extractTag(summary, "todos");
+    if (todosContent !== null) {
+      extractTodosBlock(todosContent, workspaceDir);
+    }
   }
 }

@@ -10,8 +10,8 @@
  * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#loop
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { AgentSession, ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { DoomLoopConfig } from "../hooks/index.js";
 import type { LoopConfig } from "../config.js";
 import {

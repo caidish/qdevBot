@@ -1,4 +1,17 @@
-# 4-Phase Measurement Protocol
+# Proportionate Measurement Protocol
+
+## Choose the shortest safe path
+
+For a short bounded measurement on known Station parameters:
+
+1. Inspect only the relevant live values, units, and validator limits.
+2. Run `safety_check` for the intended range and step.
+3. Add one complete, visible Notebook cell with measurement, data record, and `finally` restoration.
+4. Execute it, inspect the actual output, and report the result and verified final state.
+
+Do not delegate, create a durable plan, build a todo list, or repeatedly search the tool catalog for this case. Use the fewest points that can answer the physics question; do not oversample by default.
+
+Use the full workflow below only for a genuinely complex, unfamiliar, or safety-critical experiment.
 
 ## Phase 1: Planning
 
@@ -16,7 +29,7 @@
    - Safety limits and compliance settings
    - Expected data features to look for
 
-## Planning workflow
+## Complex planning workflow
 
 For strategic plans (multi-step measurements, safety-critical operations, new device characterization):
 
@@ -25,7 +38,7 @@ For strategic plans (multi-step measurements, safety-critical operations, new de
 3. Execute the plan step-by-step.
 4. Use `todo_write` to track your progress on each step.
 
-For lighter session task tracking (no need for a durable artifact):
+For genuinely multi-step session task tracking (no need for a durable artifact):
 
 - Use `todo_write` directly with the multi-step task list.
 - Each turn, the agent receives an automatic reminder of any pending or in-progress todos.

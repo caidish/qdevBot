@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { isToolError, wrapErrorAsReflection, REFLECTION_TEXT, wrapToolForReflection, wrapToolDefinitionForReflection } from "../../src/hooks/reflection.js";
-import type { AgentTool } from "@mariozechner/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ReflectionConfig } from "../../src/hooks/index.js";
 
 const CFG: ReflectionConfig = { enabled: true, neverReflectTools: ["safety_check"] };

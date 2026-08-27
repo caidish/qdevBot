@@ -4,8 +4,8 @@
  * MCP manager, and event handling — bypassing Pi's createAgentSession().
  */
 
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   AgentSession,
   SessionManager,
@@ -14,7 +14,7 @@ import {
   AuthStorage,
   ModelRegistry,
   convertToLlm,
-} from "@mariozechner/pi-coding-agent";
+} from "@earendil-works/pi-coding-agent";
 
 import {
   loadConfig,
@@ -31,16 +31,21 @@ import {
   resolveLoopConfig,
   resolveGoalConfig,
   resolveRecapConfig,
+  resolveProviderApiKey,
   type QdevBotConfig,
   type CompactionConfig,
+  type MCPServerConfig,
   type Profile,
 } from "./config.js";
 import { LoopController } from "./loop/controller.js";
 import { GoalController } from "./goal/controller.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
-import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
-import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
-import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
+import { buildQdevBotSystemPrompt, buildStandaloneSystemPrompt, PromptMode } from "./prompts/index.js";
+import { createBaseToolsOverride, createCustomTools, createStandaloneTools } from "./tools/index.js";
+import {
+  DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
+  InstrMCPAdapter,
+} from "./mcp/instrmcp-adapter.js";
 import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
@@ -54,19 +59,21 @@ import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { resolveModelFromConfig } from "./model-resolver.js";
+import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { existsSync, readdirSync } from "fs";
 
 export interface CreateQdevBotSessionOptions {
   /** Working directory for the agent (default: process.cwd()) */
   cwd?: string;
-  /** Resume a persisted session by ID, unique ID prefix, file name, or path (default: new random session) */
+  /** Session ID for persistence (default: new random session) */
   sessionId?: string;
   /** Resume an existing session file path */
   resumeSession?: string;
   /** Override model (format: "provider/modelId") */
   model?: string;
+  /** Desktop uses exact to reject provider/model fallbacks; CLI defaults to compatible. */
+  modelResolution?: "compatible" | "exact";
   /** Override thinking level */
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   /** Run without persistent state (in-memory session) */
@@ -75,8 +82,25 @@ export interface CreateQdevBotSessionOptions {
   promptMode?: PromptMode;
   /** Agent profile (default: measurement). Coding profile swaps in implement-and-verify guidance. */
   profile?: Profile;
+  /** Standalone main exposes only instrMCP, Station onboarding, and safety validation. */
+  surface?: "standalone" | "full";
   /** Optional trace emitter — receives doom_loop_detected and reflection_injected events. */
   trace?: TraceEmitter;
+  /** Desktop-scoped InstrMCP endpoint override; never persisted to user config. */
+  instrMcpConfig?: MCPServerConfig;
+  /**
+   * Desktop-owned, health-verified InstrMCP adapter. When supplied, the Agent
+   * borrows the existing control connection instead of opening a second MCP
+   * Session against the same Jupyter kernel.
+   */
+  instrMcpAdapter?: InstrMCPAdapter;
+  /**
+   * Instrument access policy. CLI keeps `configured`; Desktop uses `disabled`
+   * until its Station health gate passes, then `required` with a frozen endpoint.
+   */
+  instrumentAccess?: "configured" | "disabled" | "required";
+  /** Enable the preloaded live Dashboard publisher in Desktop control kernels. */
+  desktopObservability?: boolean;
 }
 
 export interface ContextUsageInfo {
@@ -97,6 +121,8 @@ export interface QdevBotSession {
   bgSignal: BackgroundSignal | null;
   /** Todo manager for the session todo list. */
   todoManager: TodoManager;
+  /** Filesystem-backed categorized memory for live surface status. */
+  memoryManager: MemoryManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
   /** Loop mode controller (Spec 1) — runs the continuation driver for /loop. */
@@ -119,6 +145,26 @@ export interface QdevBotSession {
   trace?: TraceEmitter;
 }
 
+/** Resolve a persisted Pi-Agent session ID to its JSONL file. */
+export async function resolveSessionFileById(sessionId: string, cwd: string): Promise<string> {
+  const normalizedId = sessionId.trim();
+  if (!normalizedId) throw new Error("Session ID must be non-empty.");
+
+  const sessionsDir = getSessionsDir();
+  const matches = (await SessionManager.list(cwd, sessionsDir))
+    .filter((session) => session.id === normalizedId);
+  if (matches.length === 0) {
+    throw new Error(
+      `Session '${normalizedId}' was not found in ${sessionsDir}. ` +
+      "Use a session ID from an existing ~/.qdevbot/sessions/*.jsonl file.",
+    );
+  }
+  if (matches.length > 1) {
+    throw new Error(`Session ID '${normalizedId}' is ambiguous in ${sessionsDir}.`);
+  }
+  return matches[0].path;
+}
+
 /**
  * Create a qdevBot agent session with direct AgentSession construction.
  * Uses baseToolsOverride to replace Pi's default tools,
@@ -130,6 +176,7 @@ export async function createQdevBotSession(
   const cwd = opts.cwd || process.cwd();
   const agentDir = getQdevBotDir();
   const config = loadConfig();
+  const standalone = opts.surface === "standalone";
   const mode = opts.promptMode ?? PromptMode.Full;
   const compactionConfig = resolveCompactionConfig(config.compaction);
 
@@ -146,11 +193,8 @@ export async function createQdevBotSession(
   } else if (opts.resumeSession) {
     sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir());
   } else if (opts.sessionId) {
-    const sessionsDir = getSessionsDir();
-    sessionManager = SessionManager.open(
-      resolveSessionFile(opts.sessionId, sessionsDir),
-      sessionsDir
-    );
+    const sessionFile = await resolveSessionFileById(opts.sessionId, cwd);
+    sessionManager = SessionManager.open(sessionFile, getSessionsDir());
   } else {
     sessionManager = SessionManager.create(cwd, getSessionsDir());
   }
@@ -170,28 +214,47 @@ export async function createQdevBotSession(
     ? ModelRegistry.inMemory(authStorage)
     : ModelRegistry.create(authStorage, `${agentDir}/models.json`);
 
+  const modelRef = opts.model || config.agent.defaultModel;
+  const { provider, modelId } = parseModelRef(modelRef);
+  const resolvedProviderKeys = new Map<string, string>();
   for (const [providerName, providerConfig] of Object.entries(
     config.models.providers
   )) {
+    let apiKey: string | undefined;
+    try {
+      apiKey = resolveProviderApiKey(providerName, providerConfig);
+    } catch (error) {
+      if (providerName === provider) throw error;
+      continue;
+    }
+    if (apiKey) resolvedProviderKeys.set(providerName, apiKey);
     modelRegistry.registerProvider(providerName, {
       baseUrl: providerConfig.baseUrl,
-      apiKey: providerConfig.apiKey,
+      apiKey,
       api: providerConfig.api as "anthropic-messages",
       models: providerConfig.models,
     });
-    if (providerConfig.apiKey) {
-      authStorage.setRuntimeApiKey(providerName, providerConfig.apiKey);
-    }
   }
 
+  const configApiKeyResolver = async (_prov: string): Promise<string | undefined> => {
+    const exact = resolvedProviderKeys.get(_prov);
+    if (exact) return exact;
+    return resolvedProviderKeys.values().next().value;
+  };
+
   // --- Resolve model from config providers first (correct baseUrl + apiKey) ---
-  const modelRef = opts.model || config.agent.defaultModel;
-  const { provider, modelId } = parseModelRef(modelRef);
-  let model = resolveModelFromConfig(modelRegistry, config, provider, modelId);
+  const modelResolution = opts.modelResolution ?? "compatible";
+  let model = resolveModelFromConfig(modelRegistry, config, provider, modelId, modelResolution);
+  if (modelResolution === "exact" && !model) {
+    throw new Error(`Exact model ${provider}/${modelId} is not configured and available; fallback is disabled for Desktop Sessions.`);
+  }
 
   // Ensure authStorage has the API key for the model's provider name
   if (model && !authStorage.hasAuth(model.provider)) {
-    const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
+    if (modelResolution === "exact") {
+      throw new Error(`Exact model provider ${model.provider} has no configured credential; cross-provider credential fallback is disabled.`);
+    }
+    const firstKey = await configApiKeyResolver(model.provider);
     if (firstKey) {
       authStorage.setRuntimeApiKey(model.provider, firstKey);
     }
@@ -199,13 +262,33 @@ export async function createQdevBotSession(
 
   // --- InstrMCP Adapter (eager connection) ---
   let instrMCPAdapter: InstrMCPAdapter | null = null;
-  const mcpConfig = config.mcp?.instrMCP;
-  if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
-    instrMCPAdapter = new InstrMCPAdapter(mcpConfig);
+  const instrumentAccess = opts.instrumentAccess ?? "configured";
+  if (instrumentAccess === "required" && !opts.instrMcpConfig && !opts.instrMcpAdapter) {
+    throw new Error("Instrument access is required but no health-verified Desktop InstrMCP endpoint was provided.");
+  }
+  const mcpConfig = instrumentAccess === "disabled"
+    ? undefined
+    : opts.instrMcpConfig ?? (instrumentAccess === "configured" ? config.mcp?.instrMCP : undefined);
+  const borrowedInstrMCPAdapter = opts.instrMcpAdapter !== undefined;
+  if (opts.instrMcpAdapter) {
+    if (!opts.instrMcpAdapter.isConnected()) {
+      throw new Error("The health-verified Desktop InstrMCP connection is no longer active.");
+    }
+    instrMCPAdapter = opts.instrMcpAdapter;
+  } else if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
+    instrMCPAdapter = new InstrMCPAdapter(mcpConfig, {
+      additionalDisabledTools: instrumentAccess === "required"
+        ? DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS
+        : undefined,
+    });
     try {
       await instrMCPAdapter.connect();
     } catch (err: any) {
-      // Log warning but don't crash — degrade gracefully
+      if (instrumentAccess === "required") {
+        await instrMCPAdapter.disconnect().catch(() => {});
+        throw new Error(`Health-verified InstrMCP endpoint could not be attached to the Desktop Agent: ${err.message}`);
+      }
+      // CLI configured mode retains its existing offline degradation.
       console.error(`instrMCP: ${err.message}`);
     }
   }
@@ -221,7 +304,7 @@ export async function createQdevBotSession(
   let bgSignal: BackgroundSignal | null = null;
   let bgConfig: import("./tools/index.js").BackgroundWrapConfig | undefined;
 
-  if (bgSettings.enabled) {
+  if (!standalone && bgSettings.enabled) {
     bgManager = new BackgroundTaskManager();
     bgSignal = new BackgroundSignal();
     bgConfig = {
@@ -229,34 +312,29 @@ export async function createQdevBotSession(
       signal: bgSignal,
       instrMcpTimeoutMs: bgSettings.instrMcpTimeoutMs,
       bashTimeoutMs: bgSettings.bashTimeoutMs,
+      delegateTimeoutMs: bgSettings.delegateTimeoutMs,
       enabled: true,
     };
   }
-
-  // --- API key resolver (shared by parent Agent and SubagentRunner) ---
-  const configApiKeyResolver = async (_prov: string): Promise<string | undefined> => {
-    // Exact provider name match
-    const exact = config.models.providers[_prov];
-    if (exact?.apiKey) return exact.apiKey;
-    // Fallback: return first available API key from any configured provider
-    for (const pc of Object.values(config.models.providers)) {
-      if (pc.apiKey) return pc.apiKey;
-    }
-    return undefined;
-  };
 
   // --- Build our tools ---
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
   let workspaceIndexer: WorkspaceIndexer | null = null;
-  try {
-    workspaceIndexer = new WorkspaceIndexer(workspaceDir, opts.trace);
-  } catch (err: any) {
-    console.warn(`[retrieval] indexer unavailable: ${err.message}`);
+  if (!standalone) {
+    try {
+      workspaceIndexer = new WorkspaceIndexer(workspaceDir, opts.trace);
+    } catch (err: any) {
+      console.warn(`[retrieval] indexer unavailable: ${err.message}`);
+    }
   }
   const planning = createPlanningSystem({
     workspaceDir,
     config: { pendingReminderEnabled: true },
+    persistence: opts.ephemeral ? undefined : {
+      sessionId: sessionManager.getSessionId(),
+      todosDir: join(agentDir, "todos"),
+    },
   });
   const todoManager = planning.manager;
 
@@ -264,13 +342,16 @@ export async function createQdevBotSession(
   const subagentConfig = resolveSubagentConfig(config);
   let subagentRunner: SubagentRunner | null = null;
   let delegateOrchestrator: import("./subagent/orchestrator.js").DelegateOrchestrator | null = null;
-  if (subagentConfig.enabled) {
+  if (!standalone && subagentConfig.enabled) {
     subagentRunner = new SubagentRunner({
       config,
       subagentConfig,
       workspaceDir,
       parentAdapter: instrMCPAdapter,
-      mcpConfig: config.mcp?.instrMCP,
+      // Desktop control Sessions must not create another MCP connection from
+      // an own-readwrite subagent. They inherit the same reviewed parent
+      // adapter instead.
+      mcpConfig: instrumentAccess === "disabled" || borrowedInstrMCPAdapter ? undefined : mcpConfig,
       memoryManager,
       indexer: workspaceIndexer,
       modelRegistry,
@@ -285,7 +366,9 @@ export async function createQdevBotSession(
   const toolsConfig = resolveToolsConfig({ ...config, profile });
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
-  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
+  const baseToolsOverride = standalone
+    ? {}
+    : createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
 
   // Loop + goal mode controllers (Spec 1 + 2) — created before the session so
   // their tools (end_loop / update_goal) can be registered; the session is
@@ -301,8 +384,10 @@ export async function createQdevBotSession(
     recapConfig: resolveRecapConfig(config),
   });
 
-  const customTools = [
-    ...createCustomTools(
+  const customTools = standalone
+    ? createStandaloneTools(instrMCPAdapter)
+    : [
+      ...createCustomTools(
       cwd,
       toolsConfig,
       hooksConfig,
@@ -315,15 +400,18 @@ export async function createQdevBotSession(
       subagentRunner?.getRoles() ?? null,
       planning.tools,
       opts.trace,
+      instrumentAccess !== "disabled",
     ),
-    ...loopController.tools,
-    ...goalController.tools,
-  ];
-  const activeToolNames = Object.keys(baseToolsOverride);
+      ...loopController.tools,
+      ...goalController.tools,
+    ];
+  const activeToolNames = standalone
+    ? customTools.map((tool) => tool.name)
+    : Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
 
-  const systemPrompt = buildQdevBotSystemPrompt({
+  const promptContext = {
     mode,
     workspaceDir,
     activeTools: activeToolNames,
@@ -334,7 +422,11 @@ export async function createQdevBotSession(
     disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
     hasDelegate: subagentRunner !== null,
     profile,
-  });
+    desktopObservability: opts.desktopObservability,
+  };
+  const systemPrompt = standalone
+    ? buildStandaloneSystemPrompt(promptContext)
+    : buildQdevBotSystemPrompt(promptContext);
 
   // --- Resource Loader (injects our prompt) ---
   const resourceLoader = new DefaultResourceLoader({
@@ -342,10 +434,10 @@ export async function createQdevBotSession(
     agentDir,
     settingsManager,
     systemPrompt,
-    noExtensions: opts.ephemeral,
+    noExtensions: standalone || opts.ephemeral,
     noSkills: true, // Skills loaded via workspace context
-    noPromptTemplates: opts.ephemeral,
-    noThemes: opts.ephemeral,
+    noPromptTemplates: standalone || opts.ephemeral,
+    noThemes: standalone || opts.ephemeral,
   });
   await resourceLoader.reload();
 
@@ -364,7 +456,7 @@ export async function createQdevBotSession(
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
 
-  const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
+  const fullTransformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     // Phase 1: prune old large tool results
     const pruned = pruner(messages);
     // Phase 2: inject compaction state files
@@ -377,6 +469,9 @@ export async function createQdevBotSession(
     // doesn't contaminate auto-recall or pending-todos with off-topic text)
     return await doomLoop(withTodos);
   };
+  const transformContext = standalone
+    ? async (messages: AgentMessage[]): Promise<AgentMessage[]> => messages
+    : fullTransformContext;
 
   const agent = new Agent({
     initialState: {
@@ -386,6 +481,13 @@ export async function createQdevBotSession(
     convertToLlm,
     getApiKey: configApiKeyResolver,
     transformContext,
+    onPayload: opts.modelResolution === "exact" && model
+      ? (payload, requestModel) => preserveExactOpenAIThinking(payload, requestModel, {
+          provider: model.provider,
+          modelId: model.id,
+          thinkingLevel,
+        })
+      : undefined,
   });
 
   // --- AgentSession with our tools ---
@@ -398,6 +500,7 @@ export async function createQdevBotSession(
     settingsManager,
     modelRegistry,
     initialActiveToolNames: activeToolNames,
+    allowedToolNames: standalone ? activeToolNames : undefined,
     cwd,
   });
 
@@ -421,8 +524,7 @@ export async function createQdevBotSession(
     const result = await session.compact(instructions);
     // Extract structured state files from the compaction summary
     if (result?.summary) {
-      extractStateFiles(result.summary, workspaceDir);
-      planning.compaction.restore();
+      extractStateFiles(result.summary, workspaceDir, { includeLegacyTodos: false });
     }
   }
 
@@ -432,7 +534,7 @@ export async function createQdevBotSession(
     if (bgManager) bgManager.dispose();
     if (bgSignal) bgSignal.dispose();
     if (workspaceIndexer) workspaceIndexer.close();
-    if (instrMCPAdapter) {
+    if (instrMCPAdapter && !borrowedInstrMCPAdapter) {
       await instrMCPAdapter.disconnect();
     }
   }
@@ -446,6 +548,7 @@ export async function createQdevBotSession(
     bgManager,
     bgSignal,
     todoManager,
+    memoryManager,
     subagentRunner,
     loopController,
     goalController,
@@ -459,39 +562,6 @@ export async function createQdevBotSession(
   };
 }
 
-
-/**
- * Resolve a session reference (ID, unique ID prefix, file name, or path) to an
- * existing session file. Session files are named `<timestamp>_<sessionId>.jsonl`.
- * Throws when nothing matches — SessionManager.open() on a nonexistent path
- * would silently start a new session, which is exactly the bug this prevents
- * (issue #61: `--session <id>` created a new session instead of resuming).
- */
-export function resolveSessionFile(ref: string, sessionsDir: string): string {
-  const asPath = resolve(ref);
-  if (ref.endsWith(".jsonl") && existsSync(asPath)) return asPath;
-
-  const files = existsSync(sessionsDir)
-    ? readdirSync(sessionsDir).filter((f) => f.endsWith(".jsonl"))
-    : [];
-  const matches = files.filter((f) => {
-    if (f === ref) return true;
-    const id = f.slice(f.indexOf("_") + 1, -".jsonl".length);
-    return id.startsWith(ref);
-  });
-
-  if (matches.length === 0) {
-    throw new Error(
-      `Session "${ref}" not found in ${sessionsDir}. Pass a session ID, unique ID prefix, or session file path.`
-    );
-  }
-  if (matches.length > 1) {
-    throw new Error(
-      `Session "${ref}" is ambiguous (matches ${matches.join(", ")}). Use a longer prefix or the file name.`
-    );
-  }
-  return join(sessionsDir, matches[0]);
-}
 
 /**
  * Get path to the default workspace template bundled with the package.

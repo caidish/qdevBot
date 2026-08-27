@@ -6,14 +6,29 @@
 import { createHash } from "crypto";
 import type { Todo, TodoStatus, TodoEventListener, TodoWriteResult } from "./types.js";
 
+export interface TodoPersistence {
+  load(): Todo[];
+  save(todos: readonly Todo[]): void;
+}
+
 export class TodoManager {
   private _todos: Map<string, Todo> = new Map();
   private _listeners: TodoEventListener[] = [];
+  private _persistence: TodoPersistence | null = null;
   /** Hash of the last set we injected as a reminder. Mutated by pending-reminder transform. */
   private _lastInjectedHash: string | null = null;
 
   get lastInjectedHash(): string | null {
     return this._lastInjectedHash;
+  }
+
+  /** Attach once and synchronously restore before the owning Session is exposed. */
+  attachPersistence(persistence: TodoPersistence): void {
+    if (this._persistence) throw new Error("TodoManager: persistence is already attached.");
+    const restored = persistence.load();
+    this._todos = new Map(restored.map((todo) => [todo.content, { ...todo }]));
+    this._lastInjectedHash = null;
+    this._persistence = persistence;
   }
 
   /** Insert / update / cancel todos. Returns the full updated list. */
@@ -32,6 +47,7 @@ export class TodoManager {
   ): TodoWriteResult {
     const before = this.getAll();
     const beforeMap = new Map(before.map((t) => [t.content, t]));
+    const nextTodos = new Map(this._todos);
 
     const added: Todo[] = [];
     const updated: Array<{ prev: Todo; next: Todo }> = [];
@@ -41,7 +57,7 @@ export class TodoManager {
     for (const item of items) {
       if (item.status === "cancelled") {
         const prev = beforeMap.get(item.content);
-        if (prev && this._todos.delete(item.content)) {
+        if (prev && nextTodos.delete(item.content)) {
           removed.push(prev);
           changed = true;
         }
@@ -49,19 +65,24 @@ export class TodoManager {
         const prev = beforeMap.get(item.content);
         if (!prev) {
           const next: Todo = { content: item.content, status: item.status };
-          this._todos.set(item.content, next);
+          nextTodos.set(item.content, next);
           added.push(next);
           changed = true;
         } else if (prev.status !== item.status) {
           const next: Todo = { content: item.content, status: item.status };
-          this._todos.set(item.content, next);
+          nextTodos.set(item.content, next);
           updated.push({ prev, next });
           changed = true;
         }
       }
     }
 
-    if (changed) this._emit();
+    if (changed) {
+      const snapshot = [...nextTodos.values()];
+      this._persistence?.save(snapshot);
+      this._todos = nextTodos;
+      this._emit();
+    }
 
     const after = this.getAll();
     const noop = added.length === 0 && updated.length === 0 && removed.length === 0;
@@ -94,8 +115,9 @@ export class TodoManager {
 
   /** Replace the entire todo set (used after compaction restore). */
   replaceAll(todos: Todo[]): void {
-    this._todos.clear();
-    for (const t of todos) this._todos.set(t.content, t);
+    const nextTodos = new Map(todos.map((todo) => [todo.content, { ...todo }]));
+    this._persistence?.save([...nextTodos.values()]);
+    this._todos = nextTodos;
     this._lastInjectedHash = null;
     this._emit();
   }

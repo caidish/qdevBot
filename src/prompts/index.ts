@@ -14,6 +14,7 @@ import { buildReactionsSection } from "./sections/reactions.js";
 import { buildContextSection } from "./sections/context.js";
 import { buildSilentSection } from "./sections/silent.js";
 import { buildCodingProfileSection } from "./sections/coding-profile.js";
+export { buildStandaloneSystemPrompt } from "./standalone.js";
 
 /**
  * Build the complete qdevBot system prompt.
@@ -37,6 +38,7 @@ export function buildQdevBotSystemPrompt(ctx: PromptBuildContext): string {
     ctx.disabledTools,
     ctx.mcpToolSchemas,
     ctx.mcpInstrumentInventory,
+    ctx.desktopObservability,
   ));
 
   // 3.5. Coding profile (only when profile === "coding")

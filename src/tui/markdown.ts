@@ -8,7 +8,7 @@
  * - Replace `-` bullets with `•` for cleaner visual appearance
  */
 
-import { Markdown, type MarkdownTheme } from "@mariozechner/pi-tui";
+import { Markdown, type MarkdownTheme } from "@earendil-works/pi-tui";
 import chalk, { Chalk } from "chalk";
 import { highlight, supportsLanguage } from "cli-highlight";
 
