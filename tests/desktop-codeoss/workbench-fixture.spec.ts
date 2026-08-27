@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { Frame, Page } from "@playwright/test";
+import Database from "better-sqlite3";
 import { PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR, discoverPrimaryWorkbenchFrame } from "../desktop-release/support/frame-discovery.js";
 import { startHeldProviderEndpoint } from "../desktop-release/support/held-provider-endpoint.js";
 import { readIsolatedOperationLedger, terminalSafetyOperationsSince } from "../desktop-release/support/native-faults.js";
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../desktop-release/support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../desktop-release/support/tutorial-journey.js";
+import { suiteEnvironment } from "../desktop/suite-python.js";
 import { killPreparedExtensionHost, launchPreparedSecondary, test, expect } from "./support/prepared-codeoss.js";
 
 function cspDirectives(content: string): Map<string, string[]> {
@@ -207,6 +208,15 @@ function incomingResponseId(record: BridgeRecord): string | null {
 
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function powerShellLiteral(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function windowsPowerShellCommand(script: string): string {
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
 }
 
 function hasExactKeys(value: object, expected: readonly string[]): boolean {
@@ -426,9 +436,11 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     expect(extensionInjection.status).toBe(64);
     expect(extensionInjection.stderr).toContain("does not permit extension injection or mutation: --extensions-dir");
     await assertNormalMonacoIsInert(codeossWindow);
+    const modifier = process.platform === "win32" ? "Control" : "Meta";
     for (const sequence of [
-      ["F1"], ["Meta+Shift+P"], ["Meta+P"], ["Meta+B"], ["Meta+J"], ["Meta+Shift+E"], ["Meta+Shift+X"], ["Meta+O"],
-      ["Meta+K", "Meta+S"], ["Meta+K", "Meta+T"],
+      ["F1"], [`${modifier}+Shift+P`], [`${modifier}+P`], [`${modifier}+B`], [`${modifier}+J`],
+      [`${modifier}+Shift+E`], [`${modifier}+Shift+X`], [`${modifier}+O`],
+      [`${modifier}+K`, `${modifier}+S`], [`${modifier}+K`, `${modifier}+T`],
     ]) {
       await codeossWindow.keyboard.press("Escape");
       for (const key of sequence) await codeossWindow.keyboard.press(key);
@@ -449,11 +461,14 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     expect(menu.join("\n")).not.toMatch(/Open (?:File|Folder|Workspace)|Profiles|Extensions|Command Palette|Developer|Tasks|^Run$|^Go$|^View$/m);
     await expect(codeossWindow.locator('.monaco-workbench [title*="forbidden.txt"], .monaco-workbench [title*="forbidden.code-workspace"]')).toHaveCount(0);
     await expect(codeossWindow.locator(".monaco-workbench .editor-instance:visible, .monaco-workbench .welcomePage:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
-    const restoredKeys = execFileSync("/usr/bin/sqlite3", [
-      join(codeossHome, "user-data", "User", "globalStorage", "state.vscdb"),
-      "SELECT key FROM ItemTable WHERE key='qdevbot.primaryWorkbench.restore';",
-    ], { encoding: "utf8" }).trim();
-    expect(restoredKeys, "legacy qdevbot.workspace restore must be consumed rather than retained for stock restore").toBe("");
+    const state = new Database(join(codeossHome, "user-data", "User", "globalStorage", "state.vscdb"), { readonly: true });
+    try {
+      const restored = state.prepare("SELECT key FROM ItemTable WHERE key=?")
+        .get("qdevbot.primaryWorkbench.restore");
+      expect(restored, "legacy qdevbot.workspace restore must be consumed rather than retained for stock restore").toBeUndefined();
+    } finally {
+      state.close();
+    }
   });
 
   test("WB-FIX-BRIDGE-01 generates real attach/request/detach/stale-generation/priority-failure evidence without replay", async ({ codeossApp, codeossWindow, codeossHome }) => {
@@ -486,14 +501,14 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       await waitForSuccessfulResponse(records, attachedRequestId);
       expect(records.filter((record) => outgoingRequestId(record) === attachedRequestId)).toHaveLength(1);
 
-      const pythonPath = process.env.QDEVBOT_TEST_PYTHON ?? join(process.env.HOME ?? "", "anaconda3", "envs", "instrMCPdev", "bin", "python");
+      const environment = suiteEnvironment();
       const runtimeRequestId = `runner-runtime-${Date.now()}`;
       await postRunnerRequests(frame, [{
         schemaVersion: "1.0.0",
         requestId: runtimeRequestId,
         sessionId: null,
         method: "runtime.environment.select",
-        payload: { kind: "conda", path: dirname(dirname(pythonPath)) },
+        payload: environment,
       }]);
       await waitForSuccessfulResponse(records, runtimeRequestId);
       const canonicalBridgeProject = join(codeossHome, "bridge-project-real");
@@ -615,16 +630,33 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     const input = codeossWindow.locator(".monaco-workbench .terminal-outer-container .xterm textarea");
     await expect(input).toBeFocused();
     const firstEvidence = join(codeossHome, "terminal-first.txt");
-    await input.pressSequentially(`QDB_FIXTURE_PTY=preserved; printf '%s\\n%s\\n%s\\n' "$PWD" "\${QDEVBOT_CAPABILITY-unset}" "\${PYTHONPATH-unset}" > ${JSON.stringify(firstEvidence)}`);
+    if (process.platform === "win32") {
+      const script = [
+        "$values = @((Get-Location).Path,",
+        "  $(if (Test-Path Env:QDEVBOT_CAPABILITY) { 'set' } else { 'unset' }),",
+        "  $(if (Test-Path Env:PYTHONPATH) { 'set' } else { 'unset' }))",
+        `[IO.File]::WriteAllText(${powerShellLiteral(firstEvidence)}, ($values -join [Environment]::NewLine) + [Environment]::NewLine)`,
+      ].join(" ");
+      await input.pressSequentially(`set "QDB_FIXTURE_PTY=preserved" && ${windowsPowerShellCommand(script)}`);
+    } else {
+      await input.pressSequentially(`QDB_FIXTURE_PTY=preserved; printf '%s\\n%s\\n%s\\n' "$PWD" "\${QDEVBOT_CAPABILITY-unset}" "\${PYTHONPATH-unset}" > ${JSON.stringify(firstEvidence)}`);
+    }
     await input.press("Enter");
     await expect.poll(() => {
       try { return readFileSync(firstEvidence, "utf8"); } catch { return ""; }
-    }).toBe(`${realpathSync(join(codeossHome, "bridge-project-real"))}\nunset\nunset\n`);
+    }).toBe([
+      realpathSync(join(codeossHome, "bridge-project-real")),
+      "unset",
+      "unset",
+      "",
+    ].join(process.platform === "win32" ? "\r\n" : "\n"));
     await codeossWindow.locator("[data-qdevbot-terminal-back]").click();
     await assertNormalMonacoIsInert(codeossWindow);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
     const secondEvidence = join(codeossHome, "terminal-second.txt");
-    await input.pressSequentially(`printf %s \"$QDB_FIXTURE_PTY\" > ${JSON.stringify(secondEvidence)}`);
+    await input.pressSequentially(process.platform === "win32"
+      ? windowsPowerShellCommand(`[IO.File]::WriteAllText(${powerShellLiteral(secondEvidence)}, $env:QDB_FIXTURE_PTY)`)
+      : `printf %s \"$QDB_FIXTURE_PTY\" > ${JSON.stringify(secondEvidence)}`);
     await input.press("Enter");
     await expect.poll(() => {
       try { return readFileSync(secondEvidence, "utf8"); } catch { return ""; }

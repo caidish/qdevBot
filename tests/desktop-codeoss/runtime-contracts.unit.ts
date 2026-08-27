@@ -408,8 +408,12 @@ describe("prepared Code OSS native safety authority", () => {
       client?.dispose();
       if (previousHome === undefined) delete process.env.QDEVBOT_HOME;
       else process.env.QDEVBOT_HOME = previousHome;
-      server.close();
-      if (client) rmSync(client.socketPath, { force: true });
+      if (server.listening) {
+        await new Promise<void>((resolvePromise, rejectPromise) => server.close((error) => (
+          error ? rejectPromise(error) : resolvePromise()
+        )));
+      }
+      if (client && process.platform !== "win32") rmSync(client.socketPath, { force: true });
       rmSync(stateRoot, { recursive: true, force: true });
     }
   });

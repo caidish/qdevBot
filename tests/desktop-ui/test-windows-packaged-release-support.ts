@@ -63,6 +63,43 @@ describe("Windows packaged release evidence helpers", () => {
     expect(packaged).toMatch(/name: Execute cumulative packaged release gate[\s\S]*?OPENAI_API_KEY:/);
   });
 
+  it("builds and stages the pinned compiled Code OSS test host before the Windows L3 gate", () => {
+    const workflow = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");
+    const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const builder = readFileSync(new URL("../../desktop/shell/build-codeoss-test-host.mjs", import.meta.url), "utf8");
+    const fixture = readFileSync(new URL("../desktop-codeoss/support/prepared-codeoss.ts", import.meta.url), "utf8");
+    const unitFixture = readFileSync(new URL("../desktop-codeoss/runtime-contracts.unit.ts", import.meta.url), "utf8");
+    const workbenchFixture = readFileSync(new URL("../desktop-codeoss/workbench-fixture.spec.ts", import.meta.url), "utf8");
+    const prepareSource = readFileSync(new URL("../../desktop/shell/prepare.mjs", import.meta.url), "utf8");
+    const terminalFixture = readFileSync(new URL("../desktop-release/e2e/advanced-terminal.spec.ts", import.meta.url), "utf8");
+    const prepare = workflow.indexOf("npm run desktop:prepare");
+    const build = workflow.indexOf("npm run desktop:codeoss:test-host");
+    const stage = workflow.indexOf("npm run desktop:install-extension");
+    const gate = workflow.indexOf("npm run test:desktop:l3");
+    expect([prepare, build, stage, gate].every((index) => index >= 0)).toBe(true);
+    expect(prepare).toBeLessThan(build);
+    expect(build).toBeLessThan(stage);
+    expect(stage).toBeLessThan(gate);
+    expect(manifest.scripts["desktop:codeoss:test-host"]).toContain("node@20.18.0");
+    expect(builder).toContain('["compile-build-pr", "compile-client"]');
+    expect(builder).toContain("prepareNativeRuntime");
+    expect(builder).toContain("attestCompiled");
+    expect(fixture).toContain('join(tree, "node_modules", "electron", "dist", "electron.exe")');
+    expect(fixture).toContain("windowsProcessTable()");
+    expect(fixture).toContain('Database from "better-sqlite3"');
+    expect(fixture.indexOf("await app.close()")).toBeLessThan(fixture.indexOf("await stopPreparedSupervisor("));
+    expect(unitFixture).toContain('client && process.platform !== "win32"');
+    expect(workbenchFixture).toContain('process.platform === "win32" ? "Control" : "Meta"');
+    expect(workbenchFixture).toContain('import { suiteEnvironment } from "../desktop/suite-python.js"');
+    expect(workbenchFixture).toContain("const environment = suiteEnvironment()");
+    expect(prepareSource).toContain('"apply", "--unsafe-paths", "--whitespace=nowarn", patchPath');
+    expect(prepareSource).not.toContain('spawnSync("patch"');
+    expect(terminalFixture).toContain("windowsPowerShellCommand(");
+    expect(terminalFixture).toContain('set "QDB_PTY_MARKER=qdevbot-pty-preserved"');
+  });
+
   it("compiles both native x64 evidence readers with only in-box framework assemblies", () => {
     const environmentSource = fileURLToPath(new URL("../desktop-release/support/windows-process-environment.cs", import.meta.url));
     const frameSource = fileURLToPath(new URL("../desktop-release/support/windows-native-first-frame.cs", import.meta.url));

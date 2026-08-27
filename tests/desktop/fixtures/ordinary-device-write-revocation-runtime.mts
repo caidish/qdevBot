@@ -109,12 +109,15 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
     { timeout: 15_000 },
   );
 
-  await firstCell.click();
+  const marker = "# qdevbot exact frontend readiness marker";
   const activeCellSnapshot = page.waitForEvent("console", {
-    predicate: (message) => message.text().includes("MCP Active Cell Bridge: Sent snapshot"),
+    predicate: (message) => message.text().includes(`MCP Active Cell Bridge: Sent snapshot (${marker.length} chars)`),
     timeout: 30_000,
   });
-  await cells.nth(1).click();
+  const insertedCell = cells.nth(originalCellCount);
+  const insertedEditor = insertedCell.locator(".cm-content");
+  await insertedEditor.click();
+  await insertedEditor.fill(marker);
   await activeCellSnapshot;
 
   return async () => {

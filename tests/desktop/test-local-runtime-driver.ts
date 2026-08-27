@@ -2175,6 +2175,16 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(matchesActiveCellFrontendSnapshot(null)).toBe(false);
   });
 
+  it("cancels frontend attestation promptly when its control binding is removed", async () => {
+    const { driver, mcp, snapshot } = identityConsentRuntime({ startTimeoutMs: 5_000 });
+    const outcome = driver.waitForControlFrontend("control-kernel", snapshot.snapshotId, 1_000);
+    await vi.waitFor(() => expect(mcp.callUnfiltered).toHaveBeenCalled());
+
+    (driver as unknown as { mcp: null }).mcp = null;
+
+    await expect(outcome).rejects.toThrow(/attestation was cancelled.*runtime changed/i);
+  });
+
   it("binds notebook-save evidence to the exact request and Experiment path", () => {
     const requestId = "a".repeat(64);
     const notebookPath = "experiments/exp-1/experiment.ipynb";
@@ -4576,6 +4586,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
     expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
     expect(startup).toContain("register_target('mcp:toolbar_control', __qdb_toolbar_control)");
+    expect(startup).toContain("def __qdb_fsync_parent(path):\n    if os.name == 'nt':\n        return");
     const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");
     const classEnd = startup.indexOf("def __qdb_install_station_owned_virtual_bridge():");
     expect(startup).toContain("def _qdb_virtual_state_request(method, instrument, parameter, value=None):");

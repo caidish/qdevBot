@@ -18,6 +18,7 @@
     "desktop:build": "vite build desktop/webview",
     "desktop:typecheck": "tsc -p desktop/webview/tsconfig.json",
     "desktop:prepare": "node desktop/shell/prepare.mjs",
+    "desktop:codeoss:test-host": "npx --yes node@20.18.0 desktop/shell/build-codeoss-test-host.mjs",
     "desktop:prepare-native": "node desktop/shell/prepare-native.mjs",
     "desktop:attest-compiled": "node desktop/shell/attest-compiled.mjs",
     "desktop:install-extension": "npm run build && npm run desktop:ext:build && npm run desktop:build && node desktop/shell/install-extension.mjs",

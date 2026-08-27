@@ -27,6 +27,11 @@ function powerShellLiteral(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
+function windowsPowerShellCommand(script: string): string {
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+}
+
 test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
   test("WB-PKG-TERM-01 shows only the real integrated Terminal with outer Back and native safety", async ({ appWindow, qdevbotWebview, releaseHome }) => {
     await ensureActiveTutorialControl(qdevbotWebview);
@@ -57,9 +62,9 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
 
     const pwdProof = join(projectRoot, ".qdevbot", "terminal-pwd.txt");
     await runTerminalCommand(appWindow, process.platform === "win32"
-      ? `[IO.File]::WriteAllText(${powerShellLiteral(pwdProof)}, (Get-Location).Path + [Environment]::NewLine)`
+      ? windowsPowerShellCommand(`[IO.File]::WriteAllText(${powerShellLiteral(pwdProof)}, (Get-Location).Path + [Environment]::NewLine)`)
       : `/bin/pwd > ${JSON.stringify(pwdProof)}`);
-    await expectFile(pwdProof, `${projectRoot}\n`);
+    await expectFile(pwdProof, `${projectRoot}${process.platform === "win32" ? "\r\n" : "\n"}`);
     expect(projectRoot).not.toBe("/");
     expect(projectRoot).not.toBe(releaseHome);
     expect(projectRoot).not.toMatch(/\.qdevbot\/workspace(?:\/|$)/);
@@ -75,7 +80,7 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     const environmentProof = join(projectRoot, ".qdevbot", "terminal-environment.txt");
     const secretNames = "API_KEY|BASE_URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|PASSWORD|PASSPHRASE|PRIVATE_KEY|PFX|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE|QDEVBOT_HOST_CAPABILITY";
     if (process.platform === "win32") {
-      await runTerminalCommand(appWindow, `$matches = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match ${powerShellLiteral(secretNames)} }); [IO.File]::WriteAllText(${powerShellLiteral(environmentProof)}, ($matches -join [Environment]::NewLine))`);
+      await runTerminalCommand(appWindow, windowsPowerShellCommand(`$matches = @([Environment]::GetEnvironmentVariables().Keys | Where-Object { $_ -match ${powerShellLiteral(secretNames)} }); [IO.File]::WriteAllText(${powerShellLiteral(environmentProof)}, ($matches -join [Environment]::NewLine))`));
     } else {
       const environmentProbe = Buffer.from(
         `/usr/bin/env | /usr/bin/cut -d= -f1 | /usr/bin/grep -E '${secretNames}' > ${JSON.stringify(environmentProof)} || true`,
@@ -86,7 +91,7 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
 
     const markerSetProof = join(projectRoot, ".qdevbot", "terminal-marker-set.txt");
     await runTerminalCommand(appWindow, process.platform === "win32"
-      ? `$env:QDB_PTY_MARKER = 'qdevbot-pty-preserved'; [IO.File]::WriteAllText(${powerShellLiteral(markerSetProof)}, '')`
+      ? `set "QDB_PTY_MARKER=qdevbot-pty-preserved" && ${windowsPowerShellCommand(`[IO.File]::WriteAllText(${powerShellLiteral(markerSetProof)}, '')`)}`
       : `QDB_PTY_MARKER=qdevbot-pty-preserved; : > ${JSON.stringify(markerSetProof)}`);
     await expectFile(markerSetProof, "");
     await appWindow.locator("[data-qdevbot-terminal-back]").click();
@@ -97,7 +102,7 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
     const markerReadProof = join(projectRoot, ".qdevbot", "terminal-marker-read.txt");
     await runTerminalCommand(appWindow, process.platform === "win32"
-      ? `[IO.File]::WriteAllText(${powerShellLiteral(markerReadProof)}, $env:QDB_PTY_MARKER)`
+      ? windowsPowerShellCommand(`[IO.File]::WriteAllText(${powerShellLiteral(markerReadProof)}, $env:QDB_PTY_MARKER)`)
       : `/usr/bin/printf '%s' \"$QDB_PTY_MARKER\" > ${JSON.stringify(markerReadProof)}`);
     await expectFile(markerReadProof, "qdevbot-pty-preserved");
     await appWindow.locator("[data-qdevbot-terminal-back]").click();

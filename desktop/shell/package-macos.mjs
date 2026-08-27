@@ -61,7 +61,7 @@ function within(root, candidate) {
   return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep);
 }
 
-function validatePreparedInputs(options) {
+export function validatePreparedInputs(options) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
   const pinPath = options.pinPath ?? join(repoRoot, "desktop", "shell", "UPSTREAM.json");
@@ -114,7 +114,7 @@ function validatePreparedInputs(options) {
 // default where none was chosen.
 const BUILD_HEAP_MB = 8192;
 
-function defaultBuild({ gulpPath, tasks, tree, environment }) {
+export function defaultBuild({ gulpPath, tasks, tree, environment }) {
   // Forward slashes: Node treats a backslash inside a quoted NODE_OPTIONS
   // value as an escape, so a Windows path silently loses its separators.
   const shim = fileURLToPath(new URL("./build-emfile-shim.cjs", import.meta.url)).replace(/\\/g, "/");
@@ -131,7 +131,7 @@ function defaultBuild({ gulpPath, tasks, tree, environment }) {
   }
 }
 
-function verifyExtensionTypeIsolation(tree) {
+export function verifyExtensionTypeIsolation(tree) {
   const compiler = join(tree, "node_modules", "typescript", "bin", "tsc");
   const config = join(tree, "extensions", "ipynb", "tsconfig.json");
   if (!existsSync(compiler) || !existsSync(config)) {
@@ -144,7 +144,7 @@ function verifyExtensionTypeIsolation(tree) {
   });
 }
 
-function verifyBuildNodeVersion(tree) {
+export function verifyBuildNodeVersion(tree) {
   const required = readFileSync(join(tree, ".nvmrc"), "utf8").trim();
   const observed = process.version.replace(/^v/, "");
   if (!/^\d+\.\d+\.\d+$/.test(required) || observed !== required) {
@@ -152,7 +152,7 @@ function verifyBuildNodeVersion(tree) {
   }
 }
 
-function ensurePreparedDependencies(tree, allowInstall) {
+export function ensurePreparedDependencies(tree, allowInstall) {
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
   const gulpPath = existsSync(directGulpPath) ? directGulpPath : shimGulpPath;

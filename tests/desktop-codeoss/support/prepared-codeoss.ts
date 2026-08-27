@@ -3,11 +3,13 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, r
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
+import Database from "better-sqlite3";
 // Packaging utilities are intentionally plain ESM and do not emit declarations.
 // @ts-expect-error verified production ESM helper
 import { preparedSourceSha256, sha256File, sha256Text } from "../../../desktop/shell/integrity.mjs";
 import { type PreparedStamp, verifyPreparedCompiledOutputs } from "./prepared-integrity.js";
 import { fileURLToPath } from "node:url";
+import { windowsCurrentUserSid, windowsProcessTable } from "../../desktop-release/support/windows-shell.js";
 
 const EXPECTED_PATCHES = [
   "0001-qdevbot-build-info.patch",
@@ -119,25 +121,53 @@ export function realPreparedTree(): string {
   return tree;
 }
 
+type PreparedProcessRow = { pid: number; ppid: number; owner: string; command: string };
+
+function preparedProcessRows(): PreparedProcessRow[] {
+  if (process.platform === "win32") {
+    return windowsProcessTable().map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      owner: row.sid,
+      command: row.command,
+    }));
+  }
+  return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), owner: match[3], command: match[4] }] : [];
+  });
+}
+
+function preparedProcessOwner(): string {
+  if (process.platform === "win32") return windowsCurrentUserSid();
+  return String(typeof process.getuid === "function" ? process.getuid() : -1);
+}
+
+function processExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export function killPreparedExtensionHost(app: ElectronApplication): number {
   const rootPid = app.process().pid;
   if (!rootPid) throw new Error("Prepared Code OSS application PID is unavailable");
-  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8" }).split("\n").flatMap((line) => {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\s\S]+)$/);
-    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), command: match[4] }] : [];
-  });
+  const rows = preparedProcessRows();
   const descendants = new Set([rootPid]);
   for (;;) {
     const next = rows.filter((row) => descendants.has(row.ppid) && !descendants.has(row.pid));
     if (next.length === 0) break;
     for (const row of next) descendants.add(row.pid);
   }
-  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const owner = preparedProcessOwner();
   const targets = rows.filter((row) => (
     descendants.has(row.pid)
-    && row.uid === uid
-    && /Helper \(Plugin\)|extensionHostProcess/i.test(row.command)
-    && !/adapter\/cli\.js\s+--mode\s+desktop-supervisor(?:\s|$)/.test(row.command)
+    && row.owner === owner
+    && /Helper \(Plugin\)|extensionHostProcess|--type=extensionHost/i.test(row.command)
+    && !/adapter[\\/]cli\.js\s+--mode\s+desktop-supervisor(?:\s|$)/i.test(row.command)
   ));
   if (targets.length !== 1) throw new Error(`Expected one prepared Code OSS extension host, found ${targets.length}`);
   process.kill(targets[0].pid, "SIGKILL");
@@ -172,23 +202,31 @@ async function stopPreparedSupervisor(tree: string, home: string): Promise<void>
   const pid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
   if (!Number.isSafeInteger(pid) || pid < 2) throw new Error("Prepared supervisor PID evidence is invalid");
   const expectedEntrypoint = join(tree, "extensions", "qdevbot-desktop", "adapter", "cli.js");
-  const uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  const owner = preparedProcessOwner();
   const exactProcessStillExists = (): boolean => {
-    const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "uid=,command="], { encoding: "utf8" });
-    if (result.status !== 0 || !result.stdout.trim()) return false;
-    const match = result.stdout.trim().match(/^(\d+)\s+([\s\S]+)$/);
-    return Boolean(match && Number(match[1]) === uid && match[2].includes(expectedEntrypoint) && /--mode\s+desktop-supervisor(?:\s|$)/.test(match[2]));
+    const row = preparedProcessRows().find((candidate) => candidate.pid === pid);
+    return Boolean(
+      row
+      && row.owner === owner
+      && row.command.toLowerCase().includes(expectedEntrypoint.toLowerCase())
+      && /--mode\s+desktop-supervisor(?:\s|$)/i.test(row.command),
+    );
   };
   if (!exactProcessStillExists()) throw new Error("Prepared supervisor PID no longer identifies the isolated fixture process");
   process.kill(pid, "SIGTERM");
-  for (let attempt = 0; attempt < 40 && exactProcessStillExists(); attempt += 1) {
+  for (let attempt = 0; attempt < 40 && processExists(pid); attempt += 1) {
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
   }
-  if (exactProcessStillExists()) process.kill(pid, "SIGKILL");
+  if (processExists(pid)) {
+    if (!exactProcessStillExists()) throw new Error("Prepared supervisor PID identity changed before forced cleanup");
+    process.kill(pid, "SIGKILL");
+  }
 }
 
 function electronExecutable(tree: string): string {
-  const executable = realpathSync(join(tree, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron"));
+  const executable = realpathSync(process.platform === "win32"
+    ? join(tree, "node_modules", "electron", "dist", "electron.exe")
+    : join(tree, "node_modules", "electron", "dist", "Electron.app", "Contents", "MacOS", "Electron"));
   accessSync(executable, constants.X_OK);
   return executable;
 }
@@ -199,17 +237,26 @@ function preparedEnvironment(tree: string, home: string): Record<string, string>
     && !/(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL)/i.test(name)
     && !/^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/.test(name)
   ))) as Record<string, string>;
-  return {
+  const isolated = {
     ...environment,
     HOME: home,
     TMPDIR: join(home, "tmp"),
-    SHELL: "/bin/zsh",
-    PYTHONPATH: "/qdevbot-loader-canary-must-not-reach-terminal",
+    PYTHONPATH: join(home, "qdevbot-loader-canary-must-not-reach-terminal"),
     QDEVBOT_CAPABILITY: "qdevbot-secret-canary-must-not-reach-terminal",
     VSCODE_DEV: "1",
     VSCODE_CWD: tree,
     QDEVBOT_HOME: join(home, ".qdevbot"),
   };
+  return process.platform === "win32"
+    ? {
+        ...isolated,
+        USERPROFILE: home,
+        APPDATA: join(home, "AppData", "Roaming"),
+        LOCALAPPDATA: join(home, "AppData", "Local"),
+        TEMP: join(home, "tmp"),
+        TMP: join(home, "tmp"),
+      }
+    : { ...isolated, SHELL: "/bin/zsh" };
 }
 
 export function launchPreparedSecondary(tree: string, home: string, args: string[]): {
@@ -236,17 +283,27 @@ function seedPreparedRestoreAndArgvCorpus(home: string): void {
   const globalStorage = join(userData, "User", "globalStorage");
   mkdirSync(globalStorage, { recursive: true, mode: 0o700 });
   const database = join(globalStorage, "state.vscdb");
-  execFileSync("/usr/bin/sqlite3", [database], {
-    input: [
-      "CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
-      "INSERT INTO ItemTable(key,value) VALUES('memento/workbench.parts.editor','{\"editors\":[{\"typeId\":\"qdevbot.workspace\",\"resource\":\"qdevbot://workspace\"},{\"typeId\":\"workbench.editors.textResourceEditorInput\",\"resource\":\"file:///tmp/qdevbot-stock.txt\"}]}');",
-      "INSERT INTO ItemTable(key,value) VALUES('workbench.panel.pinnedPanels','[{\"id\":\"workbench.panel.terminal\"}]');",
-      "INSERT INTO ItemTable(key,value) VALUES('workbench.activity.pinnedViewlets2','[{\"id\":\"workbench.view.explorer\"},{\"id\":\"workbench.view.extensions\"}]');",
-      "INSERT INTO ItemTable(key,value) VALUES('qdevbot.primaryWorkbench.restore','{\"projectId\":\"missing-project\",\"experimentId\":\"legacy-experiment\",\"sessionId\":\"legacy-session\"}');",
-    ].join("\n"),
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const state = new Database(database);
+  try {
+    state.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    const insert = state.prepare("INSERT INTO ItemTable(key,value) VALUES(?, ?)");
+    insert.run("memento/workbench.parts.editor", JSON.stringify({ editors: [
+      { typeId: "qdevbot.workspace", resource: "qdevbot://workspace" },
+      { typeId: "workbench.editors.textResourceEditorInput", resource: "file:///tmp/qdevbot-stock.txt" },
+    ] }));
+    insert.run("workbench.panel.pinnedPanels", JSON.stringify([{ id: "workbench.panel.terminal" }]));
+    insert.run("workbench.activity.pinnedViewlets2", JSON.stringify([
+      { id: "workbench.view.explorer" },
+      { id: "workbench.view.extensions" },
+    ]));
+    insert.run("qdevbot.primaryWorkbench.restore", JSON.stringify({
+      projectId: "missing-project",
+      experimentId: "legacy-experiment",
+      sessionId: "legacy-session",
+    }));
+  } finally {
+    state.close();
+  }
   const corpus = join(home, "argv-corpus");
   mkdirSync(corpus, { recursive: true, mode: 0o700 });
   writeFileSync(join(corpus, "forbidden.txt"), "stock argv must not open\n", { mode: 0o600 });
@@ -295,8 +352,8 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
       await use(app);
     } finally {
-      await stopPreparedSupervisor(preparedTree, codeossHome);
       await app.close().catch(() => undefined);
+      await stopPreparedSupervisor(preparedTree, codeossHome);
     }
   }, { scope: "worker" }],
   codeossWindow: async ({ codeossApp }, use) => {

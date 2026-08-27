@@ -196,34 +196,25 @@ function applyPatches(extractDir, entries) {
       }
       return [path, { kind, preimageSha256: sha256FileSync(absolute) }];
     }));
-    const result = process.platform === "win32"
-      // Git for Windows ships core.autocrlf=true in its system config, and
-      // `git apply` honours it even outside a repository: every patched file is
-      // rewritten with CRLF. That breaks the next patch in the queue, whose
-      // preimage is LF, and it would silently change preparedSourceSha256 so the
-      // Windows prepared tree could never match the macOS one. Pin the
-      // conversion off so the applied bytes are identical on both platforms.
-      ? spawnSync("git", [
-          "-c", "core.autocrlf=false",
-          "-c", "core.eol=lf",
-          "-c", "core.safecrlf=false",
-          "apply", "--unsafe-paths", "--whitespace=nowarn", patchPath,
-        ], {
-          cwd: extractDir,
-          env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(extractDir) },
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        })
-      : spawnSync("patch", ["-p1", "-d", extractDir, "-i", patchPath, "--fuzz=0", "--no-backup-if-mismatch"], {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+    // Use one patch engine on every host. GNU patch 2.8 rejects the exact
+    // webviewElement hunk that git apply accepts on Windows, despite the
+    // audited preimage check above matching every line. Pin line-ending
+    // conversion off so prepared bytes remain identical on all platforms.
+    const result = spawnSync("git", [
+      "-c", "core.autocrlf=false",
+      "-c", "core.eol=lf",
+      "-c", "core.safecrlf=false",
+      "apply", "--unsafe-paths", "--whitespace=nowarn", patchPath,
+    ], {
+      cwd: extractDir,
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(extractDir) },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
     if (result.status !== 0) throw new Error(`Patch ${entry} failed:\n${output.trim()}`);
-    // GNU patch reports a shifted hunk; `git apply` applies one silently. This
-    // guard therefore only fires on the POSIX branch, and verifyPatchHunkLocations
-    // above is what actually enforces exact placement on both. Do not remove that
-    // pre-check on the assumption that this line covers Windows.
+    // git apply accepts a shifted hunk silently, so verifyPatchHunkLocations
+    // above is what enforces exact placement before this mutation.
     if (/offset\s+[+-]?\d+\s+lines?/i.test(output)) throw new Error(`Patch ${entry} applied with an offset; refusing prepared tree.`);
     evidence[entry] = Object.fromEntries(files.map(({ path, kind }) => {
       const absolute = join(extractDir, path);

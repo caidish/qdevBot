@@ -1968,6 +1968,8 @@ export function writeKernelSpec(
     "    finally:",
     "        os.close(descriptor)",
     "def __qdb_fsync_parent(path):",
+    "    if os.name == 'nt':",
+    "        return",
     "    descriptor = os.open(os.path.dirname(path), os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))",
     "    try:",
     "        os.fsync(descriptor)",
@@ -3792,11 +3794,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     stationSnapshotId: string,
     timeoutMs = this.startTimeoutMs,
   ): Promise<"attested" | "safety-only"> {
+    const binding = this.controlBinding;
+    const mcp = this.mcp;
     if (
-      !this.controlBinding
-      || this.controlBinding.kernelId !== kernelId
-      || this.controlBinding.snapshotId !== stationSnapshotId
-      || !this.mcp
+      !binding
+      || binding.kernelId !== kernelId
+      || binding.snapshotId !== stationSnapshotId
+      || !mcp
     ) {
       throw new Error("Consent frontend attestation does not match the active control kernel and frozen Station snapshot.");
     }
@@ -3810,17 +3814,23 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const deadline = Date.now() + (mayUseSafetyOnlyControl
       ? Math.min(timeoutMs, 2_000)
       : timeoutMs);
+    const assertBindingActive = (): void => {
+      if (this.controlBinding !== binding || this.mcp !== mcp) {
+        throw new Error("Consent frontend attestation was cancelled because the active control runtime changed.");
+      }
+    };
     let lastError: unknown;
     while (Date.now() < deadline) {
+      assertBindingActive();
       try {
-        const frontend = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_variable", {
+        const frontend = unwrapMCPResult(await mcp.callUnfiltered("notebook_read_variable", {
           name: "qdevbot_instrmcp_frontend",
           detailed: true,
         }));
         if (!matchesFrontendAttestation(
           frontend,
-          this.controlBinding.frontendAttestationNonce,
-          this.controlBinding.snapshotId,
+          binding.frontendAttestationNonce,
+          binding.snapshotId,
         )) {
           lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
         } else {
@@ -3830,22 +3840,25 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           // cell can authorize Control while the first real add/execute request
           // is already destined for a dead comm.
           await sleep(300);
-          const activeCell = unwrapMCPResult(await this.mcp.callUnfiltered("notebook_read_active_cell", {
+          assertBindingActive();
+          const activeCell = unwrapMCPResult(await mcp.callUnfiltered("notebook_read_active_cell", {
             fresh_ms: 100,
             detailed: true,
           }));
-          if (matchesActiveCellFrontendSnapshot(activeCell, this.controlBinding.notebookPath)) {
+          if (matchesActiveCellFrontendSnapshot(activeCell, binding.notebookPath)) {
             const authority = this.getDeviceWriteBrokerStatus();
             await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
               expectedEpoch: authority.epoch,
               expectedKernelId: kernelId,
             });
-            this.controlBinding.frontendMode = "attested";
+            assertBindingActive();
+            binding.frontendMode = "attested";
             return "attested";
           }
           lastError = new Error("JupyterLab attested, but its active-cell bridge has not attached to the control notebook.");
         }
       } catch (error) {
+        assertBindingActive();
         lastError = error;
       }
       await sleep(250);
@@ -3854,7 +3867,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (this.getDeviceWriteBrokerStatus().normalWritesAuthorized) {
         throw new Error("Safety-only control cannot begin while normal device writes are authorized.");
       }
-      this.controlBinding.frontendMode = "safety-only";
+      assertBindingActive();
+      binding.frontendMode = "safety-only";
       return "safety-only";
     }
     throw new Error(

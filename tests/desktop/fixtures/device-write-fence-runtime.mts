@@ -22,7 +22,10 @@ import {
   type DesktopDeviceWriteBrokerStatus,
 } from "../../../src/desktop/device-write-broker.js";
 import { DesktopLifecycleSupervisor } from "../../../src/desktop/lifecycle-supervisor.js";
-import { LocalDesktopRuntimeDriver } from "../../../src/desktop/local-runtime-driver.js";
+import {
+  LocalDesktopRuntimeDriver,
+  matchesActiveCellFrontendSnapshot,
+} from "../../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../../src/desktop/recent-projects.js";
 import { DesktopStationRegistry } from "../../../src/desktop/station-registry.js";
@@ -125,12 +128,15 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
     { timeout: 15_000 },
   );
 
-  await firstCell.click();
+  const marker = "# qdevbot exact frontend readiness marker";
   const activeCellSnapshot = page.waitForEvent("console", {
-    predicate: (message) => message.text().includes("MCP Active Cell Bridge: Sent snapshot"),
+    predicate: (message) => message.text().includes(`MCP Active Cell Bridge: Sent snapshot (${marker.length} chars)`),
     timeout: 30_000,
   });
-  await cells.nth(1).click();
+  const insertedCell = cells.nth(originalCellCount);
+  const insertedEditor = insertedCell.locator(".cm-content");
+  await insertedEditor.click();
+  await insertedEditor.fill(marker);
   await activeCellSnapshot;
 
   return async () => {
@@ -145,6 +151,30 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
     );
     await cells.first().click();
   };
+}
+
+async function waitForExactControlNotebook(
+  driver: LocalDesktopRuntimeDriver,
+  notebookPath: string,
+  timeoutMs = 30_000,
+): Promise<void> {
+  const client = driver.getAgentInstrMcpAdapter();
+  assert.ok(client, "the control runtime must expose its bound InstrMCP adapter");
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown;
+  while (Date.now() < deadline) {
+    try {
+      last = mcpTextJson(await client.callUnfiltered("notebook_read_active_cell", {
+        fresh_ms: 100,
+        detailed: true,
+      }), "exact control-notebook readiness");
+      if (matchesActiveCellFrontendSnapshot(last, notebookPath)) return;
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`InstrMCP did not receive the exact active control notebook: ${JSON.stringify(last)}`);
 }
 
 function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }, label: string): unknown {
@@ -368,6 +398,7 @@ async function run(): Promise<void> {
       timeout: 60_000,
     });
     const restoreControlNotebook = await selectControlNotebookCell(page);
+    await waitForExactControlNotebook(driver, experiment.mainNotebook);
     const started = await bounded(startPromise, "product lifecycle control start", 90_000);
     await restoreControlNotebook();
     const control = started.runtime.controlFrontend;
@@ -1368,6 +1399,7 @@ async function run(): Promise<void> {
       timeout: 60_000,
     });
     const restoreRecoveryNotebook = await selectControlNotebookCell(recoveryPage);
+    await waitForExactControlNotebook(restartedDriver, experiment.mainNotebook);
     const freshStart = await bounded(freshStartPromise, "fresh frontend-attested public control start", 90_000);
     await restoreRecoveryNotebook();
     assert.equal(freshStart.ok, true, JSON.stringify(freshStart));
