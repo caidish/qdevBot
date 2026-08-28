@@ -17,6 +17,8 @@ import { suitePython } from "../suite-python.js";
 
 const PYTHON = suitePython();
 const OUTER_DEADLINE_MS = 90_000;
+// A cold Windows browser/notebook attach must get the same budget as production.
+const RUNTIME_START_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 60_000;
 
 async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -30,6 +32,11 @@ async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+function observeRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => undefined);
+  return promise;
 }
 
 async function terminateChild(child: ChildProcess | null, label: string): Promise<void> {
@@ -97,7 +104,7 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
   const firstCell = cells.first();
   await firstCell.waitFor({ state: "visible", timeout: 60_000 });
   await page.locator('.jp-Notebook-ExecutionIndicator[data-status="idle"]').first()
-    .waitFor({ state: "visible", timeout: 60_000 });
+    .waitFor({ state: "attached", timeout: 60_000 });
   await firstCell.click();
 
   const originalCellCount = await cells.count();
@@ -197,7 +204,11 @@ async function run(): Promise<void> {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = store.createExperiment({ name: "Ordinary revocation", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 60_000 });
+  const driver = new LocalDesktopRuntimeDriver({
+    pythonPath: PYTHON,
+    runtimeRoot,
+    startTimeoutMs: RUNTIME_START_TIMEOUT_MS,
+  });
   const lifecycle = new DesktopLifecycleSupervisor(store, driver);
   const snapshot = registry.snapshot(store.projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
@@ -208,13 +219,13 @@ async function run(): Promise<void> {
     assert.equal(opened.projectServer, "ready");
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
-    const startPromise = lifecycle.startExperiment({
+    const startPromise = observeRejection(lifecycle.startExperiment({
       experimentId: experiment.experimentId,
       kernelMode: "control",
       model: "gpt-5.6-terra",
       thinkingLevel: "xhigh",
       profile: "measurement",
-    });
+    }));
     const requiredFrontend = await waitForRequiredControlFrontend(lifecycle);
     await page.goto(labFileUrl(requiredFrontend.jupyterLabUrl, requiredFrontend.notebookPath), {
       waitUntil: "domcontentloaded",

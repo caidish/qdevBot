@@ -124,7 +124,7 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
   const firstCell = cells.first();
   await firstCell.waitFor({ state: "visible", timeout: 60_000 });
   await page.locator('.jp-Notebook-ExecutionIndicator[data-status="idle"]').first()
-    .waitFor({ state: "visible", timeout: 60_000 });
+    .waitFor({ state: "attached", timeout: 60_000 });
   await firstCell.click();
 
   const originalCellCount = await cells.count();
