@@ -20,6 +20,10 @@ import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment, re
 
 const DESKTOP_RUNTIME_DISTRIBUTIONS = desktopRuntimeDistributions();
 
+export function runtimeFingerprintProbeTimeoutMs(platform: NodeJS.Platform = process.platform): number {
+  return platform === "win32" ? 120_000 : 30_000;
+}
+
 export type DesktopEnvironmentKind = "managed" | "conda" | "venv";
 
 export interface DesktopRuntimeEnvironment {
@@ -948,7 +952,7 @@ export class DesktopRuntimeEnvironmentService {
     const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath, JSON.stringify(dependencies)], {
       // Windows package attestation hashes the complete immutable runtime tree;
       // keep it bounded while allowing for slower antivirus-filtered disks.
-      timeout: 30_000,
+      timeout: runtimeFingerprintProbeTimeoutMs(),
       maxBuffer: 1024 * 1024,
     });
     return JSON.parse(output.trim()) as RuntimeFingerprintProbeResult;

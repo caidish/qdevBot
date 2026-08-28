@@ -5220,7 +5220,7 @@ describe("DesktopAdapter", () => {
       ok: true,
       payload: { candidate: { candidateSha256: appliedCandidate.candidateSha256 } },
     });
-  });
+  }, 300_000);
 
   it("keeps package imports reviewable while removing automatic monitor actions", async () => {
     const { adapter, projectPath } = setup();

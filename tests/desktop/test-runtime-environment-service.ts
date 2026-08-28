@@ -5,7 +5,12 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import { DesktopRuntimeEnvironmentService, pythonForEnvironment, resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
+import {
+  DesktopRuntimeEnvironmentService,
+  pythonForEnvironment,
+  resolveSelectedPythonLayout,
+  runtimeFingerprintProbeTimeoutMs,
+} from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode } from "./posix-support.js";
 
@@ -282,6 +287,12 @@ describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService m
 });
 
 describe("DesktopRuntimeEnvironmentService", () => {
+  it("keeps runtime fingerprint workers bounded while allowing Windows antivirus-filtered scans", () => {
+    expect(runtimeFingerprintProbeTimeoutMs("win32")).toBe(120_000);
+    expect(runtimeFingerprintProbeTimeoutMs("linux")).toBe(30_000);
+    expect(runtimeFingerprintProbeTimeoutMs("darwin")).toBe(30_000);
+  });
+
   it("discovers managed, Conda, and venv candidates and reports exact compatibility", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
     const conda = makeEnvironment(root, "conda-env");

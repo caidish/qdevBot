@@ -164,6 +164,26 @@ export function matchesActiveCellFrontendSnapshot(
     && (expectedNotebookPath === undefined || record.notebook_path === expectedNotebookPath);
 }
 
+function matchesChallengedActiveCellFrontendSnapshot(
+  value: unknown,
+  expectedNotebookPath: string,
+  challengeStartedAt: number,
+  observedAt: number,
+): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const snapshotAt = record.frontend_snapshot_ts_ms;
+  return typeof record.cell_type === "string"
+    && Number.isInteger(record.cell_index)
+    && typeof record.cell_content === "string"
+    && typeof record.is_stale === "boolean"
+    && record.notebook_path === expectedNotebookPath
+    && Number.isSafeInteger(snapshotAt)
+    && (snapshotAt as number) >= challengeStartedAt
+    && (snapshotAt as number) <= observedAt
+    && observedAt - (snapshotAt as number) <= 2_000;
+}
+
 type ControlStartupPhase =
   | "database-load"
   | "station-load"
@@ -2352,8 +2372,11 @@ export function writeKernelSpec(
     "    def __qdb_to_detailed_editing_cell(self, result):",
     "        detailed = __qdb_original_to_detailed_editing_cell(self, result)",
     "        notebook_path = result.get('notebook_path') if isinstance(result, dict) else None",
+    "        snapshot_ts_ms = result.get('ts_ms') if isinstance(result, dict) else None",
     "        if isinstance(detailed, dict) and isinstance(notebook_path, str):",
     "            detailed = {**detailed, 'notebook_path': notebook_path}",
+    "        if isinstance(detailed, dict) and isinstance(snapshot_ts_ms, int) and not isinstance(snapshot_ts_ms, bool):",
+    "            detailed = {**detailed, 'frontend_snapshot_ts_ms': snapshot_ts_ms}",
     "        return detailed",
     "    __qdb_notebook_tools_class._to_detailed_editing_cell = __qdb_to_detailed_editing_cell",
     `    __qdb_ip.run_line_magic('load_ext', ${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
@@ -3841,10 +3864,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           // is already destined for a dead comm.
           await sleep(300);
           // A stale read asks the Comm for a new snapshot, but on a busy
-          // Windows loop that reply can land just after the MCP call returns.
-          // Re-read inside the 100 ms freshness window instead of returning to
-          // the 550 ms outer poll and missing every asynchronously refreshed
-          // snapshot in a stable phase-lock.
+          // Windows loop that reply can already be over 100 ms old when the
+          // next MCP call observes it. The frontend timestamp must prove that
+          // any stale-labelled response was generated after this challenge;
+          // an attach-time cached snapshot cannot authorize Control.
+          const activeCellChallengeStartedAt = Date.now();
           for (let attempt = 0; attempt < 10 && Date.now() < deadline; attempt += 1) {
             assertBindingActive();
             try {
@@ -3852,7 +3876,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
                 fresh_ms: 100,
                 detailed: true,
               }));
-              if (matchesActiveCellFrontendSnapshot(activeCell, binding.notebookPath)) {
+              const observedAt = Date.now();
+              if (
+                matchesActiveCellFrontendSnapshot(activeCell, binding.notebookPath)
+                || matchesChallengedActiveCellFrontendSnapshot(
+                  activeCell,
+                  binding.notebookPath,
+                  activeCellChallengeStartedAt,
+                  observedAt,
+                )
+              ) {
                 const authority = this.getDeviceWriteBrokerStatus();
                 await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
                   expectedEpoch: authority.epoch,

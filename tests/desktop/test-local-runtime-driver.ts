@@ -2188,7 +2188,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     await expect(outcome).rejects.toThrow(/attestation was cancelled.*runtime changed/i);
   });
 
-  it("re-reads a fresh active-cell snapshot after a stale read triggers an asynchronous Comm reply", async () => {
+  it("accepts only a challenge-new active-cell snapshot when the asynchronous Comm reply exceeds the freshness window", async () => {
     const { driver, experiment, mcp, snapshot } = identityConsentRuntime({ startTimeoutMs: 2_000 });
     const originalCall = mcp.callUnfiltered.getMockImplementation();
     if (!originalCall) throw new Error("Identity-consent MCP test double has no implementation.");
@@ -2201,7 +2201,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         cell_index: 0,
         cell_content: "# exact control notebook",
         notebook_path: experiment.mainNotebook,
-        is_stale: activeCellReads === 1,
+        is_stale: true,
+        frontend_snapshot_ts_ms: activeCellReads === 1 ? Date.now() - 10_000 : Date.now(),
       };
     });
     await driver.getDeviceWriteBroker().bindRuntime({
@@ -2213,6 +2214,31 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       .resolves.toBe("attested");
     expect(activeCellReads).toBe(2);
     expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(true);
+  });
+
+  it("does not authorize a cached stale active-cell snapshot that predates the liveness challenge", async () => {
+    const { driver, experiment, mcp, snapshot } = identityConsentRuntime({ startTimeoutMs: 1_000 });
+    const originalCall = mcp.callUnfiltered.getMockImplementation();
+    if (!originalCall) throw new Error("Identity-consent MCP test double has no implementation.");
+    mcp.callUnfiltered.mockImplementation(async (toolName, input) => {
+      if (toolName !== "notebook_read_active_cell") return await originalCall(toolName, input);
+      return {
+        cell_type: "code",
+        cell_index: 0,
+        cell_content: "# cached control notebook",
+        notebook_path: experiment.mainNotebook,
+        is_stale: true,
+        frontend_snapshot_ts_ms: Date.now() - 10_000,
+      };
+    });
+    await driver.getDeviceWriteBroker().bindRuntime({
+      kernelId: "control-kernel",
+      mcpEndpoint: "http://127.0.0.1:8123/mcp",
+    });
+
+    await expect(driver.waitForControlFrontend("control-kernel", snapshot.snapshotId, 1_000))
+      .rejects.toThrow(/attestation timed out/i);
+    expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
   });
 
   it("binds notebook-save evidence to the exact request and Experiment path", () => {
@@ -4616,6 +4642,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
     expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
     expect(startup).toContain("register_target('mcp:toolbar_control', __qdb_toolbar_control)");
+    expect(startup).toContain("snapshot_ts_ms = result.get('ts_ms')");
+    expect(startup).toContain("'frontend_snapshot_ts_ms': snapshot_ts_ms");
     expect(startup).toContain("def __qdb_fsync_parent(path):\n    if os.name == 'nt':\n        return");
     const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");
     const classEnd = startup.indexOf("def __qdb_install_station_owned_virtual_bridge():");
