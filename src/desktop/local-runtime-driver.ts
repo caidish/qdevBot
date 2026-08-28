@@ -2372,7 +2372,8 @@ export function writeKernelSpec(
     "    def __qdb_to_detailed_editing_cell(self, result):",
     "        detailed = __qdb_original_to_detailed_editing_cell(self, result)",
     "        notebook_path = result.get('notebook_path') if isinstance(result, dict) else None",
-    "        snapshot_ts_ms = result.get('ts_ms') if isinstance(result, dict) else None",
+    // InstrMCP's backend renames the bridge's raw ts_ms before registrar filtering.
+    "        snapshot_ts_ms = result.get('timestamp_ms') if isinstance(result, dict) else None",
     "        if isinstance(detailed, dict) and isinstance(notebook_path, str):",
     "            detailed = {**detailed, 'notebook_path': notebook_path}",
     "        if isinstance(detailed, dict) and isinstance(snapshot_ts_ms, int) and not isinstance(snapshot_ts_ms, bool):",

@@ -4642,7 +4642,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
     expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
     expect(startup).toContain("register_target('mcp:toolbar_control', __qdb_toolbar_control)");
-    expect(startup).toContain("snapshot_ts_ms = result.get('ts_ms')");
+    expect(startup).toContain("snapshot_ts_ms = result.get('timestamp_ms')");
     expect(startup).toContain("'frontend_snapshot_ts_ms': snapshot_ts_ms");
     expect(startup).toContain("def __qdb_fsync_parent(path):\n    if os.name == 'nt':\n        return");
     const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");
