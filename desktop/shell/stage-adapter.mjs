@@ -137,10 +137,17 @@ export function stageAdapterDeps({
       2,
     ),
   );
-  const npmCli = process.env.npm_execpath;
-  const nodeGypPath = join(REPO_ROOT, "node_modules", "node-gyp", "bin", "node-gyp.js");
-  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli) || !existsSync(nodeGypPath))) {
-    throw new Error("Windows adapter staging requires the invoking npm CLI and pinned root node-gyp.");
+  const npmCli = process.platform === "win32"
+    ? join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js")
+    : process.env.npm_execpath;
+  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
+    throw new Error("Windows adapter staging requires the pinned root npm CLI.");
+  }
+  const npmEnvironment = { ...process.env };
+  if (process.platform === "win32") {
+    for (const key of Object.keys(npmEnvironment)) {
+      if (key.toLowerCase() === "npm_config_node_gyp") delete npmEnvironment[key];
+    }
   }
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const npmPrefix = process.platform === "win32" ? [npmCli] : [];
@@ -151,13 +158,12 @@ export function stageAdapterDeps({
   execFileSync(npm, [...npmPrefix, "rebuild", "better-sqlite3", "--loglevel=error"], {
     cwd: stageDir,
     env: {
-      ...process.env,
+      ...npmEnvironment,
       npm_config_runtime: "electron",
       npm_config_target: runtime.electron,
       npm_config_target_arch: process.arch,
       npm_config_disturl: "https://electronjs.org/headers",
       npm_config_build_from_source: "false",
-      ...(process.platform === "win32" ? { npm_config_node_gyp: nodeGypPath } : {}),
     },
     stdio: "inherit",
     timeout: 15 * 60 * 1000,

@@ -90,13 +90,14 @@ describe("Windows packaged release evidence helpers", () => {
     expect(attest).toBeLessThan(gate);
     expect(workflow).toMatch(/name: Prepare compiled Code OSS test host for L3[\s\S]*?shell: bash[\s\S]*?set -euo pipefail/);
     expect(manifest.scripts["desktop:codeoss:test-host"]).toContain("node@20.18.0");
-    expect(manifest.devDependencies["node-gyp"]).toBe("12.4.0");
+    expect(manifest.devDependencies.npm).toBe("11.11.0");
     expect(builder).toContain('["compile-build-pr", "compile-client"]');
     expect(builder).toContain("prepareNativeRuntime");
     expect(builder).toContain("attestCompiled");
-    expect(packager).toContain("npm_config_node_gyp: nodeGypPath");
-    expect(nativePreparation).toContain("npm_config_node_gyp: nodeGypPath");
-    expect(adapterStaging).toContain("npm_config_node_gyp: nodeGypPath");
+    for (const source of [packager, nativePreparation, adapterStaging]) {
+      expect(source).toContain('"node_modules", "npm", "bin", "npm-cli.js"');
+      expect(source).toContain('key.toLowerCase() === "npm_config_node_gyp"');
+    }
     expect(fixture).toContain('join(tree, "node_modules", "electron", "dist", "electron.exe")');
     expect(fixture).toContain("windowsProcessTable()");
     expect(fixture).toContain('Database from "better-sqlite3"');

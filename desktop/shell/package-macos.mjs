@@ -160,21 +160,27 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   if (!allowInstall) {
     throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
   }
-  const npmCli = process.env.npm_execpath;
+  // npm 10 bundles node-gyp 10, which cannot discover Visual Studio 2026.
+  // Run the upstream install through our pinned npm 11 toolchain so every
+  // lifecycle build receives its bundled VS-2026-aware node-gyp 12.
+  const npmCli = process.platform === "win32"
+    ? join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js")
+    : process.env.npm_execpath;
   if (!npmCli || !existsSync(npmCli)) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
   }
-  const nodeGypPath = join(REPO_ROOT, "node_modules", "node-gyp", "bin", "node-gyp.js");
-  if (process.platform === "win32" && !existsSync(nodeGypPath)) {
-    throw new Error("Windows Code OSS dependency builds require the pinned root node-gyp.");
+  const npmEnvironment = { ...process.env };
+  if (process.platform === "win32") {
+    for (const key of Object.keys(npmEnvironment)) {
+      if (key.toLowerCase() === "npm_config_node_gyp") delete npmEnvironment[key];
+    }
   }
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
   execFileSync(process.execPath, [npmCli, "ci"], {
     cwd: tree,
     env: {
-      ...process.env,
-      ...(process.platform === "win32" ? { npm_config_node_gyp: nodeGypPath } : {}),
+      ...npmEnvironment,
       ...(process.platform === "darwin"
         ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
         : {}),
