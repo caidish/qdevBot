@@ -98,6 +98,9 @@ describe("Windows packaged release evidence helpers", () => {
       expect(source).toContain('"node_modules", "npm", "bin", "npm-cli.js"');
       expect(source).toContain('key.toLowerCase() === "npm_config_node_gyp"');
     }
+    expect(packager).toContain('"Microsoft Visual Studio", "Installer", "vswhere.exe"');
+    expect(packager).toContain("Microsoft.VisualStudio.Component.VC.Tools.x86.x64");
+    expect(packager).toContain("vs2022_install: visualStudioInstall");
     expect(fixture).toContain('join(tree, "node_modules", "electron", "dist", "electron.exe")');
     expect(fixture).toContain("windowsProcessTable()");
     expect(fixture).toContain('Database from "better-sqlite3"');

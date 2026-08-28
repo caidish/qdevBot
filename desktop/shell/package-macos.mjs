@@ -152,6 +152,24 @@ export function verifyBuildNodeVersion(tree) {
   }
 }
 
+function windowsVisualStudioInstallPath(environment = process.env) {
+  for (const key of ["vs2022_install", "VSINSTALLDIR"]) {
+    const candidate = environment[key]?.trim();
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+  const programFiles86 = environment["ProgramFiles(x86)"]?.trim();
+  if (!programFiles86) return null;
+  const vswhere = join(programFiles86, "Microsoft Visual Studio", "Installer", "vswhere.exe");
+  if (!existsSync(vswhere)) return null;
+  const installationPath = execFileSync(vswhere, [
+    "-latest",
+    "-products", "*",
+    "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+    "-property", "installationPath",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+  return installationPath && existsSync(installationPath) ? installationPath : null;
+}
+
 export function ensurePreparedDependencies(tree, allowInstall) {
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
@@ -170,9 +188,14 @@ export function ensurePreparedDependencies(tree, allowInstall) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
   }
   const npmEnvironment = { ...process.env };
+  let visualStudioInstall = null;
   if (process.platform === "win32") {
     for (const key of Object.keys(npmEnvironment)) {
       if (key.toLowerCase() === "npm_config_node_gyp") delete npmEnvironment[key];
+    }
+    visualStudioInstall = windowsVisualStudioInstallPath(npmEnvironment);
+    if (!visualStudioInstall) {
+      throw new Error("Windows Code OSS dependency builds require a discoverable Visual Studio C++ installation.");
     }
   }
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
@@ -181,6 +204,10 @@ export function ensurePreparedDependencies(tree, allowInstall) {
     cwd: tree,
     env: {
       ...npmEnvironment,
+      // Code OSS 1.96.2 predates VS 2026 and only recognizes this legacy
+      // variable. The pinned node-gyp still discovers and validates the real
+      // installation independently during every native build.
+      ...(visualStudioInstall ? { vs2022_install: visualStudioInstall } : {}),
       ...(process.platform === "darwin"
         ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
         : {}),
