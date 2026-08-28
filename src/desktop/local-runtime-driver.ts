@@ -3840,22 +3840,35 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           // cell can authorize Control while the first real add/execute request
           // is already destined for a dead comm.
           await sleep(300);
-          assertBindingActive();
-          const activeCell = unwrapMCPResult(await mcp.callUnfiltered("notebook_read_active_cell", {
-            fresh_ms: 100,
-            detailed: true,
-          }));
-          if (matchesActiveCellFrontendSnapshot(activeCell, binding.notebookPath)) {
-            const authority = this.getDeviceWriteBrokerStatus();
-            await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
-              expectedEpoch: authority.epoch,
-              expectedKernelId: kernelId,
-            });
+          // A stale read asks the Comm for a new snapshot, but on a busy
+          // Windows loop that reply can land just after the MCP call returns.
+          // Re-read inside the 100 ms freshness window instead of returning to
+          // the 550 ms outer poll and missing every asynchronously refreshed
+          // snapshot in a stable phase-lock.
+          for (let attempt = 0; attempt < 10 && Date.now() < deadline; attempt += 1) {
             assertBindingActive();
-            binding.frontendMode = "attested";
-            return "attested";
+            try {
+              const activeCell = unwrapMCPResult(await mcp.callUnfiltered("notebook_read_active_cell", {
+                fresh_ms: 100,
+                detailed: true,
+              }));
+              if (matchesActiveCellFrontendSnapshot(activeCell, binding.notebookPath)) {
+                const authority = this.getDeviceWriteBrokerStatus();
+                await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
+                  expectedEpoch: authority.epoch,
+                  expectedKernelId: kernelId,
+                });
+                assertBindingActive();
+                binding.frontendMode = "attested";
+                return "attested";
+              }
+              lastError = new Error("JupyterLab attested, but its active-cell bridge has not attached to the control notebook.");
+            } catch (error) {
+              assertBindingActive();
+              lastError = error;
+            }
+            if (attempt < 9) await sleep(25);
           }
-          lastError = new Error("JupyterLab attested, but its active-cell bridge has not attached to the control notebook.");
         }
       } catch (error) {
         assertBindingActive();

@@ -138,8 +138,9 @@ export function stageAdapterDeps({
     ),
   );
   const npmCli = process.env.npm_execpath;
-  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
-    throw new Error("Windows adapter staging requires the invoking npm CLI path.");
+  const nodeGypPath = join(REPO_ROOT, "node_modules", "node-gyp", "bin", "node-gyp.js");
+  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli) || !existsSync(nodeGypPath))) {
+    throw new Error("Windows adapter staging requires the invoking npm CLI and pinned root node-gyp.");
   }
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const npmPrefix = process.platform === "win32" ? [npmCli] : [];
@@ -156,6 +157,7 @@ export function stageAdapterDeps({
       npm_config_target_arch: process.arch,
       npm_config_disturl: "https://electronjs.org/headers",
       npm_config_build_from_source: "false",
+      ...(process.platform === "win32" ? { npm_config_node_gyp: nodeGypPath } : {}),
     },
     stdio: "inherit",
     timeout: 15 * 60 * 1000,

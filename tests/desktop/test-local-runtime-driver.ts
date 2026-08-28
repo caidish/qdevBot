@@ -143,7 +143,10 @@ function immediateDirectoryMetadata(path: string): Record<string, unknown> {
   };
 }
 
-function waitForFilesystemSignal(path: string, timeoutMs = 2_000): Promise<void> {
+function waitForFilesystemSignal(
+  path: string,
+  timeoutMs = process.platform === "win32" ? 15_000 : 2_000,
+): Promise<void> {
   const signalIsComplete = (): boolean => {
     try {
       const entry = lstatSync(path);
@@ -2183,6 +2186,33 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     (driver as unknown as { mcp: null }).mcp = null;
 
     await expect(outcome).rejects.toThrow(/attestation was cancelled.*runtime changed/i);
+  });
+
+  it("re-reads a fresh active-cell snapshot after a stale read triggers an asynchronous Comm reply", async () => {
+    const { driver, experiment, mcp, snapshot } = identityConsentRuntime({ startTimeoutMs: 2_000 });
+    const originalCall = mcp.callUnfiltered.getMockImplementation();
+    if (!originalCall) throw new Error("Identity-consent MCP test double has no implementation.");
+    let activeCellReads = 0;
+    mcp.callUnfiltered.mockImplementation(async (toolName, input) => {
+      if (toolName !== "notebook_read_active_cell") return await originalCall(toolName, input);
+      activeCellReads += 1;
+      return {
+        cell_type: "code",
+        cell_index: 0,
+        cell_content: "# exact control notebook",
+        notebook_path: experiment.mainNotebook,
+        is_stale: activeCellReads === 1,
+      };
+    });
+    await driver.getDeviceWriteBroker().bindRuntime({
+      kernelId: "control-kernel",
+      mcpEndpoint: "http://127.0.0.1:8123/mcp",
+    });
+
+    await expect(driver.waitForControlFrontend("control-kernel", snapshot.snapshotId, 2_000))
+      .resolves.toBe("attested");
+    expect(activeCellReads).toBe(2);
+    expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(true);
   });
 
   it("binds notebook-save evidence to the exact request and Experiment path", () => {

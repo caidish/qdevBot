@@ -164,12 +164,17 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   if (!npmCli || !existsSync(npmCli)) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
   }
+  const nodeGypPath = join(REPO_ROOT, "node_modules", "node-gyp", "bin", "node-gyp.js");
+  if (process.platform === "win32" && !existsSync(nodeGypPath)) {
+    throw new Error("Windows Code OSS dependency builds require the pinned root node-gyp.");
+  }
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
   execFileSync(process.execPath, [npmCli, "ci"], {
     cwd: tree,
     env: {
       ...process.env,
+      ...(process.platform === "win32" ? { npm_config_node_gyp: nodeGypPath } : {}),
       ...(process.platform === "darwin"
         ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
         : {}),

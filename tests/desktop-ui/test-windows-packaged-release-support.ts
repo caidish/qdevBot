@@ -67,8 +67,12 @@ describe("Windows packaged release evidence helpers", () => {
     const workflow = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");
     const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
       scripts: Record<string, string>;
+      devDependencies: Record<string, string>;
     };
     const builder = readFileSync(new URL("../../desktop/shell/build-codeoss-test-host.mjs", import.meta.url), "utf8");
+    const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
+    const nativePreparation = readFileSync(new URL("../../desktop/shell/prepare-native.mjs", import.meta.url), "utf8");
+    const adapterStaging = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
     const fixture = readFileSync(new URL("../desktop-codeoss/support/prepared-codeoss.ts", import.meta.url), "utf8");
     const unitFixture = readFileSync(new URL("../desktop-codeoss/runtime-contracts.unit.ts", import.meta.url), "utf8");
     const workbenchFixture = readFileSync(new URL("../desktop-codeoss/workbench-fixture.spec.ts", import.meta.url), "utf8");
@@ -77,15 +81,22 @@ describe("Windows packaged release evidence helpers", () => {
     const prepare = workflow.indexOf("npm run desktop:prepare");
     const build = workflow.indexOf("npm run desktop:codeoss:test-host");
     const stage = workflow.indexOf("npm run desktop:install-extension");
+    const attest = workflow.indexOf("npm run desktop:attest-compiled");
     const gate = workflow.indexOf("npm run test:desktop:l3");
-    expect([prepare, build, stage, gate].every((index) => index >= 0)).toBe(true);
+    expect([prepare, build, stage, attest, gate].every((index) => index >= 0)).toBe(true);
     expect(prepare).toBeLessThan(build);
     expect(build).toBeLessThan(stage);
-    expect(stage).toBeLessThan(gate);
+    expect(stage).toBeLessThan(attest);
+    expect(attest).toBeLessThan(gate);
+    expect(workflow).toMatch(/name: Prepare compiled Code OSS test host for L3[\s\S]*?shell: bash[\s\S]*?set -euo pipefail/);
     expect(manifest.scripts["desktop:codeoss:test-host"]).toContain("node@20.18.0");
+    expect(manifest.devDependencies["node-gyp"]).toBe("12.4.0");
     expect(builder).toContain('["compile-build-pr", "compile-client"]');
     expect(builder).toContain("prepareNativeRuntime");
     expect(builder).toContain("attestCompiled");
+    expect(packager).toContain("npm_config_node_gyp: nodeGypPath");
+    expect(nativePreparation).toContain("npm_config_node_gyp: nodeGypPath");
+    expect(adapterStaging).toContain("npm_config_node_gyp: nodeGypPath");
     expect(fixture).toContain('join(tree, "node_modules", "electron", "dist", "electron.exe")');
     expect(fixture).toContain("windowsProcessTable()");
     expect(fixture).toContain('Database from "better-sqlite3"');

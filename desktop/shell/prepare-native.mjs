@@ -101,8 +101,9 @@ export function prepareNativeRuntime(options = {}) {
   }
   const existingCxxFlags = process.env.CXXFLAGS?.trim();
   const npmCli = process.env.npm_execpath;
-  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
-    throw new Error("Windows native-runtime preparation requires the invoking npm CLI path.");
+  const nodeGypPath = join(REPO_ROOT, "node_modules", "node-gyp", "bin", "node-gyp.js");
+  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli) || !existsSync(nodeGypPath))) {
+    throw new Error("Windows native-runtime preparation requires the invoking npm CLI and pinned root node-gyp.");
   }
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const npmPrefix = process.platform === "win32" ? [npmCli] : [];
@@ -110,6 +111,7 @@ export function prepareNativeRuntime(options = {}) {
     cwd: tree,
     env: {
       ...process.env,
+      ...(process.platform === "win32" ? { npm_config_node_gyp: nodeGypPath } : {}),
       // The fmt revision bundled by Code OSS 1.96.2 triggers an Apple Clang 21
       // consteval regression. Runtime formatting remains intact when this old
       // optional compile-time check is disabled.
