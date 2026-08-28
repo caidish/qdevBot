@@ -16,6 +16,7 @@ import {
   type DesktopEvent,
   type DesktopHarnessState,
   type DesktopRequest,
+  type DesktopRuntimeStatus,
 } from "../../../src/desktop/contract.js";
 import {
   type DesktopDeviceWriteLedgerRecord,
@@ -1182,7 +1183,11 @@ async function run(): Promise<void> {
       60_000,
     );
     assert.equal(initialized.ok, true, JSON.stringify(initialized));
-    const restartedProjectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const initializedPayload = initialized.payload as {
+      project: { projectId: string };
+      runtime: DesktopRuntimeStatus;
+    };
+    const restartedProjectId = initializedPayload.project.projectId;
     const lockedState = await recoveryAdapter.handle(desktopRequest("desktop.state.get", {}));
     assert.equal(lockedState.ok, true, JSON.stringify(lockedState));
     const { schemaVersion: _schemaVersion, ...publicPersistedSafety } = persistedSafety;
@@ -1293,6 +1298,7 @@ async function run(): Promise<void> {
     assert.equal(verifiedRecovery.ok, true, JSON.stringify(verifiedRecovery));
     assert.deepEqual(verifiedRecovery.payload, {
       safety: { safetyLock: false },
+      runtime: { ...initializedPayload.runtime, safetyLock: false },
       verificationReadbacks: { "demo_gate.dac1": 0 },
     });
     const recoveredStatus: DesktopDeviceWriteBrokerStatus = restartedDriver.getDeviceWriteBrokerStatus();

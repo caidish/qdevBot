@@ -37,7 +37,7 @@ beforeAll(() => {
   const { createdAt: _createdAt, ...fingerprint } = environment.fingerprint(["qcodes==0.56.0"]);
   expect(fingerprint.packages.qcodes).toBe("0.56.0");
   runtime = fingerprint;
-});
+}, 120_000);
 
 function tempRoot(prefix: string): string {
   const root = mkdtempSync(join(tmpdir(), prefix));

@@ -2216,6 +2216,34 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(true);
   });
 
+  it("retains the active-cell challenge baseline when a Windows Comm reply misses one polling burst", async () => {
+    const { driver, experiment, mcp, snapshot } = identityConsentRuntime({ startTimeoutMs: 4_000 });
+    const originalCall = mcp.callUnfiltered.getMockImplementation();
+    if (!originalCall) throw new Error("Identity-consent MCP test double has no implementation.");
+    let activeCellReads = 0;
+    mcp.callUnfiltered.mockImplementation(async (toolName, input) => {
+      if (toolName !== "notebook_read_active_cell") return await originalCall(toolName, input);
+      activeCellReads += 1;
+      return {
+        cell_type: "code",
+        cell_index: 0,
+        cell_content: "# exact control notebook",
+        notebook_path: experiment.mainNotebook,
+        is_stale: activeCellReads <= 10,
+        frontend_snapshot_received_at_ms: activeCellReads <= 10 ? 1_000 : 2_000,
+      };
+    });
+    await driver.getDeviceWriteBroker().bindRuntime({
+      kernelId: "control-kernel",
+      mcpEndpoint: "http://127.0.0.1:8123/mcp",
+    });
+
+    await expect(driver.waitForControlFrontend("control-kernel", snapshot.snapshotId, 4_000))
+      .resolves.toBe("attested");
+    expect(activeCellReads).toBeGreaterThan(10);
+    expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(true);
+  });
+
   it("does not authorize a cached stale active-cell snapshot that predates the liveness challenge", async () => {
     const { driver, experiment, mcp, snapshot } = identityConsentRuntime({ startTimeoutMs: 1_000 });
     const originalCall = mcp.callUnfiltered.getMockImplementation();

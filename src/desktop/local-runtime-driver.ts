@@ -505,7 +505,12 @@ function sameRuntimeFilesystemIdentity(
   left: RuntimeFilesystemIdentity,
   right: RuntimeFilesystemIdentity,
 ): boolean {
-  return left.canonicalPath === right.canonicalPath && left.dev === right.dev && left.ino === right.ino;
+  if (process.platform !== "win32") {
+    return left.canonicalPath === right.canonicalPath && left.dev === right.dev && left.ino === right.ino;
+  }
+  return left.canonicalPath.toLowerCase() === right.canonicalPath.toLowerCase()
+    && (BigInt(left.dev) & 0xffffffffn) === (BigInt(right.dev) & 0xffffffffn)
+    && left.ino === right.ino;
 }
 
 async function removeCreatedRuntimePath(
@@ -516,9 +521,13 @@ async function removeCreatedRuntimePath(
   while (true) {
     const entry = lstatIfPresent(created.path);
     if (!entry) return;
-    if (entry.isSymbolicLink()) return;
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Created runtime path was replaced by a symbolic link during rollback: ${created.path}`);
+    }
     const currentIdentity = runtimeFilesystemIdentity(created.path, created.path);
-    if (!sameRuntimeFilesystemIdentity(currentIdentity, created.identity)) return;
+    if (!sameRuntimeFilesystemIdentity(currentIdentity, created.identity)) {
+      throw new Error(`Created runtime path changed identity during rollback: ${created.path}`);
+    }
     try {
       if (created.directory) rmdirSync(created.path);
       else rmSync(created.path, { force: false });
@@ -3865,6 +3874,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error("Consent frontend attestation was cancelled because the active control runtime changed.");
       }
     };
+    let activeCellChallengeBaseline: number | null = null;
     let lastError: unknown;
     while (Date.now() < deadline) {
       assertBindingActive();
@@ -3888,8 +3898,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           await sleep(300);
           // Use the kernel's receive time as a sequence, not browser and Node
           // wall clocks. A strictly newer receive proves that request_current
-          // completed through the live Comm after this baseline.
-          let activeCellChallengeBaseline: number | null = null;
+          // completed through the live Comm after this baseline. Keep the
+          // baseline across polling bursts so a slow reply cannot become the
+          // next burst's baseline and be chased forever.
           for (let attempt = 0; attempt < 10 && Date.now() < deadline; attempt += 1) {
             assertBindingActive();
             try {
