@@ -398,8 +398,10 @@ async function run(): Promise<void> {
       timeout: 60_000,
     });
     const restoreControlNotebook = await selectControlNotebookCell(page);
-    await waitForExactControlNotebook(driver, experiment.mainNotebook);
     const started = await bounded(startPromise, "product lifecycle control start", 90_000);
+    // Do not compete with the product's synchronous InstrMCP liveness challenge.
+    // Verify the exact notebook independently while the marker cell remains active.
+    await waitForExactControlNotebook(driver, experiment.mainNotebook);
     await restoreControlNotebook();
     const control = started.runtime.controlFrontend;
     assert.ok(control && control.phase === "attested", "product lifecycle must attest the real control frontend");
