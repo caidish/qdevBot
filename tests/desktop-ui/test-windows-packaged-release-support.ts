@@ -106,6 +106,8 @@ describe("Windows packaged release evidence helpers", () => {
     expect(workbenchFixture).toContain('process.platform === "win32" ? "Control" : "Meta"');
     expect(workbenchFixture).toContain('import { suiteEnvironment } from "../desktop/suite-python.js"');
     expect(workbenchFixture).toContain("const environment = suiteEnvironment()");
+    expect(prepareSource).toContain('relative(destination, tarballPath).split(sep).join("/")');
+    expect(prepareSource).toContain("cwd: destination");
     expect(prepareSource).toContain('"apply", "--unsafe-paths", "--whitespace=nowarn", patchPath');
     expect(prepareSource).not.toContain('spawnSync("patch"');
     expect(terminalFixture).toContain("windowsPowerShellCommand(");

@@ -94,7 +94,13 @@ async function fetchTarball(pin, tarballPath) {
 
 function extractTarball(tarballPath, destination) {
   mkdirSync(destination, { recursive: true });
-  execFileSync("tar", ["-xzf", tarballPath, "-C", destination, "--strip-components=1"], { stdio: "inherit" });
+  // Git Bash's GNU tar treats an absolute Windows drive path after -f as a
+  // remote archive. Keep every tar operand relative to its working directory.
+  const localTarballPath = relative(destination, tarballPath).split(sep).join("/");
+  execFileSync("tar", ["-xzf", localTarballPath, "--strip-components=1"], {
+    cwd: destination,
+    stdio: "inherit",
+  });
 }
 
 function patchFiles(patchPath) {
