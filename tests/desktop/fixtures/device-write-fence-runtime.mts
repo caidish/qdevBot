@@ -37,6 +37,8 @@ import { suitePython } from "../suite-python.js";
 
 const PYTHON = suitePython();
 const OUTER_DEADLINE_MS = 180_000;
+// A cold Windows browser/notebook attach must get the same budget as production.
+const RUNTIME_START_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 60_000;
 
 async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -50,6 +52,11 @@ async function bounded<T>(promise: Promise<T>, label: string, timeoutMs = 30_000
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+function observeRejection<T>(promise: Promise<T>): Promise<T> {
+  void promise.catch(() => undefined);
+  return promise;
 }
 
 async function terminateChild(child: ChildProcess | null, label: string): Promise<void> {
@@ -372,7 +379,11 @@ async function run(): Promise<void> {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = store.createExperiment({ name: "Fence", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 60_000 });
+  const driver = new LocalDesktopRuntimeDriver({
+    pythonPath: PYTHON,
+    runtimeRoot,
+    startTimeoutMs: RUNTIME_START_TIMEOUT_MS,
+  });
   const lifecycle = new DesktopLifecycleSupervisor(store, driver);
   const snapshot = registry.snapshot(store.projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
@@ -385,13 +396,13 @@ async function run(): Promise<void> {
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
     phase = "product lifecycle control-kernel startup";
-    const startPromise = lifecycle.startExperiment({
+    const startPromise = observeRejection(lifecycle.startExperiment({
       experimentId: experiment.experimentId,
       kernelMode: "control",
       model: "gpt-5.6-terra",
       thinkingLevel: "xhigh",
       profile: "measurement",
-    });
+    }));
     const requiredFrontend = await waitForRequiredControlFrontend(lifecycle);
     phase = "JupyterLab notebook frontend";
     await page.goto(labFileUrl(requiredFrontend.jupyterLabUrl, requiredFrontend.notebookPath), {
@@ -1141,7 +1152,7 @@ async function run(): Promise<void> {
       projectPath,
       pythonPath: PYTHON,
       runtimeRoot,
-      startTimeoutMs: 60_000,
+      startTimeoutMs: RUNTIME_START_TIMEOUT_MS,
     });
     const restartedStatus: DesktopDeviceWriteBrokerStatus = restartedDriver.getDeviceWriteBrokerStatus();
     assert.equal(restartedStatus.writesRevoked, true);
@@ -1340,13 +1351,13 @@ async function run(): Promise<void> {
       frontendAuthorizationCalls.push(structuredClone(args));
       return await originalSetNormalWritesAuthorized(...args);
     };
-    const freshStartPromise = recoveryAdapter.handle(desktopRequest("experiment.start", {
+    const freshStartPromise = observeRejection(recoveryAdapter.handle(desktopRequest("experiment.start", {
       projectId: restartedProjectId,
       experimentId: experiment.experimentId,
       kernelMode: "control",
       model: "openai/gpt-5.6-terra",
       thinkingLevel: "xhigh",
-    }));
+    })));
     const requiredEvent = await bounded(
       recoveryFrontendRequired,
       "fresh control frontend-required event",

@@ -3875,6 +3875,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       }
     };
     let activeCellChallengeBaseline: number | null = null;
+    let activeCellReadCount = 0;
+    let lastActiveCellEvidence = "no active-cell read completed";
     let lastError: unknown;
     while (Date.now() < deadline) {
       assertBindingActive();
@@ -3904,6 +3906,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           for (let attempt = 0; attempt < 10 && Date.now() < deadline; attempt += 1) {
             assertBindingActive();
             try {
+              activeCellReadCount += 1;
+              lastActiveCellEvidence = `read=${activeCellReadCount} did not complete`;
               const activeCell = unwrapMCPResult(await mcp.callUnfiltered("notebook_read_active_cell", {
                 fresh_ms: 100,
                 detailed: true,
@@ -3926,6 +3930,17 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
               if (activeCellChallengeBaseline === null && receivedAt !== null) {
                 activeCellChallengeBaseline = receivedAt;
               }
+              const activeCellRecord = activeCell && typeof activeCell === "object" && !Array.isArray(activeCell)
+                ? activeCell as Record<string, unknown>
+                : null;
+              const rawReceivedAt = activeCellRecord?.frontend_snapshot_received_at_ms;
+              lastActiveCellEvidence = [
+                `reads=${activeCellReadCount}`,
+                `baseline=${activeCellChallengeBaseline ?? "none"}`,
+                `received=${Number.isSafeInteger(rawReceivedAt) ? String(rawReceivedAt) : "invalid"}`,
+                `notebookMatch=${String(activeCellRecord?.notebook_path === binding.notebookPath)}`,
+                `stale=${typeof activeCellRecord?.is_stale === "boolean" ? String(activeCellRecord.is_stale) : "invalid"}`,
+              ].join(", ");
               lastError = new Error("JupyterLab attested, but its active-cell bridge has not delivered a challenge-new snapshot for the control notebook.");
             } catch (error) {
               assertBindingActive();
@@ -3949,7 +3964,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return "safety-only";
     }
     throw new Error(
-      `InstrMCP consent frontend attestation timed out; hardware execution remains blocked: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+      `InstrMCP consent frontend attestation timed out; hardware execution remains blocked: ${lastError instanceof Error ? lastError.message : String(lastError)} Active-cell evidence: ${lastActiveCellEvidence}.`,
     );
   }
 

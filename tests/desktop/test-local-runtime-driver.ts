@@ -2265,7 +2265,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     });
 
     await expect(driver.waitForControlFrontend("control-kernel", snapshot.snapshotId, 1_000))
-      .rejects.toThrow(/attestation timed out/i);
+      .rejects.toThrow(/attestation timed out.*active-cell evidence: reads=\d+, baseline=1000, received=1000, notebookMatch=true, stale=true/i);
     expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
   });
 
