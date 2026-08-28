@@ -1407,8 +1407,10 @@ async function run(): Promise<void> {
       timeout: 60_000,
     });
     const restoreRecoveryNotebook = await selectControlNotebookCell(recoveryPage);
-    await waitForExactControlNotebook(restartedDriver, experiment.mainNotebook);
     const freshStart = await bounded(freshStartPromise, "fresh frontend-attested public control start", 90_000);
+    // Do not compete with the product's synchronous InstrMCP liveness challenge.
+    // Verify the exact notebook independently while the marker cell remains active.
+    await waitForExactControlNotebook(restartedDriver, experiment.mainNotebook);
     await restoreRecoveryNotebook();
     assert.equal(freshStart.ok, true, JSON.stringify(freshStart));
     const freshSessionId = (freshStart.payload as { session: { sessionId: string } }).session.sessionId;
