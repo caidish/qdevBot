@@ -80,6 +80,10 @@ export interface RecapConfig {
 }
 
 export interface ToolsConfig {
+  bash: {
+    /** Optional bash-compatible shell executable, primarily for Windows. */
+    shellPath?: string;
+  };
   read: {
     maxFileBytes: number;
     maxLines: number;
@@ -705,6 +709,7 @@ const DEFAULT_BACKGROUND: BackgroundConfig = {
 };
 
 const DEFAULT_TOOLS: ToolsConfig = {
+  bash: {},
   read: {
     maxFileBytes: 10 * 1024 * 1024,
     maxLines: 2000,
@@ -751,6 +756,7 @@ export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
     typeof userValidationEnabled === "boolean" ? userValidationEnabled : profileDefault;
 
   return {
+    bash: { ...DEFAULT_TOOLS.bash, ...config.tools?.bash },
     read: { ...DEFAULT_TOOLS.read, ...config.tools?.read },
     search: { ...DEFAULT_TOOLS.search, ...config.tools?.search },
     findFiles: { ...DEFAULT_TOOLS.findFiles, ...config.tools?.findFiles },

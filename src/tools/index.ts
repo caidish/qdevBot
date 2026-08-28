@@ -62,7 +62,7 @@ export function createBaseToolsOverride(
   bgConfig?: BackgroundWrapConfig,
   trace?: TraceEmitter,
 ): Record<string, AgentTool> {
-  let bash: AgentTool = createBashTool(cwd);
+  let bash: AgentTool = createBashTool(cwd, toolsConfig.bash.shellPath);
   if (bgConfig?.enabled && bgConfig.bashTimeoutMs > 0) {
     bash = wrapToolForBackground(bash, {
       autoBackgroundMs: bgConfig.bashTimeoutMs,

@@ -587,6 +587,23 @@ describe("tools", () => {
     }
   });
 
+  it("passes the configured bash shell path to the main agent tool", async () => {
+    const missingShell = join(tmpWorkspace, "missing-bash");
+    const configuredTools = resolveToolsConfig({
+      tools: { bash: { shellPath: missingShell } },
+    } as QdevBotConfig);
+    const bash = createBaseToolsOverride(tmpWorkspace, configuredTools, DEFAULT_HOOKS).bash;
+
+    const result = await bash.execute("configured-shell", { command: "true" });
+
+    expect(result.content).toEqual([
+      expect.objectContaining({
+        type: "text",
+        text: expect.stringContaining(`Custom shell path not found: ${missingShell}`),
+      }),
+    ]);
+  });
+
   it("should create custom tools with explicit MemoryManager", () => {
     const tools = createCustomTools("/tmp/test", toolsConfig, DEFAULT_HOOKS, new SnapshotMap(), null, memoryManager);
     expect(tools.length).toBe(9);

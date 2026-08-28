@@ -50,6 +50,12 @@ describe("Windows packaged release evidence helpers", () => {
     expect(source).not.toContain("QDEVBOT_DESKTOP_PACKAGE_MANIFEST=$PWD");
   });
 
+  it("declares the external Windows bash prerequisite in package evidence", () => {
+    const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
+    expect(packager).toContain("The Windows package does not bundle bash.");
+    expect(packager).toContain("tools.bash.shellPath");
+  });
+
   it("routes registered Windows dispatches into reusable packaged gates without job-wide secrets", () => {
     const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const registered = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");

@@ -523,6 +523,8 @@ function packageDesktop(options, targetPlatform) {
       `Current-host architecture only; no cross-architecture ${targetName} attestation.`,
       ...(targetPlatform === "win32" ? [
         ...(signingEvidence?.status === "verified" ? [] : ["Windows package signing has not been attested by this build step."]),
+        "The Windows package does not bundle bash. Install Git for Windows or configure tools.bash.shellPath"
+          + " to a compatible Cygwin/MSYS2 bash.exe before using the agent bash tool.",
         "A bare Windows application directory is not an installed release: native notifications and deep links"
           + " require the verified Start Menu AUMID shortcut and HKCU protocol registration. Build and run"
           + " desktop:package:windows:installer; desktop:install:windows-shortcut is diagnostics-only.",

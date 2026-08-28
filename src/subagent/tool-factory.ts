@@ -77,7 +77,7 @@ export async function createSubagentTools(
     baseToolsOverride.read = wrap(createReadTool(cwd, toolsConfig.read));
   }
   if (roleConfig.baseTools.includes("bash")) {
-    baseToolsOverride.bash = wrap(createBashTool(cwd));
+    baseToolsOverride.bash = wrap(createBashTool(cwd, toolsConfig.bash.shellPath));
   }
   if (roleConfig.baseTools.includes("write")) {
     baseToolsOverride.write = wrap(createWriteTool(cwd));
