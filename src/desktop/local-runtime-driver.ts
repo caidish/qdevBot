@@ -167,21 +167,35 @@ export function matchesActiveCellFrontendSnapshot(
 function matchesChallengedActiveCellFrontendSnapshot(
   value: unknown,
   expectedNotebookPath: string,
-  challengeStartedAt: number,
-  observedAt: number,
+  baselineReceivedAt: number,
 ): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  const snapshotAt = record.frontend_snapshot_ts_ms;
+  const receivedAt = record.frontend_snapshot_received_at_ms;
   return typeof record.cell_type === "string"
     && Number.isInteger(record.cell_index)
     && typeof record.cell_content === "string"
     && typeof record.is_stale === "boolean"
     && record.notebook_path === expectedNotebookPath
-    && Number.isSafeInteger(snapshotAt)
-    && (snapshotAt as number) >= challengeStartedAt
-    && (snapshotAt as number) <= observedAt
-    && observedAt - (snapshotAt as number) <= 2_000;
+    && Number.isSafeInteger(receivedAt)
+    && (receivedAt as number) > baselineReceivedAt;
+}
+
+function activeCellFrontendSnapshotReceivedAt(
+  value: unknown,
+  expectedNotebookPath: string,
+): number | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const receivedAt = record.frontend_snapshot_received_at_ms;
+  return typeof record.cell_type === "string"
+    && Number.isInteger(record.cell_index)
+    && typeof record.cell_content === "string"
+    && record.notebook_path === expectedNotebookPath
+    && Number.isSafeInteger(receivedAt)
+    && (receivedAt as number) > 0
+    ? receivedAt as number
+    : null;
 }
 
 type ControlStartupPhase =
@@ -2366,18 +2380,27 @@ export function writeKernelSpec(
     "    __qdb_ip.user_ns['qdevbot_binding'] = __qdb_binding",
     "    __qdb_phase = 'extension-load'",
     "    __qdb_write_status('starting', __qdb_phase)",
+    "    __qdb_active_cell_bridge = importlib.import_module('instrmcp.servers.jupyter_qcodes.active_cell_bridge')",
+    "    __qdb_original_wrap_snapshot_with_metadata = __qdb_active_cell_bridge._wrap_snapshot_with_metadata",
+    "    def __qdb_wrap_snapshot_with_metadata(snapshot, stale, source, age_ms, stale_reason=None):",
+    "        wrapped = __qdb_original_wrap_snapshot_with_metadata(snapshot, stale, source, age_ms, stale_reason)",
+    "        received_at = getattr(__qdb_active_cell_bridge, '_LAST_TS', None)",
+    "        if isinstance(wrapped, dict) and isinstance(received_at, (int, float)) and not isinstance(received_at, bool) and math.isfinite(received_at) and received_at > 0:",
+    "            wrapped = {**wrapped, 'qdevbot_frontend_ts_ms': wrapped.get('ts_ms'), 'ts_ms': int(received_at * 1000)}",
+    "        return wrapped",
+    "    __qdb_active_cell_bridge._wrap_snapshot_with_metadata = __qdb_wrap_snapshot_with_metadata",
     "    __qdb_notebook_tools_module = importlib.import_module('instrmcp.servers.jupyter_qcodes.core.notebook_tools')",
     "    __qdb_notebook_tools_class = __qdb_notebook_tools_module.NotebookToolRegistrar",
     "    __qdb_original_to_detailed_editing_cell = __qdb_notebook_tools_class._to_detailed_editing_cell",
     "    def __qdb_to_detailed_editing_cell(self, result):",
     "        detailed = __qdb_original_to_detailed_editing_cell(self, result)",
     "        notebook_path = result.get('notebook_path') if isinstance(result, dict) else None",
-    // InstrMCP's backend renames the bridge's raw ts_ms before registrar filtering.
-    "        snapshot_ts_ms = result.get('timestamp_ms') if isinstance(result, dict) else None",
+    // InstrMCP renames the bridge projection's ts_ms before registrar filtering.
+    "        snapshot_received_at_ms = result.get('timestamp_ms') if isinstance(result, dict) else None",
     "        if isinstance(detailed, dict) and isinstance(notebook_path, str):",
     "            detailed = {**detailed, 'notebook_path': notebook_path}",
-    "        if isinstance(detailed, dict) and isinstance(snapshot_ts_ms, int) and not isinstance(snapshot_ts_ms, bool):",
-    "            detailed = {**detailed, 'frontend_snapshot_ts_ms': snapshot_ts_ms}",
+    "        if isinstance(detailed, dict) and isinstance(snapshot_received_at_ms, int) and not isinstance(snapshot_received_at_ms, bool):",
+    "            detailed = {**detailed, 'frontend_snapshot_received_at_ms': snapshot_received_at_ms}",
     "        return detailed",
     "    __qdb_notebook_tools_class._to_detailed_editing_cell = __qdb_to_detailed_editing_cell",
     `    __qdb_ip.run_line_magic('load_ext', ${JSON.stringify(INSTRMCP_EXTENSION_MODULE)})`,
@@ -2407,7 +2430,6 @@ export function writeKernelSpec(
     "    def __qdb_cancel_execution_source(token):",
     "        with __qdb_pending_execution_lock:",
     "            __qdb_pending_execution_sources[:] = [item for item in __qdb_pending_execution_sources if item['token'] != token]",
-    "    __qdb_active_cell_bridge = importlib.import_module('instrmcp.servers.jupyter_qcodes.active_cell_bridge')",
     "    __qdb_original_execute_active_cell = __qdb_active_cell_bridge.execute_active_cell",
     "    def __qdb_execute_active_cell(*args, **kwargs):",
     "        snapshot = getattr(__qdb_active_cell_bridge, '_LAST_SNAPSHOT', None)",
@@ -3864,12 +3886,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           // cell can authorize Control while the first real add/execute request
           // is already destined for a dead comm.
           await sleep(300);
-          // A stale read asks the Comm for a new snapshot, but on a busy
-          // Windows loop that reply can already be over 100 ms old when the
-          // next MCP call observes it. The frontend timestamp must prove that
-          // any stale-labelled response was generated after this challenge;
-          // an attach-time cached snapshot cannot authorize Control.
-          const activeCellChallengeStartedAt = Date.now();
+          // Use the kernel's receive time as a sequence, not browser and Node
+          // wall clocks. A strictly newer receive proves that request_current
+          // completed through the live Comm after this baseline.
+          let activeCellChallengeBaseline: number | null = null;
           for (let attempt = 0; attempt < 10 && Date.now() < deadline; attempt += 1) {
             assertBindingActive();
             try {
@@ -3877,16 +3897,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
                 fresh_ms: 100,
                 detailed: true,
               }));
-              const observedAt = Date.now();
-              if (
-                matchesActiveCellFrontendSnapshot(activeCell, binding.notebookPath)
-                || matchesChallengedActiveCellFrontendSnapshot(
-                  activeCell,
-                  binding.notebookPath,
-                  activeCellChallengeStartedAt,
-                  observedAt,
-                )
-              ) {
+              if (activeCellChallengeBaseline !== null && matchesChallengedActiveCellFrontendSnapshot(
+                activeCell,
+                binding.notebookPath,
+                activeCellChallengeBaseline,
+              )) {
                 const authority = this.getDeviceWriteBrokerStatus();
                 await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
                   expectedEpoch: authority.epoch,
@@ -3896,12 +3911,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
                 binding.frontendMode = "attested";
                 return "attested";
               }
-              lastError = new Error("JupyterLab attested, but its active-cell bridge has not attached to the control notebook.");
+              const receivedAt = activeCellFrontendSnapshotReceivedAt(activeCell, binding.notebookPath);
+              if (activeCellChallengeBaseline === null && receivedAt !== null) {
+                activeCellChallengeBaseline = receivedAt;
+              }
+              lastError = new Error("JupyterLab attested, but its active-cell bridge has not delivered a challenge-new snapshot for the control notebook.");
             } catch (error) {
               assertBindingActive();
               lastError = error;
             }
-            if (attempt < 9) await sleep(25);
+            if (attempt < 9) await sleep(activeCellChallengeBaseline === null ? 25 : 125);
           }
         }
       } catch (error) {

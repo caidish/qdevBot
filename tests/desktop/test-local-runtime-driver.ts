@@ -2201,8 +2201,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         cell_index: 0,
         cell_content: "# exact control notebook",
         notebook_path: experiment.mainNotebook,
-        is_stale: true,
-        frontend_snapshot_ts_ms: activeCellReads === 1 ? Date.now() - 10_000 : Date.now(),
+        is_stale: activeCellReads !== 1,
+        frontend_snapshot_received_at_ms: activeCellReads === 1 ? 1_000 : 2_000,
       };
     });
     await driver.getDeviceWriteBroker().bindRuntime({
@@ -2228,7 +2228,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         cell_content: "# cached control notebook",
         notebook_path: experiment.mainNotebook,
         is_stale: true,
-        frontend_snapshot_ts_ms: Date.now() - 10_000,
+        frontend_snapshot_received_at_ms: 1_000,
       };
     });
     await driver.getDeviceWriteBroker().bindRuntime({
@@ -4642,8 +4642,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
     expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
     expect(startup).toContain("register_target('mcp:toolbar_control', __qdb_toolbar_control)");
-    expect(startup).toContain("snapshot_ts_ms = result.get('timestamp_ms')");
-    expect(startup).toContain("'frontend_snapshot_ts_ms': snapshot_ts_ms");
+    expect(startup).toContain("__qdb_active_cell_bridge._wrap_snapshot_with_metadata = __qdb_wrap_snapshot_with_metadata");
+    expect(startup).toContain("'qdevbot_frontend_ts_ms': wrapped.get('ts_ms'), 'ts_ms': int(received_at * 1000)");
+    expect(startup).toContain("snapshot_received_at_ms = result.get('timestamp_ms')");
+    expect(startup).toContain("'frontend_snapshot_received_at_ms': snapshot_received_at_ms");
     expect(startup).toContain("def __qdb_fsync_parent(path):\n    if os.name == 'nt':\n        return");
     const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");
     const classEnd = startup.indexOf("def __qdb_install_station_owned_virtual_bridge():");
