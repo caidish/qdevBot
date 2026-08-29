@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopRuntimeFingerprint } from "./contract.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 
@@ -97,6 +97,82 @@ function canonicalJson(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+type RuntimeFingerprintEvidence = Omit<DesktopRuntimeFingerprint, "createdAt"> & {
+  createdAt?: DesktopRuntimeFingerprint["createdAt"];
+};
+
+function verifiedFingerprintIdentity(
+  evidence: RuntimeFingerprintEvidence,
+): Omit<DesktopRuntimeFingerprint, "fingerprintHash" | "createdAt"> | null {
+  const { fingerprintHash, createdAt: _createdAt, ...identity } = evidence;
+  if (
+    !/^[a-f0-9]{64}$/.test(fingerprintHash) ||
+    createHash("sha256").update(canonicalJson(identity)).digest("hex") !== fingerprintHash
+  ) return null;
+  return identity;
+}
+
+function managedRuntimeLocation(
+  path: string,
+  python: DesktopRuntimeFingerprint["python"],
+): string | null {
+  if (!isAbsolute(path)) return null;
+  for (const [label, root] of [["environment", python.prefixRealPath], ["base", python.basePrefixRealPath]] as const) {
+    if (!isAbsolute(root)) return null;
+    const relation = relative(root, path);
+    if (relation === "") return label;
+    if (!relation.startsWith("..") && !isAbsolute(relation)) {
+      return `${label}/${relation.split(sep).join("/")}`;
+    }
+  }
+  return null;
+}
+
+function managedRelocationIdentity(
+  identity: Omit<DesktopRuntimeFingerprint, "fingerprintHash" | "createdAt">,
+): unknown | null {
+  if (identity.environment.kind !== "managed") return null;
+  const executableLocation = managedRuntimeLocation(identity.python.executableRealPath, identity.python);
+  const sitePackagesLocations = identity.python.sitePackagesRealPaths.map(
+    (path) => managedRuntimeLocation(path, identity.python),
+  );
+  const qcodesSchemaLocation = managedRuntimeLocation(identity.qcodesSchema.path, identity.python);
+  if (!executableLocation || !qcodesSchemaLocation || sitePackagesLocations.some((path) => path === null)) return null;
+  const {
+    executableRealPath: _executableRealPath,
+    prefixRealPath: _prefixRealPath,
+    basePrefixRealPath: _basePrefixRealPath,
+    environmentMarkerSha256: _environmentMarkerSha256,
+    sitePackagesRealPaths: _sitePackagesRealPaths,
+    ...python
+  } = identity.python;
+  const { path: _qcodesSchemaPath, ...qcodesSchema } = identity.qcodesSchema;
+  return {
+    ...identity,
+    python: { ...python, executableLocation, sitePackagesLocations },
+    qcodesSchema: { ...qcodesSchema, location: qcodesSchemaLocation },
+  };
+}
+
+/**
+ * Compare authenticated runtime evidence while treating QDevBot's verified,
+ * relocatable managed-runtime release directory as a deployment detail.
+ * Ordinary venv/Conda paths and every content-bearing hash remain exact.
+ */
+export function runtimeFingerprintEvidenceMatches(
+  current: RuntimeFingerprintEvidence,
+  expected: RuntimeFingerprintEvidence,
+): boolean {
+  const currentIdentity = verifiedFingerprintIdentity(current);
+  const expectedIdentity = verifiedFingerprintIdentity(expected);
+  if (!currentIdentity || !expectedIdentity) return false;
+  if (canonicalJson(currentIdentity) === canonicalJson(expectedIdentity)) return true;
+  const currentManaged = managedRelocationIdentity(currentIdentity);
+  const expectedManaged = managedRelocationIdentity(expectedIdentity);
+  return currentManaged !== null && expectedManaged !== null &&
+    canonicalJson(currentManaged) === canonicalJson(expectedManaged);
 }
 
 function validateFingerprintDependencyInputs(values: string[]): string[] {
@@ -423,6 +499,24 @@ export class DesktopRuntimeEnvironmentService {
       throw new Error(`No compatible Desktop Python runtime is selected: ${selected.issues.join(" ")}`);
     }
     return selected.pythonPath;
+  }
+
+  isPackagedManagedRuntime(fingerprint: DesktopRuntimeFingerprint): boolean {
+    try {
+      if (
+        fingerprint.environment.kind !== "managed" ||
+        resolve(fingerprint.environment.path) !== this.managedEnvironmentPath ||
+        resolve(fingerprint.environment.pythonPath) !== join(this.managedEnvironmentPath, "bin", "python")
+      ) return false;
+      const layout = resolveSelectedPythonLayout(fingerprint.environment.pythonPath);
+      return layout.managedRelocatable &&
+        layout.declaredRootRealPath === realpathSync(this.managedEnvironmentPath) &&
+        fingerprint.python.executableRealPath === layout.executableRealPath &&
+        fingerprint.python.prefixRealPath === layout.prefixRealPath &&
+        fingerprint.python.basePrefixRealPath === layout.managedBasePrefixRealPath;
+    } catch {
+      return false;
+    }
   }
 
   fingerprint(dependencies: string[] = []): DesktopRuntimeFingerprint {

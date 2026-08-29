@@ -123,7 +123,10 @@ import {
   isDeclarativeStationSafetyDescriptor,
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
-import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  DesktopRuntimeEnvironmentService,
+  runtimeFingerprintEvidenceMatches,
+} from "./runtime-environment-service.js";
 import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
 import { DesktopCredentialStore } from "./credential-store.js";
@@ -168,6 +171,24 @@ function canonicalJson(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+/** Managed Runtime releases are app-attested independently. Keep the user's
+ * immutable source-driver approval across those releases, while user-managed
+ * environments and installed-package drivers remain exact-runtime bound. */
+export function frozenSourceAuthorizationRuntimeIsCompatible(input: {
+  authorizedRuntimeFingerprintHash: string;
+  currentRuntimeFingerprintHash: string;
+  selectedRuntimeKind: "managed" | "conda" | "venv";
+  selectedRuntimeIsPackagedManaged: boolean;
+  snapshotRuntimeFingerprintHash: string;
+  sourceOnlyAuthorization: boolean;
+}): boolean {
+  if (input.snapshotRuntimeFingerprintHash !== input.authorizedRuntimeFingerprintHash) return false;
+  if (input.currentRuntimeFingerprintHash === input.authorizedRuntimeFingerprintHash) return true;
+  return input.selectedRuntimeKind === "managed" &&
+    input.selectedRuntimeIsPackagedManaged &&
+    input.sourceOnlyAuthorization;
 }
 
 function publicTutorialCellSource(journey: DesktopTutorialJourneyState): string {
@@ -1135,30 +1156,34 @@ export class DesktopAdapter {
     });
     this.stationDriverProbeReceiptVerifier = (evidence, receipt) =>
       this.stationProfileRevisionService.verifyDriverProbeReceipt(evidence, receipt);
-    this.stationDriverProbeRuntimeVerifier = (station) => {
+    const stationRuntimeVerifier = (station: DesktopStationRecord) => {
       try {
         const dependencies = [...new Set([
           ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
           ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
         ])].sort();
-        return this.runtimeEnvironmentService.verifyFingerprint(dependencies, station.runtimeFingerprintHash ?? "");
+        if (!station.stationRevisionId || !station.runtimeFingerprintHash) return false;
+        const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId);
+        const current = this.runtimeEnvironmentService.fingerprint(dependencies);
+        return station.runtimeFingerprintHash === bundle.runtimeFingerprint.fingerprintHash && (
+          runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint) ||
+          frozenSourceAuthorizationRuntimeIsCompatible({
+            authorizedRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+            currentRuntimeFingerprintHash: current.fingerprintHash,
+            selectedRuntimeKind: current.environment.kind,
+            selectedRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(current),
+            snapshotRuntimeFingerprintHash: station.runtimeFingerprintHash,
+            sourceOnlyAuthorization: (station.packageDrivers?.length ?? 0) === 0,
+          })
+        );
       } catch {
         return false;
       }
     };
+    this.stationDriverProbeRuntimeVerifier = stationRuntimeVerifier;
     this.stationDriverExecutionAuthorizationReceiptVerifier = (authorization, receipt) =>
       this.stationProfileRevisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt);
-    this.stationDriverExecutionAuthorizationRuntimeVerifier = (station) => {
-      try {
-        const dependencies = [...new Set([
-          ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
-          ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
-        ])].sort();
-        return this.runtimeEnvironmentService.verifyFingerprint(dependencies, station.runtimeFingerprintHash ?? "");
-      } catch {
-        return false;
-      }
-    };
+    this.stationDriverExecutionAuthorizationRuntimeVerifier = stationRuntimeVerifier;
     this.stationPromotionService = options.stationPromotionService ?? null;
     this.stationDriverProbeService = options.stationDriverProbeService ?? null;
     this.stationConnectivityService = options.stationConnectivityService ?? null;
@@ -1204,6 +1229,7 @@ export class DesktopAdapter {
         pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
         stationSnapshotExecutionAuthorizationVerifier: (authorization, receipt, snapshot) => {
           if (!this.stationDriverExecutionAuthorizationReceiptVerifier(authorization, receipt)) return false;
+          if (!snapshot.runtimeFingerprintHash) return false;
           try {
             const dependencies = [...new Set([
               ...authorization.authority.drivers.flatMap((driver) => driver.dependencies),
@@ -1213,8 +1239,14 @@ export class DesktopAdapter {
             const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(
               authorization.authority.stationRevisionId,
             );
-            return runtime.fingerprintHash === authorization.authority.runtimeFingerprintHash &&
-              snapshot.runtimeFingerprintHash === runtime.fingerprintHash &&
+            return frozenSourceAuthorizationRuntimeIsCompatible({
+              authorizedRuntimeFingerprintHash: authorization.authority.runtimeFingerprintHash,
+              currentRuntimeFingerprintHash: runtime.fingerprintHash,
+              selectedRuntimeKind: runtime.environment.kind,
+              selectedRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(runtime),
+              snapshotRuntimeFingerprintHash: snapshot.runtimeFingerprintHash,
+              sourceOnlyAuthorization: authorization.authority.packageDrivers === undefined,
+            }) &&
               bundle.manifestSha256 === authorization.authority.manifestSha256 &&
               bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256 &&
               bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;

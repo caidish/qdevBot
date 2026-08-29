@@ -6,6 +6,7 @@ import { arch, homedir, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   DesktopAdapter,
+  frozenSourceAuthorizationRuntimeIsCompatible,
   QdevBotDesktopAgentBridge,
   type CreateDesktopAgentBridgeOptions,
   type DesktopAgentBridge,
@@ -62,6 +63,49 @@ interface FrontendAttestedDeviceWriteBroker {
 afterEach(() => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+it("keeps frozen source-driver authorization valid across an attested managed Runtime upgrade", () => {
+  const base = {
+    authorizedRuntimeFingerprintHash: "a".repeat(64),
+    currentRuntimeFingerprintHash: "b".repeat(64),
+    snapshotRuntimeFingerprintHash: "a".repeat(64),
+    selectedRuntimeIsPackagedManaged: true,
+    sourceOnlyAuthorization: true,
+  } as const;
+
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "managed",
+  })).toBe(true);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "conda",
+  })).toBe(false);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "venv",
+  })).toBe(false);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "managed",
+    selectedRuntimeIsPackagedManaged: false,
+  })).toBe(false);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "managed",
+    sourceOnlyAuthorization: false,
+  })).toBe(false);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "managed",
+    snapshotRuntimeFingerprintHash: "c".repeat(64),
+  })).toBe(false);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    selectedRuntimeKind: "conda",
+    currentRuntimeFingerprintHash: base.authorizedRuntimeFingerprintHash,
+  })).toBe(true);
 });
 
 it("records resume context without starting an unsolicited Agent turn", async () => {
