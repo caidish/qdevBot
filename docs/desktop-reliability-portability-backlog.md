@@ -21,7 +21,10 @@
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
 - 新 instrMCP revision 已写入 lock，并已重建默认 runtime bundle：**已修未验收**。
 - 旧 Pi SDK 与开发工具漏洞、打包 Node 版本不兼容：**已修未验收**；生产依赖和完整依赖审计均为 0。
-- 固定端口与完全退出清理：**已修未验收**；旧 Session 兼容、完整可迁移打包和长期运行：**未验收**。
+- 固定端口、WebView、localhost 嵌入、控制启动和完全退出清理：**已在最终 App 验收**。
+- 最终 App 已在独立目录和独立用户状态中完成首次启动、教程控制、停止、退出、重开和 Session Resume；真正的另一台干净 Mac 尚未验收。
+- 零消息 Session 过去只记录历史路径但不创建文件，导致重开后无法 Resume：**已修并在最终 App 验收**。
+- 一个月跨版本与 7–8 天真实运行：**仍未验收**；safety recovery 工作区修改继续暂缓。
 
 ## P0：会直接阻止用户继续工作的事项
 
@@ -44,15 +47,15 @@
 
 ### REL-03 Jupyter consent 前端偶发无法附着
 
-- **状态**：Cookie 修复已提交，最终 App 尚未验收。
+- **状态**：当前最终 App 流程已验收；20 次连续循环尚未执行。
 - **现象**：长期停在 `Waiting for the JupyterLab consent frontend to attach`，随后 attestation timeout。
 - **已处理**：迁移并清理旧的 localhost 登录 Cookie。
-- **仍需证明**：WebView 首次打开、重载、恢复、更换 Jupyter 端口和 App 重启后都能自动附着。
+- **已证明**：独立状态首次启动和 App 重启后的 Resume 都自动附着；控制状态达到 Agent ready、Kernel ready、InstrMCP connected。Jupyter 重启后从 `localhost:56741` 自适应换到 `localhost:57638`，无需用户打开外部页面。
 - **验收**：连续启动/停止/恢复 20 次无超时；Cookie 数量保持有界；不要求用户手动打开 Jupyter 页面触发附着。
 
 ### REL-04 Jupyter URL 被误判为不能嵌入
 
-- **状态**：已修未验收。
+- **状态**：`localhost` 最终 App 已验收；`127.0.0.1` 和恶意地址仍由自动测试覆盖。
 - **现象**：显示 `non-loopback or malformed JupyterLab URL; embedding is disabled`。
 - **风险**：服务绑定 `127.0.0.1`，浏览器入口会转换为 `localhost`；各层必须接受并核对同一个经过证明的本机地址，不能各自写死不同主机名。
 - **目标**：统一生成和验证 Jupyter URL；只接受 `http` 本机地址、实际端口、当前 PID/token 和 `/lab` 路径。
@@ -60,16 +63,23 @@
 
 ### REL-05 停止、关闭窗口、退出 App 的含义不清楚
 
-- **状态**：未验收。
+- **状态**：正常 Stop、完全退出、重开已在最终 App 验收；崩溃路径仍需专项验收。
 - **现象**：用户停止或退出后仍看到旧 Supervisor/Jupyter；旧进程随后占端口或让新 App 连接到错误实例。
 - **现有行为**：关闭窗口会故意保留 Supervisor 以支持长任务；升级时会替换空闲 Supervisor；Jupyter 有 API shutdown、TERM、KILL 清理。
 - **已修**：Close Window 和 Leave Running 继续保留后台任务；Quit 与 Stop then Quit 在无控制所有者、无安全锁后，请求 Supervisor 关闭 Project/Jupyter 并结束自身。成功响应写回后才删除 socket/PID；若控制仍活动或安全状态未知则拒绝退出。自动测试已覆盖成功关闭与忙碌拒绝。
 - **目标**：界面明确区分“关闭窗口但继续运行”和“完全退出并停止”；正常 Stop 必须回收本 Session 的 kernel/Jupyter；完全退出必须回收 App 拥有的空闲进程；绝不杀死其他 Project 或用户进程。
 - **验收**：检查真实进程树；Stop、窗口关闭、完全退出、崩溃恢复和升级五条路径都没有孤儿进程或误杀。
 
+### REL-07 零消息 Session 重开后不能 Resume
+
+- **状态**：已验收，提交 `0f293b05`。
+- **原问题**：Pi 只在第一条 Agent 回复后创建历史文件。Desktop 已经保存了 Session 路径，但用户若未发消息就停止、退出，重开后 Resume 会报历史文件不存在。
+- **修复**：Desktop Agent 就绪时立即创建最小合法历史文件；后续消息仍正常追加，不改变普通 CLI 的延迟保存行为。
+- **最终 App 证据**：创建控制 Session 后不发送任何消息，确认历史文件已存在；Stop、Quit 后所有 App/Supervisor/Jupyter 进程退出；重开后 Resume 成功创建新运行段，Agent、Kernel、InstrMCP 全部 ready/connected。
+
 ### REL-06 新 instrMCP 尚未进入运行环境
 
-- **状态**：已修未验收。
+- **状态**：已在最终 App 验收。
 - **已证明**：lock 和默认 bundle 都指向含 add-cell 与自动端口修复的 `6980bba29e0937682cca095fb479040371fcf1aa`；bundle `qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4` 已通过完整解压、文件校验和 Python 探测，实际 import 报告 instrMCP `2.4.4`。旧 bundle 仍保留为本地回退副本。
 - **目标**：重建 managed runtime，验证 add-cell 修复，再装入最终 App。
 - **验收**：bundle manifest、运行时实际 import 和 App 内行为都使用新 revision；旧 bundle 不会被误用。
@@ -104,14 +114,15 @@
 
 ### PKG-05 可迁移性没有最终证据
 
-- **状态**：部分通过，完整 App 仍未验收；当前 package manifest 明确记录 `cleanMachineAttested: false`。
+- **状态**：独立目录、独立用户状态的同机验收通过；真正干净机器仍未验收，package manifest 如实记录 `cleanMachineAttested: false`。
 - **已有证据**：打包 runtime 已解压到独立系统临时目录运行，Python 和 instrMCP、qmeasure、qcodes、ipykernel、JupyterLab 均从新位置正常加载，没有使用源码仓库或 Conda。App 内不再包含 `.DS_Store` 或 source map 等开发机杂物。
 - **目标**：App 不依赖源码仓库、开发机绝对路径、Home 下的 Python、Node 或旧 cache；首次启动只在自己的用户数据目录写文件。
 - **验收**：把打包 App 复制到一个没有 qdevbot 源码和开发依赖的干净用户环境，启动、创建模拟 Station/Project、运行 Notebook、退出并再次打开。
+- **本次证据**：最终 App 复制到 `/private/tmp`，产品状态和 Code OSS 用户状态均为空且独立；managed runtime、Project、Station、配置、Session 全部写入该隔离根目录。Computer Use 完成首次启动、控制、停止、退出、重开、Resume；包内提交为 `0f293b05`，严格签名校验通过。
 
 ### PKG-06 旧依赖有漏洞，最新版又要求较新的 Node
 
-- **状态**：已修未验收。
+- **状态**：已在最终 App 验收。
 - **原问题**：旧 Pi SDK 已停止维护，生产依赖包含 20 个已知漏洞；开发和 CI 依赖另有 6 个漏洞。直接升级最新版后，桌面 App 自带的 Node 20 又无法加载其 Node 22 专用接口。
 - **已修**：切换到维护中的 Pi SDK `0.84.4`；禁用 Project 内自动发现的 Pi 扩展；认证信息只使用 qdevbot 自己的内存凭据，不创建 Pi 私有认证目录；升级受影响的开发工具。`npm audit` 对生产依赖和全部依赖均报告 0。
 - **桌面兼容**：打包阶段固定使用 `undici 7.29.0`，并把 Pi 唯一使用的 Node 22 `fs.globSync` 调用替换为现有的 `fast-glob`。替换只接受精确版本和精确源码；上游内容变化时打包立即失败，不会静默修改未知代码。
@@ -128,7 +139,7 @@
 
 ### LONG-02 一个月前的 Session 必须可读、可继续
 
-- **状态**：未验收。
+- **状态**：同版本退出重开及零消息 Session 已验收；31 天和跨版本 fixture 仍未验收。
 - **目标**：旧 Session 原样可读；若当前版本不能直接继续，显示清楚原因并提供迁移/重新检查入口，不能只显示无效 UUID。
 - **验收**：保存跨版本 fixture；把时间推进 31 天；升级 runtime、安全 provider 和 capability worker 后仍能浏览并通过新检查继续。
 
@@ -146,3 +157,12 @@
 4. 按根目录 `manual_test.md` 顺序执行全部人工测试并记录实际结果。
 5. 使用 Computer Use 完成 Home → Station → Project → Experiment → Jupyter → Stop → Relaunch → Continue → Recover → Quit 全流程。
 6. 只有上述证据全部通过，才把本文件所有项目标为“已验收”。
+
+## 2026-08-29 最终 App 验收记录
+
+- 相关自动测试：12 个测试文件、146 个测试全部通过；TypeScript 主程序和扩展编译通过。
+- 打包提交：`0f293b0564df6a2ba6d0600b68f7cdb8122b31fd`。
+- App 内容哈希：`cae734e2e135e1a3cced5183ecd2bdc6b07865c1ced2cbc4285914e2069fdc3e`；严格签名校验通过。
+- managed runtime：`qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4`。
+- Computer Use：独立状态首次启动、WebView、教程 Station、localhost Jupyter、控制启动、停止、安全收尾、完全退出、重开、零消息 Session Resume 全部通过。
+- 未覆盖：真实硬件、另一台干净 Mac、并行两个 Project、20 次 consent 循环、31 天跨版本和 7–8 天真实持续运行。
