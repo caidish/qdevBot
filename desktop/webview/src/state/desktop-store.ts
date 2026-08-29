@@ -4044,6 +4044,7 @@ export class DesktopStore {
       await this.ensureRuntimeReady();
       const { project, journey } = await this.client.call("tutorial.create", {});
       this.set({ tutorial: journey, tutorialDeleted: null });
+      await this.loadStations();
       await this.enterWorkspace(project);
       this.pushToast("success", "Tutorial ready", "Sample Project created or reopened with its simulated Station.");
       return true;
