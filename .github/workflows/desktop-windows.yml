@@ -40,9 +40,9 @@ jobs:
         os: [windows-latest, ubuntu-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -194,7 +194,7 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run test:desktop:l3
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && always()
         with:
           name: windows-l3-${{ github.run_id }}
@@ -219,9 +219,9 @@ jobs:
         os: [windows-latest, ubuntu-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -275,7 +275,7 @@ jobs:
             for (const f of failed.sort()) console.log('  FAIL', f);
           " || echo "no JSON produced"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: survey-${{ matrix.os }}
