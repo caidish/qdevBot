@@ -294,68 +294,78 @@ export function packageMacOS(options = {}) {
   if (options.reuseBuiltHost) {
     if (!existsSync(appPath)) throw new Error(`Reusable packaged host is missing: ${appPath}`);
     verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
-  } else {
-    rmSync(outputDirectory, { recursive: true, force: true });
-    const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
-    const tasks = [
-      "compile-build-pr",
-      "compile-extensions-build-pr",
-      "compile-extension-media-build",
-      "minify-vscode",
-      `vscode-darwin-${requestedArch}-min-ci`,
-      "compile-client",
-    ];
-    (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
   }
+  const previousOutputDirectory = join(
+    prepared.cacheDir,
+    `.VSCode-darwin-${requestedArch}.previous-${randomUUID()}`,
+  );
+  const hadPreviousOutput = existsSync(outputDirectory);
+  if (hadPreviousOutput) renameSync(outputDirectory, previousOutputDirectory);
+  let packageCompleted = false;
+  try {
+    if (options.reuseBuiltHost) {
+      cpSync(previousOutputDirectory, outputDirectory, { recursive: true, verbatimSymlinks: true });
+    } else {
+      const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
+      const tasks = [
+        "compile-build-pr",
+        "compile-extensions-build-pr",
+        "compile-extension-media-build",
+        "minify-vscode",
+        `vscode-darwin-${requestedArch}-min-ci`,
+        "compile-client",
+      ];
+      (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
+    }
 
-  if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
-  if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
-  const appRoot = join(appPath, "Contents", "Resources", "app");
-  const packagedNativeRuntime = options.runBuild === undefined
-    ? verifyNativeRuntime({
-        tree: appRoot,
-        electronExecutable: join(appPath, "Contents", "MacOS", "Electron"),
-      })
-    : null;
-  const packagedProduct = json(join(appRoot, "product.json"), "Packaged product.json");
-  if (packagedProduct.applicationName !== prepared.product.applicationName) {
-    throw new Error("Packaged product identity does not match the prepared QDevBot product.");
-  }
-  if (packagedProduct.commit !== prepared.pin.commit) {
-    throw new Error(`Packaged Code - OSS commit mismatch: expected ${prepared.pin.commit}, observed ${packagedProduct.commit}.`);
-  }
-  verifyBuiltHostPolicy(appRoot);
-  const qdevbotBundles = verifyPackagedQdevbotBundles(appRoot);
+    if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
+    if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
+    const appRoot = join(appPath, "Contents", "Resources", "app");
+    const packagedNativeRuntime = options.runBuild === undefined
+      ? verifyNativeRuntime({
+          tree: appRoot,
+          electronExecutable: join(appPath, "Contents", "MacOS", "Electron"),
+        })
+      : null;
+    const packagedProduct = json(join(appRoot, "product.json"), "Packaged product.json");
+    if (packagedProduct.applicationName !== prepared.product.applicationName) {
+      throw new Error("Packaged product identity does not match the prepared QDevBot product.");
+    }
+    if (packagedProduct.commit !== prepared.pin.commit) {
+      throw new Error(`Packaged Code - OSS commit mismatch: expected ${prepared.pin.commit}, observed ${packagedProduct.commit}.`);
+    }
+    verifyBuiltHostPolicy(appRoot);
+    const qdevbotBundles = verifyPackagedQdevbotBundles(appRoot);
 
-  const packagedExtensions = join(appRoot, "extensions");
-  const packagedQdevbot = join(packagedExtensions, "qdevbot-desktop");
-  rmSync(packagedQdevbot, { recursive: true, force: true });
-  cpSync(staged.target, packagedQdevbot, { recursive: true, verbatimSymlinks: true });
-  const inventory = enforceBuiltInAllowlist(packagedExtensions, prepared.policy);
-  const packagedExtensionManifest = verifyInstalledExtension(packagedQdevbot, sourceInputs);
+    const packagedExtensions = join(appRoot, "extensions");
+    const packagedQdevbot = join(packagedExtensions, "qdevbot-desktop");
+    rmSync(packagedQdevbot, { recursive: true, force: true });
+    cpSync(staged.target, packagedQdevbot, { recursive: true, verbatimSymlinks: true });
+    const inventory = enforceBuiltInAllowlist(packagedExtensions, prepared.policy);
+    const packagedExtensionManifest = verifyInstalledExtension(packagedQdevbot, sourceInputs);
 
-  const packagedRuntime = join(appPath, "Contents", "Resources", "qdevbot-runtime");
-  rmSync(packagedRuntime, { recursive: true, force: true });
-  mkdirSync(packagedRuntime, { recursive: true });
-  cpSync(runtimeBundle.manifestPath, join(packagedRuntime, "manifest.json"));
-  cpSync(runtimeBundle.archivePath, join(packagedRuntime, runtimeBundle.manifest.archive));
-  const verifiedPackagedRuntime = verifyManagedRuntimeBundle(packagedRuntime, {
-    platform,
-    arch: requestedArch,
-    probeRunner: options.managedRuntimeProbeRunner,
-  });
-  if (
-    verifiedPackagedRuntime.manifestHash !== runtimeBundle.manifestHash
-    || verifiedPackagedRuntime.archiveSha256 !== runtimeBundle.archiveSha256
-  ) {
-    throw new Error("Packaged managed runtime does not match the verified source bundle.");
-  }
+    const packagedRuntime = join(appPath, "Contents", "Resources", "qdevbot-runtime");
+    rmSync(packagedRuntime, { recursive: true, force: true });
+    mkdirSync(packagedRuntime, { recursive: true });
+    cpSync(runtimeBundle.manifestPath, join(packagedRuntime, "manifest.json"));
+    cpSync(runtimeBundle.archivePath, join(packagedRuntime, runtimeBundle.manifest.archive));
+    const verifiedPackagedRuntime = verifyManagedRuntimeBundle(packagedRuntime, {
+      platform,
+      arch: requestedArch,
+      probeRunner: options.managedRuntimeProbeRunner,
+    });
+    if (
+      verifiedPackagedRuntime.manifestHash !== runtimeBundle.manifestHash
+      || verifiedPackagedRuntime.archiveSha256 !== runtimeBundle.archiveSha256
+    ) {
+      throw new Error("Packaged managed runtime does not match the verified source bundle.");
+    }
 
-  const signApplication = options.signApplication
-    ?? (options.runBuild === undefined ? signMacOSApplication : null);
-  if (signApplication) signApplication(appPath);
+    const signApplication = options.signApplication
+      ?? (options.runBuild === undefined ? signMacOSApplication : null);
+    if (signApplication) signApplication(appPath);
 
-  const manifest = {
+    const manifest = {
     schemaVersion: 1,
     kind: "qdevbot-code-oss-macos-phase-one",
     arch: requestedArch,
@@ -397,9 +407,25 @@ export function packageMacOS(options = {}) {
       "Current-host architecture only; no universal binary attestation.",
       "Clean-machine launch has not been attested by this build step.",
     ],
-  };
-  atomicJson(manifestPath, manifest);
-  return { appPath, manifestPath, manifest };
+    };
+    atomicJson(manifestPath, manifest);
+    packageCompleted = true;
+    return { appPath, manifestPath, manifest };
+  } catch (error) {
+    rmSync(outputDirectory, { recursive: true, force: true });
+    if (hadPreviousOutput && existsSync(previousOutputDirectory)) {
+      renameSync(previousOutputDirectory, outputDirectory);
+    }
+    throw error;
+  } finally {
+    if (packageCompleted && hadPreviousOutput && existsSync(previousOutputDirectory)) {
+      try {
+        rmSync(previousOutputDirectory, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`[package-macos] previous App cleanup deferred: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

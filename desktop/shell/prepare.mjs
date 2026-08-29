@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { preparedSourceSha256 } from "./integrity.mjs";
@@ -284,60 +284,82 @@ export async function prepare() {
     }
   }
 
-  rmSync(CACHE_DIR, { recursive: true, force: true });
-  mkdirSync(CACHE_DIR, { recursive: true });
-  const tarballPath = join(CACHE_DIR, "upstream.tar.gz");
-  const source = await fetchTarball(pin, tarballPath);
-  const computedHash = await sha256File(tarballPath);
+  mkdirSync(dirname(CACHE_DIR), { recursive: true });
+  const candidateDir = mkdtempSync(join(dirname(CACHE_DIR), `.${basename(CACHE_DIR)}.prepare-`));
+  let promoted = false;
+  try {
+    const tarballPath = join(candidateDir, "upstream.tar.gz");
+    const source = await fetchTarball(pin, tarballPath);
+    const computedHash = await sha256File(tarballPath);
 
-  if (pin.tarballSha256 && pin.tarballSha256 !== computedHash) {
-    rmSync(CACHE_DIR, { recursive: true, force: true });
-    throw new Error(
-      `Upstream tarball hash mismatch.\n  expected: ${pin.tarballSha256}\n  actual:   ${computedHash}\nAborting — the cache was removed.`,
-    );
-  }
-  if (!pin.tarballSha256) {
-    if (!RECORD_HASH) {
-      console.log(`[prepare] no tarballSha256 recorded. Computed: ${computedHash}`);
-      console.log("[prepare] re-run with --record-hash to pin it into UPSTREAM.json.");
-    } else {
-      pin.tarballSha256 = computedHash;
-      writeFileSync(PIN_PATH, `${JSON.stringify(pin, null, 2)}\n`, "utf8");
-      console.log(`[prepare] recorded tarballSha256 ${computedHash} in UPSTREAM.json`);
+    if (pin.tarballSha256 && pin.tarballSha256 !== computedHash) {
+      throw new Error(
+        `Upstream tarball hash mismatch.\n  expected: ${pin.tarballSha256}\n  actual:   ${computedHash}\nAborting — the previous cache was preserved.`,
+      );
     }
+    if (!pin.tarballSha256) {
+      if (!RECORD_HASH) {
+        console.log(`[prepare] no tarballSha256 recorded. Computed: ${computedHash}`);
+        console.log("[prepare] re-run with --record-hash to pin it into UPSTREAM.json.");
+      } else {
+        pin.tarballSha256 = computedHash;
+        writeFileSync(PIN_PATH, `${JSON.stringify(pin, null, 2)}\n`, "utf8");
+        console.log(`[prepare] recorded tarballSha256 ${computedHash} in UPSTREAM.json`);
+      }
+    }
+
+    const extractDir = join(candidateDir, `vscode-${pin.commit}`);
+    extractTarball(tarballPath, extractDir);
+    const patchFileHashes = applyPatches(extractDir, patchEntries);
+    const overlayKeys = overlayProduct(extractDir);
+
+    const preparedHash = preparedSourceSha256(extractDir);
+    const preserveStampIdentity = previousStamp
+      && previousStamp.commit === pin.commit
+      && previousStamp.tarballSha256 === (pin.tarballSha256 ?? computedHash)
+      && previousStamp.patchesHash === patchesHash
+      && previousStamp.productOverlayHash === productOverlayHash
+      && previousStamp.preparedSourceSha256 === preparedHash;
+    const stamp = {
+      commit: pin.commit,
+      tag: pin.tag ?? null,
+      source,
+      tarballSha256: pin.tarballSha256 ?? computedHash,
+      patches: patchEntries,
+      patchesHash,
+      patchHashes: individualPatchHashes,
+      patchFileHashes,
+      auditedPre0005Anchors: auditedPre0005Anchors(pin),
+      productOverlayHash,
+      productOverlayKeys: overlayKeys ?? [],
+      preparedSourceSha256: preparedHash,
+      preparedAt: preserveStampIdentity ? previousStamp.preparedAt : new Date().toISOString(),
+      stampId: preserveStampIdentity ? previousStamp.stampId : randomUUID(),
+    };
+    writeFileSync(join(candidateDir, "PREPARED.json"), `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
+
+    const previousDir = `${CACHE_DIR}.previous-${randomUUID()}`;
+    const hadPrevious = existsSync(CACHE_DIR);
+    if (hadPrevious) renameSync(CACHE_DIR, previousDir);
+    try {
+      renameSync(candidateDir, CACHE_DIR);
+      promoted = true;
+    } catch (error) {
+      if (hadPrevious && !existsSync(CACHE_DIR) && existsSync(previousDir)) renameSync(previousDir, CACHE_DIR);
+      throw error;
+    }
+    if (hadPrevious) {
+      try {
+        rmSync(previousDir, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`[prepare] previous cache cleanup deferred: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    console.log(`[prepare] ready at ${join(CACHE_DIR, `vscode-${pin.commit}`)} (${patchEntries.length} patches, overlay keys: ${(overlayKeys ?? []).length})`);
+    return { skipped: false, stamp };
+  } finally {
+    if (!promoted) rmSync(candidateDir, { recursive: true, force: true });
   }
-
-  const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
-  extractTarball(tarballPath, extractDir);
-  const patchFileHashes = applyPatches(extractDir, patchEntries);
-  const overlayKeys = overlayProduct(extractDir);
-
-  const preparedHash = preparedSourceSha256(extractDir);
-  const preserveStampIdentity = previousStamp
-    && previousStamp.commit === pin.commit
-    && previousStamp.tarballSha256 === (pin.tarballSha256 ?? computedHash)
-    && previousStamp.patchesHash === patchesHash
-    && previousStamp.productOverlayHash === productOverlayHash
-    && previousStamp.preparedSourceSha256 === preparedHash;
-  const stamp = {
-    commit: pin.commit,
-    tag: pin.tag ?? null,
-    source,
-    tarballSha256: pin.tarballSha256 ?? computedHash,
-    patches: patchEntries,
-    patchesHash,
-    patchHashes: individualPatchHashes,
-    patchFileHashes,
-    auditedPre0005Anchors: auditedPre0005Anchors(pin),
-    productOverlayHash,
-    productOverlayKeys: overlayKeys ?? [],
-    preparedSourceSha256: preparedHash,
-    preparedAt: preserveStampIdentity ? previousStamp.preparedAt : new Date().toISOString(),
-    stampId: preserveStampIdentity ? previousStamp.stampId : randomUUID(),
-  };
-  writeFileSync(STAMP_PATH, `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
-  console.log(`[prepare] ready at ${extractDir} (${patchEntries.length} patches, overlay keys: ${(overlayKeys ?? []).length})`);
-  return { skipped: false, stamp };
 }
 
 // Run as CLI (not when imported by tests).

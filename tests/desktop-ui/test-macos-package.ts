@@ -337,6 +337,18 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(JSON.parse(readFileSync(join(packagedRuntime, "manifest.json"), "utf8"))).toEqual(item.runtime.manifest);
     expect(sha256File(join(packagedRuntime, "runtime.tar.gz"))).toBe(item.runtime.manifest.archiveSha256);
 
+    const previousManifest = readFileSync(result.manifestPath, "utf8");
+    const previousProduct = readFileSync(join(result.appPath, "Contents", "Resources", "app", "product.json"), "utf8");
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      runBuild: () => { throw new Error("simulated replacement build failure"); },
+      signApplication: () => {},
+    })).toThrow(/simulated replacement build failure/i);
+    expect(readFileSync(result.manifestPath, "utf8")).toBe(previousManifest);
+    expect(readFileSync(join(result.appPath, "Contents", "Resources", "app", "product.json"), "utf8")).toBe(previousProduct);
+
     // A previously attested host may be reused for a QDevBot-only refresh,
     // but only while its entire App tree still matches the prior manifest.
     write(join(item.installOptions.webviewDist, "assets", "index.js"), "export const refreshed = true;\n");

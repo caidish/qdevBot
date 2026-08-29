@@ -218,6 +218,22 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(readFileSync(prepared, "utf8")).toBe("patched\n");
   });
 
+  it("preserves the previous usable cache when a replacement prepare fails", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const prepared = join(cacheDir, "vscode-fixturecommit0001", "src", "hello.txt");
+    const stampPath = join(cacheDir, "PREPARED.json");
+    const beforeSource = readFileSync(prepared, "utf8");
+    const beforeStamp = readFileSync(stampPath, "utf8");
+
+    writeFileSync(join(root, "fixture-patches", "0002-fixture.patch"), "not a patch\n");
+    const failed = runPrepare();
+
+    expect(failed.code).not.toBe(0);
+    expect(readFileSync(prepared, "utf8")).toBe(beforeSource);
+    expect(readFileSync(stampPath, "utf8")).toBe(beforeStamp);
+  });
+
   test("WB-PATCH-01 uses exactly the ordered nineteen-patch queue", async () => {
     await steppedTest.step("the release queue and every patch file are exact", () => {
       expect(seriesEntries()).toEqual(expectedSeries);
