@@ -53,6 +53,7 @@ jobs:
           SIGNING_PFX_BASE64: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_BASE64 }}
           SIGNING_PFX_PASSWORD: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD }}
           SIGNING_TIMESTAMP_URL: ${{ secrets.QDEVBOT_AUTHENTICODE_TIMESTAMP_URL }}
+          PAID_OPENAI_BASE_URL: ${{ inputs.level == 'L7' && secrets.OPENAI_BASE_URL || '' }}
           PAID_OPENAI_API_KEY: ${{ inputs.level == 'L7' && secrets.OPENAI_API_KEY || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -60,6 +61,7 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) { throw 'QDEVBOT_WINDOWS_SIGNING_PFX_BASE64 is required.' }
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) { throw 'QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD is required.' }
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_TIMESTAMP_URL)) { throw 'QDEVBOT_AUTHENTICODE_TIMESTAMP_URL is required.' }
+          if ($env:QDEVBOT_WINDOWS_RELEASE_LEVEL -eq 'L7' -and [string]::IsNullOrWhiteSpace($env:PAID_OPENAI_BASE_URL)) { throw 'OPENAI_BASE_URL is required for L7.' }
           if ($env:QDEVBOT_WINDOWS_RELEASE_LEVEL -eq 'L7' -and [string]::IsNullOrWhiteSpace($env:PAID_OPENAI_API_KEY)) { throw 'OPENAI_API_KEY is required for L7.' }
           $pfx = Join-Path $env:RUNNER_TEMP 'qdevbot-release-signing.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
@@ -188,6 +190,7 @@ jobs:
         shell: pwsh
         env:
           QDEVBOT_PAID_E2E: ${{ inputs.level == 'L7' && '1' || '0' }}
+          OPENAI_BASE_URL: ${{ inputs.level == 'L7' && secrets.OPENAI_BASE_URL || '' }}
           OPENAI_API_KEY: ${{ inputs.level == 'L7' && secrets.OPENAI_API_KEY || '' }}
         run: |
           $level = $env:QDEVBOT_WINDOWS_RELEASE_LEVEL.ToLowerInvariant()

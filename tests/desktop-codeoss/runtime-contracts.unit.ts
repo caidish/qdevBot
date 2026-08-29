@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { importPreparedModule, preparedCompiledPath } from "./support/compiled-modules.js";
+import { selectPreparedExtensionHosts } from "./support/prepared-process.js";
 
 type BridgeHandle = {
   generation: number;
@@ -32,6 +33,46 @@ async function bridgeModule(): Promise<BridgeModule> {
 function envelope(correlationId: string, payload: unknown = {}): Record<string, unknown> {
   return { correlationId, method: "session.status", payload };
 }
+
+describe("prepared Code OSS process identity", () => {
+  it("identifies the Windows extension host by its inherited ESM entrypoint", () => {
+    const environment = (entrypoint: string) => `SystemRoot=C:\\Windows\0VSCODE_ESM_ENTRYPOINT=${entrypoint}\0USERPROFILE=C:\\Users\\runner`;
+    const rows = [
+      { pid: 10, ppid: 1, owner: "S-1-5-21-test", command: "QDevBot.exe" },
+      { pid: 20, ppid: 10, owner: "S-1-5-21-test", command: "QDevBot.exe --type=renderer" },
+      {
+        pid: 30,
+        ppid: 10,
+        owner: "S-1-5-21-test",
+        command: "QDevBot.exe --type=utility --utility-sub-type=node.mojom.NodeService",
+        environment: environment("vs/platform/terminal/node/ptyHostMain"),
+      },
+      {
+        pid: 42,
+        ppid: 20,
+        owner: "S-1-5-21-test",
+        command: "QDevBot.exe --type=utility --utility-sub-type=node.mojom.NodeService",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+      {
+        pid: 43,
+        ppid: 20,
+        owner: "S-1-5-21-other",
+        command: "QDevBot.exe --type=utility",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+      {
+        pid: 99,
+        ppid: 1,
+        owner: "S-1-5-21-test",
+        command: "QDevBot.exe --type=utility",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+    ];
+
+    expect(selectPreparedExtensionHosts(rows, 10, "S-1-5-21-test", "win32").map((row) => row.pid)).toEqual([42]);
+  });
+});
 
 describe("prepared Code OSS executable bridge contracts", () => {
   it("WB-BRIDGE-01 rotates a 256-bit host-only capability on reload, crash, and extension recovery", async () => {

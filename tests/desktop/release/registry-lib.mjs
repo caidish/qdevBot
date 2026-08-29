@@ -9,6 +9,7 @@ export const HOST_PLATFORMS = ["darwin", "linux", "win32"];
 const PLATFORM_SCOPED_SUITES = new Map([
   ["native-driver-probe-macos", ["darwin"]],
   ["native-driver-capability-windows", ["win32"]],
+  ["native-driver-probe-windows", ["win32"]],
 ]);
 const BEHAVIORAL_COMPONENTS = new Set(["instrmcp", "qcodes"]);
 export const CREDENTIAL_NAME = /(?:API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL|PASS(?:WORD|PHRASE)|PRIVATE[_-]?KEY|PFX)/i;

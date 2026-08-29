@@ -203,7 +203,7 @@ function fixtureWindowsSignatureEvidence(fixture) {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 21, files: 114, oracles: 86 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 22, files: 117, oracles: 86 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {
@@ -276,11 +276,11 @@ test("L3 preflight records the exact native boundary selected for this host", ()
   });
   assert.equal(result.status, 0, result.stderr);
   const preflight = JSON.parse(result.stdout);
-  const nativeSuites = ["native-driver-probe-macos", "native-driver-capability-windows"];
+  const nativeSuites = ["native-driver-probe-macos", "native-driver-capability-windows", "native-driver-probe-windows"];
   const expectedApplicable = process.platform === "darwin"
     ? ["native-driver-probe-macos"]
     : process.platform === "win32"
-      ? ["native-driver-capability-windows"]
+      ? ["native-driver-capability-windows", "native-driver-probe-windows"]
       : [];
   assert.deepEqual(
     preflight.nonApplicableSuites.filter((id) => nativeSuites.includes(id)),

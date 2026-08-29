@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type {
   DesktopRuntimeFingerprint,
@@ -19,10 +19,10 @@ import type {
   DesktopStationDriverProbeEvidence,
   DesktopStationLibraryDriver,
 } from "../../src/desktop/contract.js";
-import { DesktopMacOSDriverProbeSandbox } from "../../src/desktop/macos-driver-probe-sandbox.js";
+import { createDesktopDriverProbeSandbox } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
-import { suitePython } from "./suite-python.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 import {
   DesktopStationRegistry,
   stationDriverProbeAuthorityHash,
@@ -70,10 +70,11 @@ beforeAll(async () => {
     const pythonPath = suitePython();
     expect(existsSync(pythonPath)).toBe(true);
     const runtimeService = new DesktopRuntimeEnvironmentService({ configDirectory: join(suiteRoot, "runtime") });
-    runtimeService.select("conda", dirname(dirname(pythonPath)));
+    const selected = suiteEnvironment();
+    runtimeService.select(selected.kind, selected.path);
     const { createdAt: _createdAt, ...runtime } = runtimeService.fingerprint();
     runtimeFingerprintHash = runtime.fingerprintHash;
-    const provider = new DesktopMacOSDriverProbeSandbox({ storagePath: join(suiteRoot, "sandbox") });
+    const provider = createDesktopDriverProbeSandbox({ storagePath: join(suiteRoot, "sandbox") });
     const startedAt = new Date().toISOString();
     const sandbox = await provider.selfTest(runtime);
     const result = await provider.probeDriver({
@@ -111,7 +112,7 @@ beforeAll(async () => {
   } finally {
     rmSync(suiteRoot, { recursive: true, force: true });
   }
-}, 60_000);
+}, process.platform === "win32" ? 180_000 : 60_000);
 const descriptor: DesktopStationControlDescriptorV1 = {
   schemaVersion: "qdevbot.station-control/1",
   health: {
@@ -274,6 +275,25 @@ describe("DesktopStationRegistry driver probe evidence", () => {
     expect(reopenRegistry(registry.registryPath).get(station.stationId)).toMatchObject({
       controlReadiness: "driver-unverified",
       driverProbe: { probeId: station.driverProbe!.probeId, connectivityChecked: false },
+    });
+  });
+
+  it("accepts authenticated Windows AppContainer probe evidence", () => {
+    const { registry } = setup();
+    const evidence = observedEvidence();
+    evidence.sandbox = {
+      ...evidence.sandbox!,
+      providerId: "qdevbot.windows-appcontainer-job",
+      policyRevision: "qdevbot.windows-appcontainer-job/2",
+      sandboxExecutablePath: "C:\\QDevBot\\qdevbot-windows-sandbox-host.exe",
+      profileSha256: sha256("windows-appcontainer-job-policy"),
+    };
+
+    const station = persist(registry, evidence);
+
+    expect(station.driverProbe?.sandbox).toMatchObject({
+      providerId: "qdevbot.windows-appcontainer-job",
+      policyRevision: "qdevbot.windows-appcontainer-job/2",
     });
   });
 

@@ -96,7 +96,7 @@ import {
 } from "./station-driver-capability-service.js";
 import type { DesktopStructuredStationV1 } from "./station-yaml-builder-service.js";
 import {
-  DesktopMacOSDriverProbeSandbox,
+  createDesktopDriverProbeSandbox,
   type DesktopDriverProbeSandbox,
 } from "./macos-driver-probe-sandbox.js";
 import { DesktopAuditStore } from "./audit-store.js";
@@ -3908,7 +3908,7 @@ export class DesktopAdapter {
   private requireStationDriverProbeService(): DesktopStationDriverProbeService {
     if (!this.stationDriverProbeService) {
       if (!this.driverProbeSandbox) {
-        this.driverProbeSandbox = new DesktopMacOSDriverProbeSandbox({
+        this.driverProbeSandbox = createDesktopDriverProbeSandbox({
           storagePath: join(this.configService.configDirectory, "driver-probe-assets"),
         });
       }

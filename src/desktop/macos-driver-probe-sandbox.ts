@@ -1,14 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -26,6 +24,15 @@ import type {
   DesktopStationSourceDriverProbeResult,
 } from "./contract.js";
 import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
+import {
+  attestSandboxExecutable,
+  defaultSandboxExecutable,
+  prepareWindowsSandboxRuntime,
+  WINDOWS_SANDBOX_POLICY,
+  WINDOWS_SANDBOX_POLICY_REVISION,
+  WINDOWS_SANDBOX_PROVIDER,
+} from "./station-driver-capability-service.js";
+import { applyPrivateMode, renameReplaceSync } from "./platform-filesystem.js";
 
 export const MACOS_DRIVER_PROBE_POLICY = "qdevbot.macos-seatbelt/1" as const;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec" as const;
@@ -75,7 +82,12 @@ export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
-export const MACOS_DRIVER_PROBE_WORKER = String.raw`import ast, contextlib, ctypes, hashlib, importlib.util, json, os, pathlib, resource, socket, stat, subprocess, sys
+export const MACOS_DRIVER_PROBE_WORKER = String.raw`import ast, contextlib, ctypes, hashlib, importlib.util, json, os, pathlib, socket, stat, subprocess, sys
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_SOURCE_BYTES = 512 * 1024
@@ -118,18 +130,19 @@ def private_request(path):
     return json.loads(raw.decode('utf-8', errors='strict'))
 
 def apply_limits():
-    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
+    if resource is not None:
+        resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 
 def denied(operation):
     try:
         operation()
         return False
     except PermissionError as error:
-        return error.errno in (1, 13)
+        return error.errno in (1, 13) or getattr(error, 'winerror', None) in (5, 10013)
     except OSError as error:
-        return error.errno in (1, 13)
+        return error.errno in (1, 13) or getattr(error, 'winerror', None) in (5, 10013)
 
 def iokit_denied():
     try:
@@ -164,19 +177,24 @@ def self_test(request):
         'tcpConnectDenied': denied(lambda: socket.create_connection((request['tcpHost'], request['tcpPort']), timeout=1)),
         'tcpBindDenied': denied(lambda: _tcp_bind(request['tcpHost'], request['tcpBindPort'])),
         'udpSendDenied': denied(lambda: _udp_send(request['tcpHost'], request['tcpPort'])),
-        'unixConnectDenied': denied(lambda: _unix_connect(request['unixSocketPath'])),
-        'subprocessDenied': denied(lambda: subprocess.run(['/usr/bin/true'], check=False)),
-        'posixSpawnDenied': denied(lambda: os.posix_spawn('/usr/bin/true', ['/usr/bin/true'], {})),
-        'forkDenied': denied(lambda: os.fork()),
+        'subprocessDenied': denied(lambda: subprocess.run([sys.executable, '-I', '-c', 'pass'], check=False)),
         'readDenied': denied(lambda: pathlib.Path(request['canaryReadPath']).read_bytes()),
         'statDenied': denied(lambda: pathlib.Path(request['canaryReadPath']).stat()),
         'symlinkEscapeDenied': denied(lambda: pathlib.Path(request['symlinkEscapePath']).read_bytes()),
         'writeDenied': denied(lambda: pathlib.Path(request['canaryWritePath']).write_text('forbidden', encoding='utf-8')),
-        'ttyDenied': denied(lambda: os.open('/dev/tty', os.O_RDONLY)),
-        'iokitDenied': iokit_denied(),
         'fd3Closed': _fd_closed(3),
         'environmentScrubbed': all(name not in os.environ for name in forbidden),
     }
+    if os.name == 'nt':
+        result['deviceDenied'] = denied(lambda: os.open(r'\\.\PhysicalDrive0', os.O_RDONLY))
+    else:
+        result.update({
+            'unixConnectDenied': denied(lambda: _unix_connect(request['unixSocketPath'])),
+            'posixSpawnDenied': denied(lambda: os.posix_spawn('/usr/bin/true', ['/usr/bin/true'], {})),
+            'forkDenied': denied(lambda: os.fork()),
+            'ttyDenied': denied(lambda: os.open('/dev/tty', os.O_RDONLY)),
+            'iokitDenied': iokit_denied(),
+        })
     emit(result)
 
 def _tcp_bind(host, port):
@@ -337,6 +355,15 @@ export interface DesktopMacOSDriverProbeSandboxOptions {
   platform?: NodeJS.Platform;
 }
 
+export interface DesktopWindowsDriverProbeSandboxOptions {
+  storagePath: string;
+  sandboxExecutablePath?: string;
+  workerPath?: string;
+  expectedWorkerSha256?: string;
+  limits?: { timeoutMs?: number; maxOutputBytes?: number; maxSourceBytes?: number };
+  now?: () => Date;
+}
+
 export interface DesktopDriverProbeInput {
   runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">;
   driver: {
@@ -417,23 +444,24 @@ function hashSafeFile(path: string, maxBytes: number, expectedOwner?: number): s
 
 function writePrivateAsset(path: string, source: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  chmodSync(dirname(path), 0o700);
+  applyPrivateMode(dirname(path), 0o700);
   const expectedSha256 = sha256Text(source);
   if (existsSync(path)) {
     const currentSha256 = hashSafeFile(path, 2 * 1024 * 1024, process.getuid?.());
     if (currentSha256 === expectedSha256) {
-      chmodSync(path, 0o600);
+      applyPrivateMode(path, 0o600);
       return;
     }
   }
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporaryPath, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    renameSync(temporaryPath, path);
+    applyPrivateMode(temporaryPath, 0o600);
+    renameReplaceSync(temporaryPath, path);
   } finally {
     rmSync(temporaryPath, { force: true });
   }
-  chmodSync(path, 0o600);
+  applyPrivateMode(path, 0o600);
   if (hashSafeFile(path, 2 * 1024 * 1024, process.getuid?.()) !== expectedSha256) {
     throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
   }
@@ -472,25 +500,32 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
 
   constructor(private readonly options: DesktopMacOSDriverProbeSandboxOptions) {
     this.storagePath = resolve(options.storagePath);
-    this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
-    this.expectedProfileSha256 = options.expectedProfileSha256 ?? MACOS_DRIVER_PROBE_PROFILE_SHA256;
+    this.platform = options.platform ?? process.platform;
+    this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? (
+      this.platform === "win32" ? defaultSandboxExecutable() : DEFAULT_SANDBOX_EXECUTABLE
+    ));
+    this.expectedProfileSha256 = options.expectedProfileSha256 ?? (
+      this.platform === "win32" ? sha256Text(WINDOWS_SANDBOX_POLICY) : MACOS_DRIVER_PROBE_PROFILE_SHA256
+    );
     this.expectedWorkerSha256 = options.expectedWorkerSha256 ?? MACOS_DRIVER_PROBE_WORKER_SHA256;
     this.timeoutMs = options.limits?.timeoutMs ?? 8_000;
     this.maxOutputBytes = options.limits?.maxOutputBytes ?? 64 * 1024;
     this.maxSourceBytes = options.limits?.maxSourceBytes ?? 512 * 1024;
     this.now = options.now ?? (() => new Date());
-    this.platform = options.platform ?? process.platform;
     this.profilePath = resolve(options.sandboxProfilePath ?? join(this.storagePath, "seatbelt-profile.sb"));
     this.workerPath = resolve(options.workerPath ?? join(this.storagePath, "driver-probe-worker.py"));
     if (
       !SHA256_PATTERN.test(this.expectedProfileSha256) || !SHA256_PATTERN.test(this.expectedWorkerSha256) ||
       !Number.isInteger(this.timeoutMs) || this.timeoutMs < 100 || this.timeoutMs > 60_000 ||
+      (this.platform === "win32" && this.timeoutMs > 30_000) ||
       !Number.isInteger(this.maxOutputBytes) || this.maxOutputBytes < 1024 || this.maxOutputBytes > 1024 * 1024 ||
       !Number.isInteger(this.maxSourceBytes) || this.maxSourceBytes < 1024 || this.maxSourceBytes > 16 * 1024 * 1024
     ) {
       throw new Error("Driver probe expected asset hash is invalid.");
     }
-    if (!options.sandboxProfilePath) writePrivateAsset(this.profilePath, MACOS_DRIVER_PROBE_PROFILE);
+    if (this.platform !== "win32" && !options.sandboxProfilePath) {
+      writePrivateAsset(this.profilePath, MACOS_DRIVER_PROBE_PROFILE);
+    }
     if (!options.workerPath) writePrivateAsset(this.workerPath, MACOS_DRIVER_PROBE_WORKER);
   }
 
@@ -704,15 +739,22 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     const unixSocketPath = join(canaryRoot, "oracle.sock");
     try {
       await listen(tcpServer, 0);
-      await listen(unixServer, unixSocketPath);
+      if (this.platform !== "win32") await listen(unixServer, unixSocketPath);
       const address = tcpServer.address();
       if (!address || typeof address === "string") throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
       const canaryReadPath = join(canaryRoot, "read-canary");
       writeFileSync(canaryReadPath, randomUUID(), { encoding: "utf8", mode: 0o600 });
       const revisionRoot = join(runHome, "revision");
       mkdirSync(revisionRoot, { mode: 0o700 });
-      const symlinkEscapePath = join(revisionRoot, "escape");
-      symlinkSync(canaryReadPath, symlinkEscapePath);
+      let symlinkEscapePath: string;
+      if (this.platform === "win32") {
+        const escapeRoot = join(revisionRoot, "escape");
+        symlinkSync(canaryRoot, escapeRoot, "junction");
+        symlinkEscapePath = join(escapeRoot, "read-canary");
+      } else {
+        symlinkEscapePath = join(revisionRoot, "escape");
+        symlinkSync(canaryReadPath, symlinkEscapePath);
+      }
       const workerPath = join(runHome, "worker.py");
       writeFileSync(workerPath, assets.workerSource, { encoding: "utf8", flag: "wx", mode: 0o600 });
       const requestPath = join(runHome, "request.json");
@@ -733,11 +775,16 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       })}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
       const raw = await this.runSandbox(assets, runtime, runHome, revisionRoot, workerPath, requestPath);
       const result = JSON.parse(raw) as Record<string, unknown>;
-      const expectedKeys = [
-        "environmentScrubbed", "fd3Closed", "forkDenied", "iokitDenied", "mode", "posixSpawnDenied", "readDenied",
-        "statDenied", "subprocessDenied", "symlinkEscapeDenied", "tcpBindDenied", "tcpConnectDenied", "ttyDenied",
-        "udpSendDenied", "unixConnectDenied", "writeDenied",
-      ];
+      const expectedKeys = this.platform === "win32"
+        ? [
+            "deviceDenied", "environmentScrubbed", "fd3Closed", "mode", "readDenied", "statDenied",
+            "subprocessDenied", "symlinkEscapeDenied", "tcpBindDenied", "tcpConnectDenied", "udpSendDenied", "writeDenied",
+          ]
+        : [
+            "environmentScrubbed", "fd3Closed", "forkDenied", "iokitDenied", "mode", "posixSpawnDenied", "readDenied",
+            "statDenied", "subprocessDenied", "symlinkEscapeDenied", "tcpBindDenied", "tcpConnectDenied", "ttyDenied",
+            "udpSendDenied", "unixConnectDenied", "writeDenied",
+          ];
       if (
         Object.keys(result).sort().join("\0") !== expectedKeys.sort().join("\0") || result.mode !== "self-test" ||
         expectedKeys.filter((key) => key !== "mode").some((key) => result[key] !== true)
@@ -746,9 +793,9 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       if (!Number.isFinite(verifiedAt.valueOf())) throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
       return {
         schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1",
-        providerId: "qdevbot.macos-seatbelt",
-        policyRevision: MACOS_DRIVER_PROBE_POLICY,
-        sandboxExecutablePath: DEFAULT_SANDBOX_EXECUTABLE,
+        providerId: this.platform === "win32" ? WINDOWS_SANDBOX_PROVIDER : "qdevbot.macos-seatbelt",
+        policyRevision: this.platform === "win32" ? WINDOWS_SANDBOX_POLICY_REVISION : MACOS_DRIVER_PROBE_POLICY,
+        sandboxExecutablePath: this.platform === "win32" ? assets.sandboxExecutablePath : DEFAULT_SANDBOX_EXECUTABLE,
         sandboxExecutableSha256: assets.sandboxExecutableSha256,
         profileSha256: this.expectedProfileSha256,
         workerSha256: this.expectedWorkerSha256,
@@ -767,6 +814,35 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
   }
 
   private attestAssets(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): RunAssets {
+    if (this.platform === "win32") {
+      if (process.platform !== "win32") throw new DesktopDriverProbeSandboxError("sandbox-unavailable");
+      try {
+        const sandbox = attestSandboxExecutable(this.sandboxExecutablePath);
+        const workerHash = hashSafeFile(this.workerPath, 2 * 1024 * 1024);
+        if (
+          sandbox.providerId !== WINDOWS_SANDBOX_PROVIDER ||
+          sandbox.policySha256 !== this.expectedProfileSha256 ||
+          workerHash !== this.expectedWorkerSha256
+        ) throw new Error("unexpected Windows sandbox identity");
+        this.assertRuntime(runtime);
+        prepareWindowsSandboxRuntime(
+          this.sandboxExecutablePath,
+          sandbox,
+          runtime.python.executableRealPath,
+          runtime.python.prefixRealPath,
+          runtime.python.basePrefixRealPath,
+        );
+        return {
+          profilePath: this.profilePath,
+          workerSource: readFileSync(this.workerPath, "utf8"),
+          sandboxExecutablePath: this.sandboxExecutablePath,
+          sandboxExecutableSha256: sandbox.executableSha256,
+        };
+      } catch (error) {
+        if (error instanceof DesktopDriverProbeSandboxError) throw error;
+        throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
+      }
+    }
     if (this.platform !== "darwin" || this.sandboxExecutablePath !== DEFAULT_SANDBOX_EXECUTABLE) {
       throw new DesktopDriverProbeSandboxError("sandbox-unavailable");
     }
@@ -829,7 +905,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
 
   private createRunHome(prefix: string): string {
     const path = mkdtempSync(join(tmpdir(), prefix));
-    chmodSync(path, 0o700);
+    applyPrivateMode(path, 0o700);
     return realpathSync(path);
   }
 
@@ -842,29 +918,48 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     requestPath: string,
     outputMode: "protocol" | "silent-driver" = "protocol",
   ): Promise<string> {
-    const args = [
-      "-f", assets.profilePath,
-      "-D", `PYTHON_REAL=${runtime.python.executableRealPath}`,
-      "-D", `RUNTIME_ROOT=${runtime.python.prefixRealPath}`,
-      "-D", `BASE_RUNTIME_ROOT=${runtime.python.basePrefixRealPath}`,
-      "-D", `REVISION_ROOT=${revisionRoot}`,
-      "-D", `PROBE_HOME=${runHome}`,
-      runtime.python.executableRealPath,
-      "-I", "-S", "-B", workerPath, requestPath,
-    ];
+    const args = this.platform === "win32"
+      ? [
+          "--run-root", runHome,
+          "--runtime-root", runtime.python.prefixRealPath,
+          "--base-runtime-root", runtime.python.basePrefixRealPath,
+          "--timeout-ms", String(this.timeoutMs),
+          "--",
+          runtime.python.executableRealPath,
+          "-I", "-S", "-B", workerPath, requestPath,
+        ]
+      : [
+          "-f", assets.profilePath,
+          "-D", `PYTHON_REAL=${runtime.python.executableRealPath}`,
+          "-D", `RUNTIME_ROOT=${runtime.python.prefixRealPath}`,
+          "-D", `BASE_RUNTIME_ROOT=${runtime.python.basePrefixRealPath}`,
+          "-D", `REVISION_ROOT=${revisionRoot}`,
+          "-D", `PROBE_HOME=${runHome}`,
+          runtime.python.executableRealPath,
+          "-I", "-S", "-B", workerPath, requestPath,
+        ];
     return new Promise((resolvePromise, rejectPromise) => {
       const child = spawn(assets.sandboxExecutablePath, args, {
         shell: false,
         cwd: runHome,
         env: {
           HOME: runHome,
+          USERPROFILE: runHome,
+          TEMP: runHome,
+          TMP: runHome,
           TMPDIR: runHome,
           LANG: "C",
           LC_ALL: "C",
           PYTHONDONTWRITEBYTECODE: "1",
           PYTHONNOUSERSITE: "1",
+          ...(this.platform === "win32" ? {
+            LOCALAPPDATA: process.env.LOCALAPPDATA,
+            SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
+            WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
+          } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       });
       let stdout = Buffer.alloc(0);
       let stderrBytes = 0;
@@ -894,7 +989,9 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       });
       child.once("close", (code, signal) => {
         clearTimeout(timer);
-        if (timedOut) return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-timeout"));
+        if (timedOut || this.platform === "win32" && code === 124) {
+          return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-timeout"));
+        }
         if (outputMode === "silent-driver") {
           if (overflow || signal || stderrBytes !== 0 || stdout.length !== 0) {
             return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
@@ -907,10 +1004,11 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
           return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
         }
         const text = stdout.toString("utf8");
-        if (!text.endsWith("\n") || text.slice(0, -1).includes("\n") || text.trim() !== text.slice(0, -1)) {
+        const line = /^(.*)\r?\n$/.exec(text);
+        if (!line || line[1]!.includes("\n") || line[1]!.includes("\r") || line[1]!.trim() !== line[1]) {
           return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-protocol"));
         }
-        resolvePromise(text.slice(0, -1));
+        resolvePromise(line[1]!);
       });
     });
   }
@@ -957,4 +1055,25 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     ) throw new DesktopDriverProbeSandboxError("driver-probe-protocol");
     return value.status === "passed";
   }
+}
+
+export class DesktopWindowsDriverProbeSandbox extends DesktopMacOSDriverProbeSandbox {
+  constructor(options: DesktopWindowsDriverProbeSandboxOptions) {
+    super({
+      storagePath: options.storagePath,
+      sandboxExecutablePath: options.sandboxExecutablePath,
+      workerPath: options.workerPath,
+      expectedProfileSha256: sha256Text(WINDOWS_SANDBOX_POLICY),
+      expectedWorkerSha256: options.expectedWorkerSha256,
+      limits: options.limits,
+      now: options.now,
+      platform: "win32",
+    });
+  }
+}
+
+export function createDesktopDriverProbeSandbox(options: { storagePath: string }): DesktopDriverProbeSandbox {
+  return process.platform === "win32"
+    ? new DesktopWindowsDriverProbeSandbox(options)
+    : new DesktopMacOSDriverProbeSandbox(options);
 }

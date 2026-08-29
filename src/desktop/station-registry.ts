@@ -275,13 +275,17 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
   ) throw new Error("Station driver probe evidence version does not match its driver artifacts.");
   if (evidence.sandbox) {
     const sandbox = evidence.sandbox;
+    const providerIdentityValid = sandbox.providerId === "qdevbot.macos-seatbelt"
+      ? sandbox.policyRevision === "qdevbot.macos-seatbelt/1" &&
+        sandbox.sandboxExecutablePath === "/usr/bin/sandbox-exec"
+      : sandbox.providerId === "qdevbot.windows-appcontainer-job" &&
+        sandbox.policyRevision === "qdevbot.windows-appcontainer-job/2" &&
+        /(?:^|[\\/])qdevbot-windows-sandbox-host\.exe$/i.test(sandbox.sandboxExecutablePath);
     if (
       !exactObjectKeys(sandbox, [
         "schemaVersion", "providerId", "policyRevision", "sandboxExecutablePath", "sandboxExecutableSha256",
         "profileSha256", "workerSha256", "runtimeFingerprintHash", "selfTestHash", "verifiedAt",
-      ]) || sandbox.schemaVersion !== "qdevbot.driver-probe-sandbox-attestation/1" ||
-      sandbox.providerId !== "qdevbot.macos-seatbelt" || sandbox.policyRevision !== "qdevbot.macos-seatbelt/1" ||
-      sandbox.sandboxExecutablePath !== "/usr/bin/sandbox-exec" ||
+      ]) || sandbox.schemaVersion !== "qdevbot.driver-probe-sandbox-attestation/1" || !providerIdentityValid ||
       sandbox.runtimeFingerprintHash !== evidence.runtimeFingerprintHash ||
       ![sandbox.sandboxExecutableSha256, sandbox.profileSha256, sandbox.workerSha256, sandbox.runtimeFingerprintHash, sandbox.selfTestHash]
         .every((value) => SHA256_PATTERN.test(value)) ||

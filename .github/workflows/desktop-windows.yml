@@ -17,7 +17,7 @@ on:
         type: choice
         options: [source, L4, L5, L6, L7]
   push:
-    branches: [codex/qdevbot-desktop-windows]
+    branches: [codex/windows-release-hardening, codex/qdevbot-desktop-windows]
   pull_request:
     branches: [codex/qdevbot-desktop-windows, qdevbot-desktop, main]
 

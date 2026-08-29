@@ -388,10 +388,11 @@ export type DesktopStationDriverProbeFailureCode =
 
 export interface DesktopDriverProbeSandboxAttestation {
   schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1";
-  providerId: "qdevbot.macos-seatbelt";
+  providerId: "qdevbot.macos-seatbelt" | "qdevbot.windows-appcontainer-job";
   policyRevision: string;
-  sandboxExecutablePath: "/usr/bin/sandbox-exec";
+  sandboxExecutablePath: string;
   sandboxExecutableSha256: string;
+  /** Seatbelt profile hash on macOS; AppContainer/Job policy hash on Windows. */
   profileSha256: string;
   workerSha256: string;
   runtimeFingerprintHash: string;

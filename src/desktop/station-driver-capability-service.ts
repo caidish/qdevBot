@@ -40,9 +40,9 @@ const PARAMETER_PATH_PATTERN = /^(?:[A-Za-z_]\w*(?:\[\d+\])*)(?:\.[A-Za-z_]\w*(?
 const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorization|api[-_]?key|token|password|secret|credential)\s*[:=]\s*\S|:\/\/[^/@\s]+:[^/@\s]+@/i;
 const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
-const WINDOWS_SANDBOX_PROVIDER = "qdevbot.windows-appcontainer-job" as const;
-const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/2" as const;
-const WINDOWS_SANDBOX_POLICY = [
+export const WINDOWS_SANDBOX_PROVIDER = "qdevbot.windows-appcontainer-job" as const;
+export const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/2" as const;
+export const WINDOWS_SANDBOX_POLICY = [
   WINDOWS_SANDBOX_POLICY_REVISION,
   "appcontainer-capabilities:none",
   "profile-scope:user-sid-sha256",
@@ -53,7 +53,7 @@ const WINDOWS_SANDBOX_POLICY = [
   "inherited-handles:stdio-only",
 ].join("\n");
 type CapabilitySandboxProvider = "qdevbot.macos-seatbelt" | typeof WINDOWS_SANDBOX_PROVIDER;
-interface CapabilitySandboxAttestation {
+export interface CapabilitySandboxAttestation {
   providerId: CapabilitySandboxProvider;
   executableSha256: string;
   policySha256: string;
@@ -944,7 +944,7 @@ function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function defaultSandboxExecutable(): string {
+export function defaultSandboxExecutable(): string {
   if (process.platform !== "win32") return DEFAULT_SANDBOX_EXECUTABLE;
   const moduleDirectory = dirname(fileURLToPath(import.meta.url));
   const candidates = [
@@ -954,14 +954,19 @@ function defaultSandboxExecutable(): string {
   return candidates.find(existsSync) ?? candidates[0]!;
 }
 
-function attestSandboxExecutable(path: string): CapabilitySandboxAttestation {
-  const existing = sandboxExecutableAttestations.get(path);
-  if (existing) return existing;
+export function attestSandboxExecutable(path: string): CapabilitySandboxAttestation {
   const named = lstatSync(path);
-  if (!named.isFile() || named.isSymbolicLink() || realpathSync(path) !== path) {
+  if (!named.isFile() || named.isSymbolicLink() || named.nlink !== 1 || realpathSync(path) !== path) {
     throw new Error("Station capability sandbox executable is unavailable or unsafe.");
   }
   const digest = sha256(readFileSync(path));
+  const existing = sandboxExecutableAttestations.get(path);
+  if (existing) {
+    if (existing.executableSha256 !== digest) {
+      throw new Error("Station capability sandbox executable changed after attestation.");
+    }
+    return existing;
+  }
   if (process.platform === "win32") {
     let evidence: unknown;
     try {
@@ -1034,7 +1039,7 @@ function attestSandboxExecutable(path: string): CapabilitySandboxAttestation {
   return attestation;
 }
 
-function prepareWindowsSandboxRuntime(
+export function prepareWindowsSandboxRuntime(
   sandboxPath: string,
   sandboxAttestation: CapabilitySandboxAttestation,
   pythonRealPath: string,

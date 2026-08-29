@@ -9,7 +9,12 @@ import Database from "better-sqlite3";
 import { preparedSourceSha256, sha256File, sha256Text } from "../../../desktop/shell/integrity.mjs";
 import { type PreparedStamp, verifyPreparedCompiledOutputs } from "./prepared-integrity.js";
 import { fileURLToPath } from "node:url";
-import { windowsCurrentUserSid, windowsProcessTable } from "../../desktop-release/support/windows-shell.js";
+import {
+  windowsCurrentUserSid,
+  windowsProcessSecurityInventory,
+  windowsProcessTable,
+} from "../../desktop-release/support/windows-shell.js";
+import { selectPreparedExtensionHosts, type PreparedProcessRow } from "./prepared-process.js";
 
 const EXPECTED_PATCHES = [
   "0001-qdevbot-build-info.patch",
@@ -121,8 +126,6 @@ export function realPreparedTree(): string {
   return tree;
 }
 
-type PreparedProcessRow = { pid: number; ppid: number; owner: string; command: string };
-
 function preparedProcessRows(): PreparedProcessRow[] {
   if (process.platform === "win32") {
     return windowsProcessTable().map((row) => ({
@@ -155,20 +158,17 @@ function processExists(pid: number): boolean {
 export function killPreparedExtensionHost(app: ElectronApplication): number {
   const rootPid = app.process().pid;
   if (!rootPid) throw new Error("Prepared Code OSS application PID is unavailable");
-  const rows = preparedProcessRows();
-  const descendants = new Set([rootPid]);
-  for (;;) {
-    const next = rows.filter((row) => descendants.has(row.ppid) && !descendants.has(row.pid));
-    if (next.length === 0) break;
-    for (const row of next) descendants.add(row.pid);
-  }
   const owner = preparedProcessOwner();
-  const targets = rows.filter((row) => (
-    descendants.has(row.pid)
-    && row.owner === owner
-    && /Helper \(Plugin\)|extensionHostProcess|--type=extensionHost/i.test(row.command)
-    && !/adapter[\\/]cli\.js\s+--mode\s+desktop-supervisor(?:\s|$)/i.test(row.command)
-  ));
+  const rows = process.platform === "win32"
+    ? windowsProcessSecurityInventory(rootPid).map((row) => ({
+        pid: row.pid,
+        ppid: row.ppid,
+        owner: row.sid,
+        command: row.command,
+        environment: row.environment,
+      }))
+    : preparedProcessRows();
+  const targets = selectPreparedExtensionHosts(rows, rootPid, owner, process.platform);
   if (targets.length !== 1) throw new Error(`Expected one prepared Code OSS extension host, found ${targets.length}`);
   process.kill(targets[0].pid, "SIGKILL");
   return targets[0].pid;

@@ -121,7 +121,9 @@ export {
   type DesktopStationDriverProbeServiceOptions,
 } from "./desktop/station-driver-probe-service.js";
 export {
+  createDesktopDriverProbeSandbox,
   DesktopMacOSDriverProbeSandbox,
+  DesktopWindowsDriverProbeSandbox,
   DesktopDriverProbeSandboxError,
   MACOS_DRIVER_PROBE_POLICY,
   MACOS_DRIVER_PROBE_PROFILE,
@@ -131,6 +133,7 @@ export {
   type DesktopDriverProbeInput,
   type DesktopDriverProbeSandbox,
   type DesktopMacOSDriverProbeSandboxOptions,
+  type DesktopWindowsDriverProbeSandboxOptions,
 } from "./desktop/macos-driver-probe-sandbox.js";
 export {
   DesktopStationYamlBuilderService,

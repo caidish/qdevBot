@@ -64,9 +64,9 @@ describe("Windows packaged release evidence helpers", () => {
     expect(registered).toContain("secrets: inherit");
 
     const jobEnvironment = packaged.slice(packaged.indexOf("    env:"), packaged.indexOf("    steps:"));
-    expect(jobEnvironment).not.toMatch(/OPENAI_API_KEY|PFX_PASSWORD|PFX_BASE64|TIMESTAMP_URL/);
+    expect(jobEnvironment).not.toMatch(/OPENAI_(?:API_KEY|BASE_URL)|PFX_PASSWORD|PFX_BASE64|TIMESTAMP_URL/);
     expect(packaged).toMatch(/name: Build managed runtime and signed installer[\s\S]*?QDEVBOT_AUTHENTICODE_PFX_PASSWORD:[\s\S]*?QDEVBOT_AUTHENTICODE_TIMESTAMP_URL:/);
-    expect(packaged).toMatch(/name: Execute cumulative packaged release gate[\s\S]*?OPENAI_API_KEY:/);
+    expect(packaged).toMatch(/name: Execute cumulative packaged release gate[\s\S]*?OPENAI_BASE_URL:[\s\S]*?OPENAI_API_KEY:/);
   });
 
   it("builds and stages the pinned compiled Code OSS test host before the Windows L3 gate", () => {
@@ -96,7 +96,7 @@ describe("Windows packaged release evidence helpers", () => {
     expect(attest).toBeLessThan(gate);
     expect(workflow).toMatch(/name: Prepare compiled Code OSS test host for L3[\s\S]*?shell: bash[\s\S]*?set -euo pipefail/);
     expect(manifest.scripts["desktop:codeoss:test-host"]).toContain("node@20.18.0");
-    expect(manifest.devDependencies.npm).toBe("11.11.0");
+    expect(manifest.devDependencies.npm).toBe("11.19.1");
     expect(builder).toContain('["compile-build-pr", "compile-client"]');
     expect(builder).toContain("prepareNativeRuntime");
     expect(builder).toContain("attestCompiled");

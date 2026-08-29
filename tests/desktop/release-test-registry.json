@@ -238,6 +238,26 @@
       "requirements": ["GATE-ATTEST-001"]
     },
     {
+      "id": "native-driver-probe-windows",
+      "level": "L3",
+      "runner": "vitest",
+      "files": [
+        "tests/desktop/test-windows-driver-probe-sandbox.ts",
+        "tests/desktop/test-station-driver-probe-registry.ts",
+        "tests/desktop/test-station-driver-probe-service.ts"
+      ],
+      "platforms": ["win32"],
+      "packageRequired": false,
+      "evidenceClass": "unit",
+      "finalProductEvidence": false,
+      "allowedProductMocks": [],
+      "allowedExternalBoundaryFixtures": [],
+      "requiresRealComponents": ["managed-runtime", "windows-appcontainer"],
+      "paid": false,
+      "trace": "off",
+      "requirements": ["GATE-ATTEST-001"]
+    },
+    {
       "id": "codeoss-unit",
       "level": "L3",
       "runner": "vitest",

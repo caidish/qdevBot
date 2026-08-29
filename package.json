@@ -79,7 +79,7 @@
     "cli-truncate": "^4.0.0",
     "fast-glob": "^3.3.2",
     "figures": "^6.1.0",
-    "file-type": "^19.6.0",
+    "file-type": "^21.3.1",
     "gray-matter": "^4.0.3",
     "ignore": "^7.0.0",
     "ink": "^6.0.0",
@@ -89,7 +89,7 @@
     "react": "^19.0.0",
     "strip-ansi": "^7.1.0",
     "typebox": "^1.1.24",
-    "yaml": "2.8.2"
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.0",
@@ -106,7 +106,7 @@
     "electron": "32.2.6",
     "ink-testing-library": "^4.0.0",
     "jsdom": "26.1.0",
-    "npm": "11.11.0",
+    "npm": "11.19.1",
     "react-dom": "^19.2.8",
     "typescript": "^5.7.0",
     "undici": "7.29.0",

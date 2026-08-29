@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   DesktopRuntimeFingerprint,
@@ -9,8 +9,8 @@ import type {
   DesktopStationLibraryDriver,
 } from "../../src/desktop/contract.js";
 import {
+  createDesktopDriverProbeSandbox,
   DesktopDriverProbeSandboxError,
-  DesktopMacOSDriverProbeSandbox,
   type DesktopDriverProbeSandbox,
 } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
@@ -22,7 +22,7 @@ import {
   type DesktopStationVerifiedRevisionBundle,
 } from "../../src/desktop/station-profile-revision-service.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
-import { suitePython } from "./suite-python.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 import {
   SIMULATED_STATION_DRIVER_SOURCE,
 } from "../../src/desktop/simulated-station-provider.js";
@@ -43,10 +43,11 @@ beforeAll(() => {
   realRuntimeService = new DesktopRuntimeEnvironmentService({
     configDirectory: realRuntimeConfigRoot,
   });
-  realRuntimeService.select("conda", dirname(dirname(pythonPath)));
+  const selected = suiteEnvironment();
+  realRuntimeService.select(selected.kind, selected.path);
   const { createdAt: _createdAt, ...runtime } = realRuntimeService.fingerprint();
   realRuntime = runtime;
-});
+}, process.platform === "win32" ? 180_000 : 60_000);
 
 afterAll(() => rmSync(realRuntimeConfigRoot, { recursive: true, force: true }));
 
@@ -202,7 +203,7 @@ function setup(options: {
     verifyDriverProbeReceipt: revisionAuthority.verifyDriverProbeReceipt.bind(revisionAuthority),
   };
   const runtimeEnvironmentService = options.runtimeEnvironmentService ?? realRuntimeService;
-  const sandboxProvider = options.sandbox ?? new DesktopMacOSDriverProbeSandbox({
+  const sandboxProvider = options.sandbox ?? createDesktopDriverProbeSandbox({
     storagePath: join(root, "sandbox"),
   });
   const service = new DesktopStationDriverProbeService({
@@ -258,7 +259,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
       }],
     });
     expect(probe.sandbox).toMatchObject({
-      providerId: "qdevbot.macos-seatbelt",
+      providerId: process.platform === "win32" ? "qdevbot.windows-appcontainer-job" : "qdevbot.macos-seatbelt",
       selfTestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(station.controlReadiness).toBe("driver-unverified");
@@ -343,7 +344,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
 
   it("records a static-inspection protocol failure without claiming candidate execution", async () => {
     const root = tempRoot("qdevbot-probe-static-phase-");
-    const realSandbox = new DesktopMacOSDriverProbeSandbox({ storagePath: join(root, "sandbox") });
+    const realSandbox = createDesktopDriverProbeSandbox({ storagePath: join(root, "sandbox") });
     const sandboxProvider = {
       selfTest: (runtime: Omit<DesktopRuntimeFingerprint, "createdAt">) => realSandbox.selfTest(runtime),
       probeDriver: vi.fn(async () => {

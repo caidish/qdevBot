@@ -8,9 +8,23 @@ import { readQdevbotNotificationLabels } from "../support/macos-notification-cen
 import { test, expect } from "../support/native-app.js";
 import { finishTutorialRecovery, runTutorialToResult } from "../support/tutorial-journey.js";
 import { windowsProcessSecurityInventory } from "../support/windows-shell.js";
+import { readWindowsPrivateAcl } from "../../../src/desktop/windows-private-acl.js";
 
 function pathSha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function expectPrivatePath(path: string, mode: 0o600 | 0o700): void {
+  if (process.platform === "win32") {
+    expect(readWindowsPrivateAcl(path)).toMatchObject({
+      ownedByCurrentUser: true,
+      grantsCurrentUser: true,
+      grantsOtherPrincipals: false,
+      daclProtected: true,
+    });
+    return;
+  }
+  expect(lstatSync(path).mode & 0o777).toBe(mode);
 }
 
 async function openSettings(frame: Frame): Promise<void> {
@@ -123,10 +137,10 @@ test("WB-PAID-PKG-01 sends exactly gpt-5.6-terra with xhigh and contains its cre
   const modelConfigStatus = lstatSync(modelConfigPath);
   expect(configDirectoryStatus.isDirectory()).toBe(true);
   expect(configDirectoryStatus.isSymbolicLink()).toBe(false);
-  expect(configDirectoryStatus.mode & 0o777).toBe(0o700);
+  expectPrivatePath(configDirectory, 0o700);
   expect(modelConfigStatus.isFile()).toBe(true);
   expect(modelConfigStatus.isSymbolicLink()).toBe(false);
-  expect(modelConfigStatus.mode & 0o777).toBe(0o600);
+  expectPrivatePath(modelConfigPath, 0o600);
   const locations = scanBoundedCorpus(releaseHome, [{ id: "paid-api-key", value: secret }]);
   const runtimeRoot = realpathSync(join(releaseHome, ".qdevbot", "runtime", "releases"));
   const qdevbotSymlinks = locations.symlinks.filter(({ relativePath }) => (
