@@ -172,9 +172,12 @@
 
 ## 2026-08-29 长期兼容补充验收
 
-- 修复提交：`9d2e9a95f2052fca607301f200cb43313eda6e60`；App 内容哈希：`59840cac35fb9a15930a21e6e00081036a8b18e1592c64285ee8dd87220dacc3`；严格签名校验通过。
+- 长期兼容修复提交：`9d2e9a95f2052fca607301f200cb43313eda6e60`；标准 CI 分包修复提交：`b5dd328615b4d4dd52ba9fba5d7f6cc98b39e70b`。
+- 最新 App 内容哈希：`f63f5f307b0b4b2f7374a9e9c5b35900a40f8507079edd9393e82312a9c643c5`；包内提交 `b5dd328615b4d4dd52ba9fba5d7f6cc98b39e70b`；严格签名校验通过。
 - 打包：从 detached worktree 执行，不设置 `QDEVBOT_MANAGED_RUNTIME_BUNDLE`，自动找到共享 managed runtime 并成功产出 App。
 - 自动测试：13 个相关测试文件、154 个测试通过；TypeScript 编译通过；生产依赖审计为 0。
 - Computer Use：新 App 直接打开旧版本产生的真实 Tutorial Project；WebView 与 localhost Jupyter 正常；Resume 创建新控制运行段，Agent/Kernel/InstrMCP 为 ready/ready/connected，模拟仪器读数可见，没有 `Frozen Station execution authorization is invalid`。
 - 退出：安全 Stop 完成后完全退出；进程检查确认本次 App、Supervisor、Jupyter 和端口 59927 均已消失。
+- 标准 CI：完整套件运行 2604 个测试，其中 2571 通过、9 失败、24 跳过。9 个失败中，前端 500 KB 门槛和终端名称断言已经修复并单独通过；前端最大 JS 从约 679 KB 降到约 273 KB。其余 7 个全部属于暂缓的 safety recovery 工作区修改与旧断言不同步，未混入本次提交。
+- 最新分包 App 再次复制到独立目录后，Computer Use 验证 Home、旧 Project、Station 模块和 localhost Jupyter 均正常加载；完全退出后本次 App、Supervisor、Jupyter 和端口 62839 均无残留。
 - 仍未覆盖：安装包型第三方 driver 在其精确 Python/package 被替换后的自动迁移；真实 7–8 天持续运行；真正一个月后的打包 App 人工操作；真实硬件和另一台干净 Mac。
