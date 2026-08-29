@@ -1,0 +1,132 @@
+# Desktop 稳定性、可迁移性与长期 Session 问题清单
+
+更新时间：2026-08-29
+
+这份文件是当前唯一的遗留问题清单。`TODO.md`、`manual_test.md` 和历史测试报告可以提供证据，但不能单独把问题标记为完成。
+
+## 完成标准
+
+- **未修**：代码中仍能看到问题，或没有可用修复。
+- **修复中**：工作区里有候选修改，但还没有形成独立提交。
+- **已修未验收**：代码和自动测试通过，但没有在最终打包 App 中验证。
+- **已验收**：自动测试通过，并在最终打包 App 中用 Computer Use 按普通用户流程验证。
+
+最终目标：App 可以复制到另一台兼容 Mac 使用；同一控制 Session 可以稳定运行 7–8 天；一个月前的 Session 可以浏览并继续，不会因为 App、运行环境或安全实现升级而永久失效。
+
+## 当前结论
+
+- Code OSS 安装依赖时破坏 qdevbot Git hooks：**已修未验收**。
+- Jupyter 登录 Cookie 迁移：**已修未验收**。
+- managed runtime 升级后保留来源信任：**已修未验收**。
+- safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
+- 新 instrMCP revision 已写入 lock，但本机 runtime bundle 仍是旧版本：**未修**。
+- 固定端口、旧 Session 兼容、退出清理、完整可迁移打包和长期运行：**未验收**。
+
+## P0：会直接阻止用户继续工作的事项
+
+### REL-01 InstrMCP 固定使用 8123 端口
+
+- **状态**：未修。
+- **现象**：端口被旧进程或另一实例占用后，启动控制失败，测试也会互相冲突。
+- **代码证据**：`src/desktop/local-runtime-driver.ts` 定义 `LOCAL_MCP_PORT = 8123`，并拒绝其他端口。
+- **目标**：每个 Supervisor 自动申请一个空闲的本机端口，并把实际地址传给 kernel、consent、Agent 和恢复流程；安全判断只要求本机地址和当前进程身份，不要求固定端口。
+- **验收**：预先占用 8123 后仍能启动；两个独立 Project 同时运行不冲突；恢复后允许换端口且不丢 Session。
+
+### REL-02 旧 Frozen Station 授权在升级后失效
+
+- **状态**：未修；工作区 safety recovery 候选尚未接受。
+- **现象**：旧 Experiment 或隔天/隔月的 Session 报 `Frozen Station execution authorization is invalid`，用户无法继续。
+- **代码证据**：Frozen snapshot 同时绑定 Station revision、runtime fingerprint、driver source 和授权记录；capability review 还绑定当前 worker/policy 的完整哈希。
+- **目标**：历史 Session 永远可以只读打开；继续控制时进行一次明确的新检查和新授权，创建新的运行段，但保留原对话、Notebook、数据和审计；升级不能把历史记录变成永久打不开。
+- **验收**：用一个月前格式的 fixture 跨两个 App/runtime 版本打开；历史内容可读；Continue 能重新检查后启动；旧授权不能直接写硬件；不重放旧代码或写操作。
+
+### REL-03 Jupyter consent 前端偶发无法附着
+
+- **状态**：Cookie 修复已提交，最终 App 尚未验收。
+- **现象**：长期停在 `Waiting for the JupyterLab consent frontend to attach`，随后 attestation timeout。
+- **已处理**：迁移并清理旧的 localhost 登录 Cookie。
+- **仍需证明**：WebView 首次打开、重载、恢复、更换 Jupyter 端口和 App 重启后都能自动附着。
+- **验收**：连续启动/停止/恢复 20 次无超时；Cookie 数量保持有界；不要求用户手动打开 Jupyter 页面触发附着。
+
+### REL-04 Jupyter URL 被误判为不能嵌入
+
+- **状态**：未验收。
+- **现象**：显示 `non-loopback or malformed JupyterLab URL; embedding is disabled`。
+- **风险**：服务绑定 `127.0.0.1`，浏览器入口会转换为 `localhost`；各层必须接受并核对同一个经过证明的本机地址，不能各自写死不同主机名。
+- **目标**：统一生成和验证 Jupyter URL；只接受 `http` 本机地址、实际端口、当前 PID/token 和 `/lab` 路径。
+- **验收**：`127.0.0.1` 与 `localhost` 两种合法入口都能嵌入；外网地址、错误端口、错误 PID/token 继续被拒绝。
+
+### REL-05 停止、关闭窗口、退出 App 的含义不清楚
+
+- **状态**：未验收。
+- **现象**：用户停止或退出后仍看到旧 Supervisor/Jupyter；旧进程随后占端口或让新 App 连接到错误实例。
+- **现有行为**：关闭窗口会故意保留 Supervisor 以支持长任务；升级时会替换空闲 Supervisor；Jupyter 有 API shutdown、TERM、KILL 清理。
+- **目标**：界面明确区分“关闭窗口但继续运行”和“完全退出并停止”；正常 Stop 必须回收本 Session 的 kernel/Jupyter；完全退出必须回收 App 拥有的空闲进程；绝不杀死其他 Project 或用户进程。
+- **验收**：检查真实进程树；Stop、窗口关闭、完全退出、崩溃恢复和升级五条路径都没有孤儿进程或误杀。
+
+### REL-06 新 instrMCP 尚未进入运行环境
+
+- **状态**：未修。
+- **现象**：lock 已指向 `6e71720cafc88ac803159bf71427907457e62fc0`，默认 bundle 仍指向旧 revision `74dc78f...`。
+- **目标**：重建 managed runtime，验证 add-cell 修复，再装入最终 App。
+- **验收**：bundle manifest、运行时实际 import 和 App 内行为都使用新 revision；旧 bundle 不会被误用。
+
+## P1：打包稳定性与可迁移性
+
+### PKG-01 Code OSS 依赖安装污染父仓库
+
+- **状态**：已修未验收，提交 `af8ad16d`。
+- **修复**：Code OSS 的 `npm ci` 固定以 CI 模式运行，旧 Husky 不再写入 qdevbot hooks；本机已污染 hooks 已清理。
+- **剩余验收**：在全新 clone 中真实执行一次完整依赖安装，确认安装前后 `.git/hooks` 不变。
+
+### PKG-02 Prepare 失败会先删除上一个可用缓存
+
+- **状态**：未修。
+- **代码证据**：`desktop/shell/prepare.mjs` 在新下载和补丁成功前删除整个 cache。
+- **目标**：在临时目录完成下载、校验和补丁，全部成功后再切换；失败时保留上一个可用版本。
+
+### PKG-03 Package 失败会先删除上一个可用 App
+
+- **状态**：未修。
+- **代码证据**：`desktop/shell/package-macos.mjs` 在新构建成功前删除输出目录。
+- **目标**：新 App 在独立临时目录构建、签名和测试，成功后再替换；失败时旧 App 仍可启动。
+
+### PKG-04 同时打包可能互相破坏
+
+- **状态**：未修。
+- **目标**：同一个版本只能有一个 prepare/build；第二个任务等待或明确退出，不能同时写 cache、stamp 或 `.app`。
+
+### PKG-05 可迁移性没有最终证据
+
+- **状态**：未验收；当前 package manifest 明确记录 `cleanMachineAttested: false`。
+- **目标**：App 不依赖源码仓库、开发机绝对路径、Home 下的 Python、Node 或旧 cache；首次启动只在自己的用户数据目录写文件。
+- **验收**：把打包 App 复制到一个没有 qdevbot 源码和开发依赖的干净用户环境，启动、创建模拟 Station/Project、运行 Notebook、退出并再次打开。
+
+## P1：长期运行与跨版本恢复
+
+### LONG-01 7–8 天 Session 不得自行停止
+
+- **状态**：部分逻辑已有自动重试，长期打包 App 未验收。
+- **目标**：没有闲置超时；短暂网络、WebView、Jupyter 或窗口断开不会自动结束 Experiment；安全不确定时暂停新的写入并持续恢复，不把 Session 标成永久死亡。
+- **验收**：时钟推进自动测试覆盖 8 天；故障注入覆盖断网、WebView 重载、Jupyter 重启和 App UI 关闭；最终再做真实长时间运行记录。
+
+### LONG-02 一个月前的 Session 必须可读、可继续
+
+- **状态**：未验收。
+- **目标**：旧 Session 原样可读；若当前版本不能直接继续，显示清楚原因并提供迁移/重新检查入口，不能只显示无效 UUID。
+- **验收**：保存跨版本 fixture；把时间推进 31 天；升级 runtime、安全 provider 和 capability worker 后仍能浏览并通过新检查继续。
+
+### LONG-03 安全机制不能因为实现更新而自我封死
+
+- **状态**：未修。
+- **风险**：把完整 worker、policy、runtime 或 provider 哈希当成长期授权身份，任何无关代码更新都可能让旧记录失效。
+- **目标**：长期身份绑定用户选择、Station revision 和可迁移的安全规则版本；实现字节变化触发重新检查，而不是让历史记录永久无效。
+
+## 最终验收顺序
+
+1. 自动测试：端口冲突、进程回收、跨版本 fixture、31 天时间推进、8 天时钟推进、失败回滚和并发打包。
+2. 从零构建新 managed runtime 和正式 App。
+3. 在独立干净环境验证可复制启动。
+4. 按根目录 `manual_test.md` 顺序执行全部人工测试并记录实际结果。
+5. 使用 Computer Use 完成 Home → Station → Project → Experiment → Jupyter → Stop → Relaunch → Continue → Recover → Quit 全流程。
+6. 只有上述证据全部通过，才把本文件所有项目标为“已验收”。
