@@ -27,6 +27,7 @@ import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
 import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
+import { acquireDesktopBuildLock } from "./build-lock.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -225,7 +226,7 @@ function verifyReusableBuiltHost({ appPath, cacheDir, manifestPath, prepared }) 
   }
 }
 
-export function packageMacOS(options = {}) {
+function packageMacOSUnlocked(options = {}) {
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
   const requestedArch = options.arch ?? hostArch;
@@ -425,6 +426,17 @@ export function packageMacOS(options = {}) {
         console.warn(`[package-macos] previous App cleanup deferred: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+  }
+}
+
+export function packageMacOS(options = {}) {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
+  const buildLock = acquireDesktopBuildLock(cacheDir, "package-macos");
+  try {
+    return packageMacOSUnlocked(options);
+  } finally {
+    buildLock.release();
   }
 }
 

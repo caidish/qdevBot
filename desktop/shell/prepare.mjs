@@ -32,6 +32,7 @@ import { basename, dirname, join, normalize, relative, resolve, sep } from "node
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { preparedSourceSha256 } from "./integrity.mjs";
+import { acquireDesktopBuildLock } from "./build-lock.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -255,7 +256,7 @@ function overlayProduct(extractDir) {
   return Object.keys(overlay);
 }
 
-export async function prepare() {
+async function prepareUnlocked() {
   const pin = JSON.parse(readFileSync(PIN_PATH, "utf8"));
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
   const patchEntries = readSeries();
@@ -359,6 +360,15 @@ export async function prepare() {
     return { skipped: false, stamp };
   } finally {
     if (!promoted) rmSync(candidateDir, { recursive: true, force: true });
+  }
+}
+
+export async function prepare() {
+  const buildLock = acquireDesktopBuildLock(CACHE_DIR, "prepare");
+  try {
+    return await prepareUnlocked();
+  } finally {
+    buildLock.release();
   }
 }
 

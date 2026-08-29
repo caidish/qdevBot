@@ -176,6 +176,23 @@ function fixture() {
 }
 
 describe("SHELL: controlled macOS package pipeline", () => {
+  it("refuses a concurrent prepare/package owner before touching App output", () => {
+    const item = fixture();
+    writeFileSync(`${item.cacheDir}.build.lock`, JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      nonce: "b".repeat(32),
+      startedAt: new Date().toISOString(),
+    }));
+
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      runBuild: () => { throw new Error("build must not start while locked"); },
+    })).toThrow(/already running/i);
+  });
+
   it("runs upstream npm ci in CI mode so nested Husky cannot install parent repository hooks", () => {
     const root = mkdtempSync(join(tmpdir(), "qdb-package-ci-"));
     temporaryRoots.push(root);
