@@ -12,7 +12,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
+import { parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parse as parseYaml } from "yaml";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";

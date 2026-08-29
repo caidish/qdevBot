@@ -11,7 +11,7 @@
  * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#goal
  */
 
-import type { AgentSession, ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { GoalConfig, LoopConfig, RecapConfig, GoalBudgetLimits } from "../config.js";
 import { ContinuationDriver } from "../loop/driver.js";
 import type { DriverResult, IterationStats } from "../loop/types.js";

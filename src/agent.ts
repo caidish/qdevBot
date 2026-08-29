@@ -4,17 +4,18 @@
  * MCP manager, and event handling — bypassing Pi's createAgentSession().
  */
 
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   AgentSession,
   SessionManager,
   SettingsManager,
   DefaultResourceLoader,
-  AuthStorage,
   ModelRegistry,
+  ModelRuntime,
   convertToLlm,
-} from "@mariozechner/pi-coding-agent";
+} from "@earendil-works/pi-coding-agent";
 
 import {
   loadConfig,
@@ -108,6 +109,7 @@ export interface ContextUsageInfo {
 
 export interface QdevBotSession {
   session: AgentSession;
+  modelRegistry: ModelRegistry;
   sessionManager: SessionManager;
   config: QdevBotConfig;
   compactionConfig: CompactionConfig;
@@ -202,13 +204,14 @@ export async function createQdevBotSession(
     : SettingsManager.create(cwd, agentDir);
 
   // --- Auth & Model Registry ---
-  const authStorage = opts.ephemeral
-    ? AuthStorage.inMemory()
-    : AuthStorage.create(`${agentDir}/auth.json`);
-
-  const modelRegistry = opts.ephemeral
-    ? ModelRegistry.inMemory(authStorage)
-    : ModelRegistry.create(authStorage, `${agentDir}/models.json`);
+  // QDevBot supplies credentials from its own config. Do not let the embedded
+  // Pi layer create or mutate a second auth file.
+  const modelRuntime = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: opts.ephemeral ? null : `${agentDir}/models.json`,
+    refreshOnCreate: false,
+  });
+  const modelRegistry = new ModelRegistry(modelRuntime);
 
   for (const [providerName, providerConfig] of Object.entries(
     config.models.providers
@@ -220,7 +223,7 @@ export async function createQdevBotSession(
       models: providerConfig.models,
     });
     if (providerConfig.apiKey) {
-      authStorage.setRuntimeApiKey(providerName, providerConfig.apiKey);
+      await modelRuntime.setRuntimeApiKey(providerName, providerConfig.apiKey);
     }
   }
 
@@ -234,13 +237,13 @@ export async function createQdevBotSession(
   }
 
   // Ensure authStorage has the API key for the model's provider name
-  if (model && !authStorage.hasAuth(model.provider)) {
+  if (model && !modelRuntime.hasConfiguredAuth(model.provider)) {
     if (modelResolution === "exact") {
       throw new Error(`Exact model provider ${model.provider} has no configured credential; cross-provider credential fallback is disabled.`);
     }
     const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
     if (firstKey) {
-      authStorage.setRuntimeApiKey(model.provider, firstKey);
+      await modelRuntime.setRuntimeApiKey(model.provider, firstKey);
     }
   }
 
@@ -349,7 +352,7 @@ export async function createQdevBotSession(
       memoryManager,
       indexer: workspaceIndexer,
       modelRegistry,
-      authStorage,
+      modelRuntime,
       getApiKey: configApiKeyResolver,
     });
     const { DelegateOrchestrator } = await import("./subagent/orchestrator.js");
@@ -419,7 +422,9 @@ export async function createQdevBotSession(
     agentDir,
     settingsManager,
     systemPrompt,
-    noExtensions: opts.ephemeral,
+    // Project-local Pi extensions are executable code. QDevBot does not expose
+    // Pi's extension approval UI, so they must never be auto-loaded.
+    noExtensions: true,
     noSkills: true, // Skills loaded via workspace context
     noPromptTemplates: opts.ephemeral,
     noThemes: opts.ephemeral,
@@ -462,6 +467,7 @@ export async function createQdevBotSession(
     },
     convertToLlm,
     getApiKey: configApiKeyResolver,
+    streamFn: (requestModel, context, options) => modelRuntime.streamSimple(requestModel, context, options),
     transformContext,
     onPayload: opts.modelResolution === "exact" && model
       ? (payload, requestModel) => preserveExactOpenAIThinking(payload, requestModel, {
@@ -480,7 +486,7 @@ export async function createQdevBotSession(
     resourceLoader,
     sessionManager,
     settingsManager,
-    modelRegistry,
+    modelRuntime,
     initialActiveToolNames: activeToolNames,
     cwd,
   });
@@ -522,6 +528,7 @@ export async function createQdevBotSession(
 
   return {
     session,
+    modelRegistry,
     sessionManager,
     config,
     compactionConfig,

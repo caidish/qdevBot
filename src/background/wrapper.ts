@@ -5,7 +5,7 @@
  * while the real execution continues in the BackgroundTaskManager.
  */
 
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { TSchema, Static } from "typebox";
 import type { BackgroundTaskManager } from "./manager.js";
 import type { BackgroundSignal } from "./signal.js";

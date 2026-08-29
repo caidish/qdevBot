@@ -9,7 +9,7 @@ import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from "fs";
 import { tmpdir } from "os";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 import {
   resolveCompactionConfig,

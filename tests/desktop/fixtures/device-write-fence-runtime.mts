@@ -337,7 +337,11 @@ async function run(): Promise<void> {
     kernelId = controlKernelId;
     const endpoint = started.mcpEndpoint;
     assert.ok(endpoint, "product lifecycle must return the real InstrMCP endpoint");
-    assert.equal(endpoint.url, "http://127.0.0.1:8123/mcp");
+    const endpointUrl = new URL(endpoint.url);
+    assert.equal(endpointUrl.protocol, "http:");
+    assert.equal(endpointUrl.hostname, "127.0.0.1");
+    assert.equal(endpointUrl.pathname, "/mcp");
+    assert.ok(Number(endpointUrl.port) > 0, "InstrMCP must publish its allocated loopback port");
     toolClient = new InstrMCPAdapter({ url: endpoint.url }, { ignoreConfiguredDisabledTools: true });
     await bounded(toolClient.connect({ discoverInstruments: false }), "InstrMCP client connection", 15_000);
     const allow = page.getByRole("button", { name: "Allow", exact: true });

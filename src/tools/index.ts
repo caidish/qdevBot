@@ -3,8 +3,8 @@
  * Creates base tool overrides and custom tools for AgentSession.
  */
 
-import type { AgentTool } from "@mariozechner/pi-agent-core";
-import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { BackgroundTaskManager } from "../background/manager.js";
 import type { BackgroundSignal } from "../background/signal.js";

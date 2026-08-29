@@ -15,6 +15,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const STAGE_DIR = join(REPO_ROOT, ".cache", "qdevbot-desktop-shell", "adapter-stage");
 const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
+const PI_CODING_AGENT_VERSION = "0.84.4";
+const PI_NODE20_PATCH_VERSION = 1;
 
 function lockHash() {
   return createHash("sha256").update(readFileSync(join(REPO_ROOT, "package-lock.json"))).digest("hex");
@@ -71,6 +73,56 @@ export function verifyAdapterNativeRuntime(stageDir, executable) {
   });
 }
 
+function useElectronCompatibleUndici(stageDir) {
+  const compatiblePackage = join(stageDir, "node_modules", "undici", "package.json");
+  const nestedUndici = join(stageDir, "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "undici");
+  const compatible = JSON.parse(readFileSync(compatiblePackage, "utf8"));
+  if (compatible.version !== "7.29.0") {
+    throw new Error(`Adapter requires the reviewed Electron-compatible undici 7.29.0, received ${compatible.version ?? "unknown"}.`);
+  }
+  rmSync(nestedUndici, { recursive: true, force: true });
+}
+
+export function applyPiNode20Compatibility(stageDir) {
+  const piRoot = join(stageDir, "node_modules", "@earendil-works", "pi-coding-agent");
+  const piPackage = JSON.parse(readFileSync(join(piRoot, "package.json"), "utf8"));
+  if (piPackage.version !== PI_CODING_AGENT_VERSION) {
+    throw new Error(
+      `Pi Node 20 compatibility patch supports ${PI_CODING_AGENT_VERSION}, received ${piPackage.version ?? "unknown"}.`,
+    );
+  }
+
+  const packageManagerPath = join(piRoot, "dist", "core", "package-manager.js");
+  const source = readFileSync(packageManagerPath, "utf8");
+  const fsImport = "import { chmodSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from \"node:fs\";";
+  const fsImportReplacement = "import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from \"node:fs\";\nimport fastGlob from \"fast-glob\";";
+  const globCall = "return globSync(pattern, { cwd: root })";
+  const globCallReplacement = "return fastGlob.sync(pattern, { cwd: root, onlyFiles: false })";
+
+  if (!source.includes(fsImport) || !source.includes(globCall)) {
+    throw new Error("Pi package-manager source changed; refusing to apply an unverified Node 20 compatibility patch.");
+  }
+  const patched = source.replace(fsImport, fsImportReplacement).replace(globCall, globCallReplacement);
+  if (patched.includes("globSync") || patched === source) {
+    throw new Error("Pi Node 20 compatibility patch did not produce the reviewed result.");
+  }
+  writeFileSync(packageManagerPath, patched, "utf8");
+}
+
+export function verifyAdapterJavaScriptRuntime(stageDir, executable) {
+  execFileSync(executable, ["--input-type=module", "-e", [
+    "const pi = await import('@earendil-works/pi-coding-agent');",
+    "const undici = await import('undici');",
+    "if (typeof pi.AgentSession !== 'function' || typeof pi.ModelRuntime !== 'function') throw new Error('Pi Agent failed to load');",
+    "if (typeof undici.fetch !== 'function') throw new Error('Electron-compatible undici failed to load');",
+  ].join(" ")], {
+    cwd: stageDir,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: "pipe",
+    timeout: 30_000,
+  });
+}
+
 export function stageAdapterDeps({
   force = false,
   cacheDir = process.env.QDEVBOT_SHELL_CACHE ?? join(REPO_ROOT, ".cache", "qdevbot-desktop-shell"),
@@ -80,9 +132,10 @@ export function stageAdapterDeps({
   const hash = lockHash();
   const runtime = electronRuntime(electronExecutable);
   const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
-  const marker = `${JSON.stringify({ schemaVersion: 2, packageLockSha256: hash, runtime })}\n`;
+  const marker = `${JSON.stringify({ schemaVersion: 4, packageLockSha256: hash, runtime, undici: "7.29.0", piNode20Patch: PI_NODE20_PATCH_VERSION })}\n`;
   if (!force && existsSync(markerPath) && readFileSync(markerPath, "utf8") === marker && existsSync(join(stageDir, "node_modules"))) {
     verifyAdapterNativeRuntime(stageDir, electronExecutable);
+    verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
     console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
     return stageDir;
   }
@@ -97,7 +150,8 @@ export function stageAdapterDeps({
         version: rootPkg.version,
         private: true,
         type: "module",
-        dependencies: rootPkg.dependencies,
+        dependencies: { ...rootPkg.dependencies, undici: "7.29.0" },
+        overrides: rootPkg.overrides,
       },
       null,
       2,
@@ -120,7 +174,10 @@ export function stageAdapterDeps({
     stdio: "inherit",
     timeout: 15 * 60 * 1000,
   });
+  useElectronCompatibleUndici(stageDir);
+  applyPiNode20Compatibility(stageDir);
   verifyAdapterNativeRuntime(stageDir, electronExecutable);
+  verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
   writeFileSync(markerPath, marker, "utf8");
   console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
   return stageDir;

@@ -20,6 +20,7 @@
 - managed runtime 升级后保留来源信任：**已修未验收**。
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
 - 新 instrMCP revision 已写入 lock，并已重建默认 runtime bundle：**已修未验收**。
+- 旧 Pi SDK 与开发工具漏洞、打包 Node 版本不兼容：**已修未验收**；生产依赖和完整依赖审计均为 0。
 - 固定端口与完全退出清理：**已修未验收**；旧 Session 兼容、完整可迁移打包和长期运行：**未验收**。
 
 ## P0：会直接阻止用户继续工作的事项
@@ -107,6 +108,15 @@
 - **已有证据**：打包 runtime 已解压到独立系统临时目录运行，Python 和 instrMCP、qmeasure、qcodes、ipykernel、JupyterLab 均从新位置正常加载，没有使用源码仓库或 Conda。App 内不再包含 `.DS_Store` 或 source map 等开发机杂物。
 - **目标**：App 不依赖源码仓库、开发机绝对路径、Home 下的 Python、Node 或旧 cache；首次启动只在自己的用户数据目录写文件。
 - **验收**：把打包 App 复制到一个没有 qdevbot 源码和开发依赖的干净用户环境，启动、创建模拟 Station/Project、运行 Notebook、退出并再次打开。
+
+### PKG-06 旧依赖有漏洞，最新版又要求较新的 Node
+
+- **状态**：已修未验收。
+- **原问题**：旧 Pi SDK 已停止维护，生产依赖包含 20 个已知漏洞；开发和 CI 依赖另有 6 个漏洞。直接升级最新版后，桌面 App 自带的 Node 20 又无法加载其 Node 22 专用接口。
+- **已修**：切换到维护中的 Pi SDK `0.84.4`；禁用 Project 内自动发现的 Pi 扩展；认证信息只使用 qdevbot 自己的内存凭据，不创建 Pi 私有认证目录；升级受影响的开发工具。`npm audit` 对生产依赖和全部依赖均报告 0。
+- **桌面兼容**：打包阶段固定使用 `undici 7.29.0`，并把 Pi 唯一使用的 Node 22 `fs.globSync` 调用替换为现有的 `fast-glob`。替换只接受精确版本和精确源码；上游内容变化时打包立即失败，不会静默修改未知代码。
+- **已证明**：App 自带 Electron 32 / Node 20.18 能加载 Pi、网络库和原生数据库；隔离复制后的 Adapter 不接触源码仓库的 `node_modules`，仍能启动并完成真实协议握手。普通 npm/CLI 安装明确要求 Node 22.19，避免在不支持的 Node 版本上假装可用。
+- **验收**：把最终 App 复制到独立目录后，用真实桌面流程创建 Project、启动 Agent、运行模拟控制并重启恢复。
 
 ## P1：长期运行与跨版本恢复
 

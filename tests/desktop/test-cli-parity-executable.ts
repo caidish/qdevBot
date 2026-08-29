@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { AgentSession } from "@mariozechner/pi-coding-agent";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { QdevBotSession } from "../../src/agent.js";
 
 const paths = vi.hoisted(() => ({ workspace: "" }));
@@ -80,9 +80,9 @@ function fixture(options: FixtureOptions = {}) {
       thinkingLevel: "high",
       setThinkingLevel: vi.fn(),
       setModel: vi.fn(async () => {}),
-      modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
       getActiveToolNames: vi.fn(() => ["read", "instrmcp"]),
     },
+    modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
     config: { agent: { defaultModel: "provider/model", thinkingLevel: "high" } },
     compact,
     getWorkspaceIndexer: vi.fn(() => options.indexer ?? null),
@@ -365,7 +365,7 @@ describe("executable CLI/Desktop parity matrix", () => {
 
   it("[CLI-MODEL-001] renders current and available models", async () => {
     const f = fixture();
-    (f.bot.session.modelRegistry.getAvailable as ReturnType<typeof vi.fn>).mockReturnValue([
+    (f.bot.modelRegistry.getAvailable as ReturnType<typeof vi.fn>).mockReturnValue([
       { id: "model", name: "Model", provider: "provider" },
       { id: "other", name: "Other", provider: "provider" },
     ]);
@@ -376,18 +376,18 @@ describe("executable CLI/Desktop parity matrix", () => {
   it("[CLI-MODEL-002] switches a provider-qualified model resolved by the registry", async () => {
     const f = fixture();
     const model = { provider: "openai", id: "gpt-5.6-terra" };
-    (f.bot.session.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
+    (f.bot.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
     await f.executor.submit("/model openai/gpt-5.6-terra");
-    expect(f.bot.session.modelRegistry.find).toHaveBeenCalledWith("openai", "gpt-5.6-terra");
+    expect(f.bot.modelRegistry.find).toHaveBeenCalledWith("openai", "gpt-5.6-terra");
     expect(f.bot.session.setModel).toHaveBeenCalledWith(model);
   });
 
   it("[CLI-MODEL-003] uses the shared default provider for an unqualified model", async () => {
     const f = fixture();
     const model = { provider: "anthropic", id: "gpt-5.6-terra" };
-    (f.bot.session.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
+    (f.bot.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
     await f.executor.submit("/model gpt-5.6-terra");
-    expect(f.bot.session.modelRegistry.find).toHaveBeenCalledWith("anthropic", "gpt-5.6-terra");
+    expect(f.bot.modelRegistry.find).toHaveBeenCalledWith("anthropic", "gpt-5.6-terra");
     expect(f.bot.session.setModel).toHaveBeenCalledWith(model);
   });
 
@@ -884,7 +884,7 @@ describe("executable CLI/Desktop parity matrix", () => {
     expect(f.bot.session.getActiveToolNames).toHaveBeenCalled();
     expect(f.bot.getContextUsage).toHaveBeenCalled();
     expect(adapter.getToolNames).toHaveBeenCalled();
-    expect(f.bot.session.modelRegistry.getAvailable).toHaveBeenCalled();
+    expect(f.bot.modelRegistry.getAvailable).toHaveBeenCalled();
     expect(f.goalController.listQueue).toHaveBeenCalled();
   });
 

@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { Type, stream, type Context, type Model } from "@mariozechner/pi-ai";
+import { Type, type Context, type Model } from "@earendil-works/pi-ai";
+import { stream } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
 import {
   discoverNestedJupyterLabFrame,

@@ -3,8 +3,8 @@
  * and inject relevant results into the context via transformContext.
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { UserMessage } from "@mariozechner/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { UserMessage } from "@earendil-works/pi-ai";
 import type { MemoryManager, SearchResult } from "./index.js";
 import type { AutoRecallConfig } from "../config.js";
 

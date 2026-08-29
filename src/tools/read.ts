@@ -6,7 +6,7 @@
  */
 
 import { Type, type Static } from "typebox";
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import { sha256, detectMime, isVisualMime } from "./internal/fingerprint.js";
