@@ -1740,7 +1740,11 @@ interface FakeProjectServerInternals {
   runtimePath: string | null;
   token: string | null;
   getExactRuntimeDependencies(): string[];
-  getKernelImportPaths(dependencies?: readonly string[]): string[];
+  getKernelRuntime(pythonPath: string, dependencies?: readonly string[]): {
+    importPaths: string[];
+    environmentRoot: string;
+    scriptsPath: string;
+  };
   waitForJupyter(): Promise<void>;
 }
 
@@ -1852,7 +1856,11 @@ function fakeProjectServerHarness(
   });
   const internals = driver as unknown as FakeProjectServerInternals;
   vi.spyOn(internals, "getExactRuntimeDependencies").mockReturnValue([]);
-  vi.spyOn(internals, "getKernelImportPaths").mockReturnValue([]);
+  vi.spyOn(internals, "getKernelRuntime").mockImplementation((selectedPythonPath) => ({
+    importPaths: [],
+    environmentRoot: dirname(dirname(realpathSync(selectedPythonPath))),
+    scriptsPath: dirname(realpathSync(selectedPythonPath)),
+  }));
   vi.spyOn(internals, "waitForJupyter").mockImplementation(async () => {
     if (!childReadyPath) return;
     const deadline = Date.now() + 2_000;

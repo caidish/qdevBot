@@ -39,11 +39,11 @@
 
 ### REL-02 旧 Frozen Station 授权在升级后失效
 
-- **状态**：来源代码型 driver 已修，通过 31 天 + managed runtime 升级自动测试，并在最终 App 用旧 Project 验收；安装包型 driver 的跨运行环境恢复仍未完成。工作区 safety recovery 候选尚未接受。
+- **状态**：来源代码型 driver 已修并完成最终 App 验收；安装包型 driver 已能自动复用并重新校验保留的旧 managed release，以及仍存在但已不再选中的旧 Conda/venv。外部环境被删除或被原地覆盖后的依赖文件恢复仍在修复。工作区 safety recovery 候选尚未接受。
 - **现象**：旧 Experiment 或隔天/隔月的 Session 报 `Frozen Station execution authorization is invalid`，用户无法继续。
 - **代码证据**：Frozen snapshot 同时绑定 Station revision、runtime fingerprint、driver source 和授权记录；capability review 还绑定当前 worker/policy 的完整哈希。
 - **目标**：历史 Session 永远可以只读打开；继续控制时进行一次明确的新检查和新授权，创建新的运行段，但保留原对话、Notebook、数据和审计；升级不能把历史记录变成永久打不开。
-- **已证明**：已确认 15 分钟只限制用户确认前的临时 token，不会终止已授权 Session。来源代码型 driver 的长期授权不再绑定 managed runtime 的发布目录或无关版本字节；31 天后切换到新打包 runtime 仍可验证旧 Frozen Station。安装包型 driver 仍保持精确 Python/package 绑定，不能把这一项误报为全部完成。
+- **已证明**：已确认 15 分钟只限制用户确认前的临时 token，不会终止已授权 Session。来源代码型 driver 的长期授权不再绑定 managed runtime 的发布目录或无关版本字节；31 天后切换到新打包 runtime 仍可验证旧 Frozen Station。安装包型 driver 不再被“当前选中的 Python”强制替换：启动前会找到旧环境、重新计算完整 runtime/package 证据，完全一致才让 control kernel 和 safety 检查使用该旧 Python。相关 211 个测试通过，其中 Local runtime 181 个通过、1 个真实运行测试按环境开关跳过。
 - **验收**：用一个月前格式的 fixture 跨两个 App/runtime 版本打开；历史内容可读；Continue 能重新检查后启动；旧授权不能直接写硬件；不重放旧代码或写操作。
 
 ### REL-03 Jupyter consent 前端偶发无法附着
@@ -180,4 +180,5 @@
 - 退出：安全 Stop 完成后完全退出；进程检查确认本次 App、Supervisor、Jupyter 和端口 59927 均已消失。
 - 标准 CI：完整套件运行 2604 个测试，其中 2571 通过、9 失败、24 跳过。9 个失败中，前端 500 KB 门槛和终端名称断言已经修复并单独通过；前端最大 JS 从约 679 KB 降到约 273 KB。其余 7 个全部属于暂缓的 safety recovery 工作区修改与旧断言不同步，未混入本次提交。
 - 最新分包 App 再次复制到独立目录后，Computer Use 验证 Home、旧 Project、Station 模块和 localhost Jupyter 均正常加载；完全退出后本次 App、Supervisor、Jupyter 和端口 62839 均无残留。
-- 仍未覆盖：安装包型第三方 driver 在其精确 Python/package 被替换后的自动迁移；真实 7–8 天持续运行；真正一个月后的打包 App 人工操作；真实硬件和另一台干净 Mac。
+- 新增安装包型恢复候选：App 更新保留的旧 managed release、仍存在的旧 Conda/venv 即使不再是当前选择，也会按旧 Station 记录重新校验全部 Python、核心包和 driver 包内容；校验完全一致后，只有 control kernel 与 safety 检查使用旧 Python，分析 kernel 继续使用当前 Python。环境缺失、路径越界、Python 被改、driver 包被改都会拒绝。
+- 仍未覆盖：外部 Conda/venv 被删除或原地覆盖后的第三方 driver 依赖文件恢复；真实 7–8 天持续运行；真正一个月后的打包 App 人工操作；真实硬件和另一台干净 Mac。

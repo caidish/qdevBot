@@ -521,11 +521,66 @@ export class DesktopRuntimeEnvironmentService {
   }
 
   fingerprint(dependencies: string[] = []): DesktopRuntimeFingerprint {
-    const dependencyInputs = validateFingerprintDependencyInputs(dependencies);
     const environment = this.getSelected();
     if (environment.status !== "ready") {
       throw new Error(`No compatible Desktop Python runtime is selected: ${environment.issues.join(" ")}`);
     }
+    return this.fingerprintEnvironment(environment, environment, dependencies);
+  }
+
+  fingerprintRetainedManagedRelease(
+    releasePath: string,
+    dependencies: string[],
+    recordedEnvironment: DesktopRuntimeFingerprint["environment"],
+  ): DesktopRuntimeFingerprint {
+    try {
+      const releasesPath = realpathSync(join(dirname(this.managedEnvironmentPath), "releases"));
+      const canonicalReleasePath = realpathSync(releasePath);
+      const relation = relative(releasesPath, canonicalReleasePath);
+      if (
+        !relation || relation === ".." || relation.startsWith(`..${sep}`) || relation.includes(sep)
+        || lstatSync(canonicalReleasePath).isSymbolicLink()
+        || !lstatSync(canonicalReleasePath).isDirectory()
+        || recordedEnvironment.kind !== "managed"
+        || resolve(recordedEnvironment.path) !== this.managedEnvironmentPath
+        || resolve(recordedEnvironment.pythonPath) !== join(this.managedEnvironmentPath, "bin", "python")
+      ) throw new Error("invalid retained release");
+      const environment = this.probe("managed", canonicalReleasePath, false);
+      if (environment.status !== "ready") throw new Error("retained release is not compatible");
+      return this.fingerprintEnvironment(environment, recordedEnvironment, dependencies);
+    } catch (error) {
+      if (error instanceof Error && /Runtime (?:dependency|fingerprint)|package|Python identity|QCoDeS/.test(error.message)) throw error;
+      throw new Error("The retained managed release is missing, invalid, or incompatible.");
+    }
+  }
+
+  fingerprintRecordedEnvironment(
+    recordedEnvironment: DesktopRuntimeFingerprint["environment"],
+    dependencies: string[],
+  ): DesktopRuntimeFingerprint {
+    try {
+      if (
+        recordedEnvironment.kind === "managed"
+        || !isAbsolute(recordedEnvironment.path)
+        || resolve(recordedEnvironment.pythonPath) !== join(resolve(recordedEnvironment.path), "bin", "python")
+      ) throw new Error("invalid recorded environment");
+      const environment = this.probe(recordedEnvironment.kind, recordedEnvironment.path, false);
+      if (environment.status !== "ready" || environment.pythonPath !== resolve(recordedEnvironment.pythonPath)) {
+        throw new Error("recorded environment is not compatible");
+      }
+      return this.fingerprintEnvironment(environment, recordedEnvironment, dependencies);
+    } catch (error) {
+      if (error instanceof Error && /Runtime (?:dependency|fingerprint)|package|Python identity|QCoDeS/.test(error.message)) throw error;
+      throw new Error("The recorded Python environment is missing, invalid, or incompatible.");
+    }
+  }
+
+  private fingerprintEnvironment(
+    environment: DesktopRuntimeEnvironment,
+    identityEnvironment: Pick<DesktopRuntimeEnvironment, "kind" | "path" | "pythonPath">,
+    dependencies: string[],
+  ): DesktopRuntimeFingerprint {
+    const dependencyInputs = validateFingerprintDependencyInputs(dependencies);
     let dependencyExpectations: NormalizedRuntimeDependency[];
     try {
       dependencyExpectations = dependencyInputs.length === 0
@@ -571,7 +626,11 @@ export class DesktopRuntimeEnvironmentService {
     const result = this.normalizeFingerprintProbe(rawResult, normalizedExpectations, environment);
     const identity = {
       schemaVersion: "qdevbot.runtime-fingerprint/1" as const,
-      environment: { kind: environment.kind, path: environment.path, pythonPath: environment.pythonPath },
+      environment: {
+        kind: identityEnvironment.kind,
+        path: identityEnvironment.path,
+        pythonPath: identityEnvironment.pythonPath,
+      },
       python: result.python,
       packages: Object.fromEntries(Object.entries(result.packages).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)),
       packageArtifacts: Object.fromEntries(Object.entries(result.packageArtifacts).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)),

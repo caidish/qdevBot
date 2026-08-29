@@ -435,6 +435,66 @@ describe("DesktopRuntimeEnvironmentService", () => {
     expect(() => service.fingerprint(["https://example.invalid/package.whl"])).toThrow(/package requirement/i);
   });
 
+  it("re-attests a retained managed release while preserving the frozen logical runtime identity", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-retained-runtime-fingerprint-"));
+    const runtimeRoot = join(root, "runtime");
+    const oldRelease = makeEnvironment(join(runtimeRoot, "releases"), "old-release");
+    const currentRelease = makeEnvironment(join(runtimeRoot, "releases"), "current-release");
+    const managed = join(runtimeRoot, "managed");
+    symlinkSync(currentRelease, managed, "dir");
+    const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: managed,
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [],
+      probeRunner: compatibleProbe,
+      fingerprintRunner: runner,
+      dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies),
+    });
+    const recordedEnvironment = {
+      kind: "managed" as const,
+      path: managed,
+      pythonPath: join(managed, "bin", "python"),
+    };
+
+    const fingerprint = service.fingerprintRetainedManagedRelease(
+      oldRelease,
+      ["qcodes==0.56.0"],
+      recordedEnvironment,
+    );
+
+    expect(runner).toHaveBeenCalledWith(join(realpathSync(oldRelease), "bin", "python"), ["qcodes==0.56.0"]);
+    expect(fingerprint.environment).toEqual(recordedEnvironment);
+    expect(fingerprint.python.executableRealPath).toBe(realpathSync(join(oldRelease, "bin", "python")));
+    expect(() => service.fingerprintRetainedManagedRelease(
+      join(root, "outside"),
+      [],
+      recordedEnvironment,
+    )).toThrow(/retained managed release/i);
+  });
+
+  it("re-attests an unchanged recorded Conda environment even when another runtime is selected", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-recorded-conda-fingerprint-"));
+    const recorded = makeEnvironment(root, "recorded-conda");
+    const selected = makeEnvironment(root, "selected-conda");
+    const service = makeFingerprintService(root, selected);
+    const recordedEnvironment = {
+      kind: "conda" as const,
+      path: recorded,
+      pythonPath: join(recorded, "bin", "python"),
+    };
+
+    const fingerprint = service.fingerprintRecordedEnvironment(
+      recordedEnvironment,
+      ["qcodes==0.56.0"],
+    );
+
+    expect(fingerprint.environment).toEqual(recordedEnvironment);
+    expect(fingerprint.python.executableRealPath).toBe(realpathSync(join(recorded, "bin", "python")));
+    expect(service.getSelectedPythonPath()).toBe(join(selected, "bin", "python"));
+  });
+
   it("reuses one expensive fingerprint during a Station-list verification window", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-verification-cache-"));
     const conda = makeEnvironment(root, "conda-env");

@@ -275,6 +275,7 @@ export interface LocalDesktopRuntimeDriverOptions {
     receipt: DesktopStationDriverExecutionAuthorizationReceipt,
     snapshot: DesktopStationSnapshot,
   ) => boolean;
+  resolveControlPythonPath?: (snapshot: DesktopStationSnapshot) => string;
   instrMcpClient?: DesktopInstrMcpClient;
   stationSafetyProviderRegistry?: DesktopStationSafetyProviderRegistry;
   deviceWriteBroker?: DesktopDeviceWriteBroker;
@@ -2132,6 +2133,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly requestedMcpPort: number;
   private readonly startTimeoutMs: number;
   private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
+  private readonly resolveControlPythonPath?: LocalDesktopRuntimeDriverOptions["resolveControlPythonPath"];
   private readonly instrMcpClient?: DesktopInstrMcpClient;
   private readonly stationSafetyProviderRegistry: DesktopStationSafetyProviderRegistry;
   private readonly ownsStationSafetyProviderRegistry: boolean;
@@ -2163,9 +2165,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private readonly stationOwnedVirtualStateHost: DesktopStationOwnedVirtualStateHost | null;
   private runtimeDependencies: string[] | null = null;
-  private readonly kernelImportPaths = new Map<string, string[]>();
-  private kernelEnvironmentRoot: string | null = null;
-  private pythonScriptsPath: string | null = null;
+  private readonly kernelRuntimes = new Map<string, {
+    importPaths: string[];
+    environmentRoot: string;
+    scriptsPath: string;
+  }>();
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
   constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
@@ -2190,6 +2194,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
+    this.resolveControlPythonPath = options.resolveControlPythonPath;
     this.instrMcpClient = options.instrMcpClient;
     this.projectPath = options.projectPath ? realpathSync(resolve(options.projectPath)) : null;
     this.configDirectory = options.configDirectory ? realpathSync(resolve(options.configDirectory)) : null;
@@ -2411,15 +2416,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
-  private getKernelImportPaths(dependencies: readonly string[] = []): string[] {
+  private getKernelRuntime(pythonPath: string, dependencies: readonly string[] = []) {
     const distributionNames = [...new Set([
       ...DESKTOP_CORE_RUNTIME_DISTRIBUTIONS,
       ...dependencies.map((requirement) => requirement.match(/^[A-Za-z0-9][A-Za-z0-9._-]*/)?.[0] ?? ""),
     ].filter(Boolean).map((name) => name.toLowerCase()))].sort();
-    const cacheKey = distributionNames.join("\0");
-    const cached = this.kernelImportPaths.get(cacheKey);
-    if (cached) return [...cached];
-    if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+    const cacheKey = `${realpathSync(pythonPath)}\0${distributionNames.join("\0")}`;
+    const cached = this.kernelRuntimes.get(cacheKey);
+    if (cached) return { ...cached, importPaths: [...cached.importPaths] };
+    if (!existsSync(pythonPath)) throw new Error(`Managed Desktop Python is missing: ${pythonPath}`);
     const script = [
       "import importlib.metadata as metadata, json, os, pathlib, sys, urllib.parse",
       "environment_root = pathlib.Path(sys.executable).parent.parent.resolve(strict=True)",
@@ -2449,12 +2454,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "    external.extend(str(candidate) for candidate in candidates)",
       "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external))}))",
     ].join("\n");
-    const output = execFileSync(this.pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
+    const output = execFileSync(pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
       encoding: "utf8",
       timeout: 5_000,
       env: {
         HOME: process.env.HOME,
-        PATH: `${dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        PATH: `${dirname(pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
       },
     });
     const result = JSON.parse(output.trim()) as { prefix?: unknown; scripts?: unknown; paths?: unknown; external?: unknown };
@@ -2464,10 +2469,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       result.external.some((path) => typeof path !== "string")
     ) throw new Error("Managed Desktop Python returned invalid isolated import roots.");
     const prefix = realpathSync(result.prefix);
-    if (this.kernelEnvironmentRoot && this.kernelEnvironmentRoot !== prefix) {
-      throw new Error("Managed Desktop Python environment root changed after validation.");
-    }
-    this.kernelEnvironmentRoot = prefix;
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
     if (paths.some((path) => path !== prefix && !path.startsWith(`${prefix}/`))) {
       throw new Error("Managed Desktop Python import roots escape the selected environment.");
@@ -2478,14 +2479,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (scripts !== prefix && !scripts.startsWith(`${prefix}/`)) {
         throw new Error("Managed Desktop Python scripts root escapes the selected environment.");
       }
-      this.pythonScriptsPath = scripts;
+      result.scripts = scripts;
     } else {
-      this.pythonScriptsPath = dirname(this.pythonPath);
+      result.scripts = dirname(pythonPath);
     }
     const external = (result.external as string[]).map((path) => realpathSync(path));
     const importPaths = [...new Set([...paths, ...external])].sort();
-    this.kernelImportPaths.set(cacheKey, importPaths);
-    return [...importPaths];
+    const runtime = { importPaths, environmentRoot: prefix, scriptsPath: result.scripts as string };
+    this.kernelRuntimes.set(cacheKey, runtime);
+    return { ...runtime, importPaths: [...runtime.importPaths] };
   }
 
   async startProjectServer(projectPath: string): Promise<{ url: string }> {
@@ -2617,9 +2619,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error("Project Jupyter workspace directory cannot use the HOME-global Jupyter workspace.");
       }
 
-      const kernelImportPaths = this.getKernelImportPaths();
+      const analysisRuntime = this.getKernelRuntime(this.pythonPath);
       const kernelJsonExisted = rememberFile(requestedKernelJsonPath);
-      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelImportPaths);
+      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", analysisRuntime.importPaths);
       rememberCreatedFile(requestedKernelJsonPath, kernelJsonExisted);
 
       const docManagerSettingsExisted = rememberFile(requestedDocManagerSettingsFile);
@@ -2698,7 +2700,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         SHELL: process.env.SHELL,
         TMPDIR: process.env.TMPDIR,
         LANG: process.env.LANG ?? "en_US.UTF-8",
-        PATH: `${this.pythonScriptsPath ?? dirname(this.pythonPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+        PATH: `${analysisRuntime.scriptsPath}:/usr/bin:/bin:/usr/sbin:/sbin`,
         PYTHONNOUSERSITE: "1",
         PYTHONDONTWRITEBYTECODE: "1",
         MPLBACKEND: "Agg",
@@ -2717,7 +2719,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         "-S",
         "-B",
         "-c",
-        isolatedJupyterModuleLauncher(kernelImportPaths),
+        isolatedJupyterModuleLauncher(analysisRuntime.importPaths),
         "lab",
         "--no-browser",
         `--config=${requestedConfigPath}`,
@@ -2921,6 +2923,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         };
       }
       const snapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
+      const controlPythonPath = this.resolveControlPythonPath?.(snapshot) ?? this.pythonPath;
+      if (!isAbsolute(controlPythonPath) || !existsSync(controlPythonPath)) {
+        throw new Error("The frozen Station's reviewed Python runtime is no longer available.");
+      }
       const stationSafetyProvider = await this.providerForSnapshotId(stationSnapshotId);
       controlProvider = await this.requireSimulatedProvider(snapshot);
       const providerEndpoint = await controlProvider.start();
@@ -2953,17 +2959,16 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(observabilityPath, { force: true });
       rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
-      const controlKernelImportPaths = this.getKernelImportPaths([
+      const controlRuntime = this.getKernelRuntime(controlPythonPath, [
         ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
         ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
       ]);
-      if (!this.kernelEnvironmentRoot) throw new Error("Managed Desktop Python environment root is unavailable.");
       const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
         kernelName,
-        this.pythonPath,
+        controlPythonPath,
         "control",
-        controlKernelImportPaths,
+        controlRuntime.importPaths,
         snapshot,
         executionPayload,
         bindingNonce,
@@ -2986,7 +2991,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
             QDEVBOT_STATION_OWNED_VIRTUAL_STATE_BRIDGE: JSON.stringify(stationSafetyProvider.virtualStateBridge),
           } : {}),
         },
-        this.kernelEnvironmentRoot,
+        controlRuntime.environmentRoot,
       );
       if (!startupSha256) throw new Error("Control bootstrap source was not generated.");
       controlStartup = {
@@ -4165,8 +4170,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     } else if (mode === "health" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
       throw new Error("Independent declarative safety verification cannot open the Station while its control kernel is active.");
     }
+    const safetyPythonPath = this.resolveControlPythonPath?.(snapshot) ?? this.pythonPath;
     return runDeclarativeStationSafety({
-      pythonPath: this.pythonPath,
+      pythonPath: safetyPythonPath,
       executionPayload: captureFrozenStationExecutionPayload(snapshot),
       descriptor,
       mode,

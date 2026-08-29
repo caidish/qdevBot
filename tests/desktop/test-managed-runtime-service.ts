@@ -161,6 +161,34 @@ describe("DesktopManagedRuntimeService", () => {
     expect(lstatSync(oldRelease).isDirectory()).toBe(true);
   });
 
+  it("finds an unchanged retained release by the frozen Python identity after an update", () => {
+    const fixture = makeFixture();
+    const installed = fixture.service.install();
+    const oldRelease = installed.releasePath!;
+    const oldPython = join(oldRelease, "bin", "python");
+    const oldPythonSha256 = sha256(oldPython);
+
+    const markerPath = join(fixture.source, "share", "marker.txt");
+    writeFileSync(markerPath, "qdevbot-managed-runtime-v2\n", "utf8");
+    fixture.manifest.files["share/marker.txt"] = { sha256: sha256(markerPath) };
+    rmSync(fixture.archivePath);
+    execFileSync("tar", ["-czf", fixture.archivePath, "-C", fixture.source, "."]);
+    fixture.manifest.archiveSha256 = sha256(fixture.archivePath);
+    writeFileSync(fixture.manifestPath, `${JSON.stringify(fixture.manifest, null, 2)}\n`, "utf8");
+    fixture.service.install();
+
+    expect(fixture.service.findRetainedPython({
+      executableRealPath: oldPython,
+      executableSha256: oldPythonSha256,
+    })).toEqual({ releasePath: oldRelease, pythonPath: oldPython });
+
+    writeFileSync(oldPython, "#!/bin/sh\nexit 9\n", "utf8");
+    expect(fixture.service.findRetainedPython({
+      executableRealPath: oldPython,
+      executableSha256: oldPythonSha256,
+    })).toBeNull();
+  });
+
   it("reports a broken activation link as invalid and repairs it only when confirmed", () => {
     const fixture = makeFixture();
     mkdirSync(dirname(fixture.managedPath), { recursive: true });

@@ -75,6 +75,7 @@ import {
   type DesktopStationDriverExecutionAuthorizationReceiptVerifier,
   type DesktopStationDriverExecutionAuthorizationRuntimeVerifier,
   type DesktopStationRecord,
+  type DesktopStationSnapshot,
 } from "./station-registry.js";
 import { DesktopStationDraftService } from "./station-draft-service.js";
 import { readPinnedStationImportFile } from "./station-import-file.js";
@@ -130,6 +131,7 @@ import {
   runtimeFingerprintEvidenceMatches,
 } from "./runtime-environment-service.js";
 import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
+import { resolveFrozenPackageRuntime } from "./frozen-runtime-recovery.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
 import { DesktopCredentialStore } from "./credential-store.js";
 import { DesktopStationHealthService } from "./station-health-service.js";
@@ -1071,7 +1073,7 @@ export class DesktopAdapter {
         return new DesktopDeclarativeStationSafetyProvider(
           station.stationRevisionId,
           (mode, operationId) => runDeclarativeStationSafety({
-            pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
+            pythonPath: this.controlPythonPathForStation(station),
             executionPayload,
             descriptor,
             mode,
@@ -1169,7 +1171,9 @@ export class DesktopAdapter {
         const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId);
         const current = this.runtimeEnvironmentService.fingerprint(dependencies);
         return station.runtimeFingerprintHash === bundle.runtimeFingerprint.fingerprintHash && (
-          runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint) ||
+          ((station.packageDrivers?.length ?? 0) > 0
+            ? this.retainedPackageRuntimeForStation(station) !== null
+            : runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint)) ||
           frozenSourceAuthorizationRuntimeIsCompatible({
             authorizedRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
             currentRuntimeFingerprintHash: current.fingerprintHash,
@@ -1242,14 +1246,17 @@ export class DesktopAdapter {
             const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(
               authorization.authority.stationRevisionId,
             );
-            return frozenSourceAuthorizationRuntimeIsCompatible({
+            const runtimeCompatible = (authorization.authority.packageDrivers?.length ?? 0) > 0
+              ? this.retainedPackageRuntimeForStation(snapshot) !== null
+              : frozenSourceAuthorizationRuntimeIsCompatible({
               authorizedRuntimeFingerprintHash: authorization.authority.runtimeFingerprintHash,
               currentRuntimeFingerprintHash: runtime.fingerprintHash,
               selectedRuntimeKind: runtime.environment.kind,
               selectedRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(runtime),
               snapshotRuntimeFingerprintHash: snapshot.runtimeFingerprintHash,
-              sourceOnlyAuthorization: authorization.authority.packageDrivers === undefined,
-            }) &&
+              sourceOnlyAuthorization: true,
+            });
+            return runtimeCompatible &&
               bundle.manifestSha256 === authorization.authority.manifestSha256 &&
               bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256 &&
               bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;
@@ -1257,6 +1264,7 @@ export class DesktopAdapter {
             return false;
           }
         },
+        resolveControlPythonPath: (snapshot) => this.controlPythonPathForStation(snapshot),
       }));
     this.adapterVersion = options.adapterVersion ?? QDEVBOT_DESKTOP_ADAPTER_VERSION;
     this.codeOssRevision = options.codeOssRevision ?? QDEVBOT_CODE_OSS_REVISION;
@@ -4468,6 +4476,54 @@ export class DesktopAdapter {
         { experimentId: journey.experimentId, sessionId: journey.sessionId ?? null },
       );
     }
+  }
+
+  private retainedPackageRuntimeForStation(
+    station: Pick<
+      DesktopStationRecord | DesktopStationSnapshot,
+      "stationRevisionId" | "runtimeFingerprintHash" | "packageDrivers" | "driverExecutionAuthorization"
+    >,
+  ): { environmentPath: string; pythonPath: string } | null {
+    if (
+      !station.stationRevisionId
+      || !station.runtimeFingerprintHash
+      || !station.packageDrivers?.length
+      || !station.driverExecutionAuthorization?.authority.packageDrivers?.length
+    ) return null;
+    try {
+      const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId);
+      if (
+        bundle.runtimeFingerprint.fingerprintHash !== station.runtimeFingerprintHash
+        || station.driverExecutionAuthorization.authority.runtimeFingerprintHash !== station.runtimeFingerprintHash
+      ) return null;
+      const dependencies = [...new Set([
+        ...station.driverExecutionAuthorization.authority.drivers.flatMap((driver) => driver.dependencies),
+        ...station.driverExecutionAuthorization.authority.packageDrivers.flatMap((driver) => driver.dependencies),
+      ])].sort();
+      return resolveFrozenPackageRuntime({
+        authorities: station.packageDrivers.map((driver) => driver.authority),
+        dependencies,
+        expectedRuntime: bundle.runtimeFingerprint,
+        managedRuntimeService: this.managedRuntimeService,
+        runtimeEnvironmentService: this.runtimeEnvironmentService,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  private controlPythonPathForStation(
+    station: Pick<
+      DesktopStationRecord | DesktopStationSnapshot,
+      "stationRevisionId" | "runtimeFingerprintHash" | "packageDrivers" | "driverExecutionAuthorization"
+    >,
+  ): string {
+    if (!station.packageDrivers?.length) return this.runtimeEnvironmentService.getSelectedPythonPath();
+    const retained = this.retainedPackageRuntimeForStation(station);
+    if (retained) return retained.pythonPath;
+    throw new Error(
+      "This Station's exact reviewed Python and driver package files are no longer available. Restore the retained managed runtime or review the Station again before starting control.",
+    );
   }
 
   private stationSummary(station: DesktopStationRecord): DesktopStationSummary {

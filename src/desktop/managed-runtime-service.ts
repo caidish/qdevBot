@@ -26,6 +26,7 @@ import {
 import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
 import { qdevbotHome } from "../qdevbot-home.js";
 
 export interface DesktopManagedRuntimeManifest {
@@ -55,6 +56,11 @@ export interface DesktopManagedRuntimeProgress {
   completed: number;
   total: number;
   summary: string;
+}
+
+export interface DesktopRetainedRuntimePython {
+  releasePath: string;
+  pythonPath: string;
 }
 
 interface ManagedRuntimeOptions {
@@ -226,6 +232,51 @@ export class DesktopManagedRuntimeService {
   subscribeProgress(listener: (progress: DesktopManagedRuntimeProgress) => void): () => void {
     this.progressListeners.add(listener);
     return () => this.progressListeners.delete(listener);
+  }
+
+  /** Resolve only a still-present managed release whose executable bytes match
+   * the exact identity frozen with an older Station. */
+  findRetainedPython(input: {
+    executableRealPath: string;
+    executableSha256: string;
+  }): DesktopRetainedRuntimePython | null {
+    if (
+      !isAbsolute(input.executableRealPath)
+      || !/^[a-f0-9]{64}$/.test(input.executableSha256)
+      || !pathExists(this.releasesPath)
+    ) return null;
+    try {
+      const releasesPath = realpathSync(this.releasesPath);
+      const executableRealPath = realpathSync(input.executableRealPath);
+      if (
+        executableRealPath !== resolve(input.executableRealPath)
+        || !within(releasesPath, executableRealPath)
+        || executableRealPath === releasesPath
+        || sha256File(executableRealPath) !== input.executableSha256
+      ) return null;
+      const releaseName = relative(releasesPath, executableRealPath).split(sep)[0];
+      if (!releaseName || releaseName === "." || releaseName === "..") return null;
+      const releasePath = join(releasesPath, releaseName);
+      const releaseInfo = lstatSync(releasePath);
+      if (releaseInfo.isSymbolicLink() || !releaseInfo.isDirectory()) return null;
+      const managedLauncher = join(releasePath, "bin", "python");
+      if (pathExists(managedLauncher)) {
+        const layout = resolveSelectedPythonLayout(managedLauncher);
+        if (layout.managedRelocatable && layout.executableRealPath === executableRealPath) {
+          return { releasePath, pythonPath: managedLauncher };
+        }
+      }
+      const candidates = [join(releasePath, "venv", "bin", "python"), join(releasePath, "bin", "python")];
+      for (const pythonPath of candidates) {
+        if (!pathExists(pythonPath)) continue;
+        const info = lstatSync(pythonPath);
+        if ((!info.isFile() && !info.isSymbolicLink()) || (info.mode & 0o111) === 0) continue;
+        if (realpathSync(pythonPath) === executableRealPath) return { releasePath, pythonPath };
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   status(): DesktopManagedRuntimeStatus {
