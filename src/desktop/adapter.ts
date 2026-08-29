@@ -15,9 +15,11 @@ import { parseSessionEntries, type SessionEntry } from "@earendil-works/pi-codin
 import { parse as parseYaml } from "yaml";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import { qdevbotHome, qdevbotUserHome } from "../qdevbot-home.js";
+import { repairMissingZeroTurnSessionFile } from "../session-file-persistence.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import {
   getQdevBotDir,
+  getSessionsDir,
   getWorkspaceDir,
   initializeUserDir,
   isInitialized,
@@ -3450,6 +3452,25 @@ export class DesktopAdapter {
       sourceSession = project.updateSession(sourceSession.sessionId, { endedAt: new Date().toISOString() });
     }
     if (!sourceSession.qdevbotSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
+    if (!existsSync(sourceSession.qdevbotSessionRef)) {
+      const priorAgentEvidence = new DesktopAuditStore(project.projectPath, payload.experimentId).list({
+        categories: ["agent"],
+        sessionId: sourceSession.sessionId,
+        limit: 1,
+      });
+      if (priorAgentEvidence.length > 0) {
+        throw new Error("The persistent Agent history file is unavailable.");
+      }
+      repairMissingZeroTurnSessionFile(
+        sourceSession.qdevbotSessionRef,
+        project.projectPath,
+        getSessionsDir(),
+      );
+      this.appendAudit("recovery", "Missing zero-turn Agent history repaired before resume", {
+        sourceSessionId: sourceSession.sessionId,
+        priorAgentEvidenceFound: false,
+      }, payload.experimentId, sourceSession.sessionId);
+    }
     const sourceHistory = readPersistentSessionHistory(sourceSession.qdevbotSessionRef, project.projectPath);
     const archiveStore = new DesktopSessionArchiveStore(project.projectPath);
     if (!archiveStore.read(sourceSession.sessionId)) {

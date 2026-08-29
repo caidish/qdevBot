@@ -1,5 +1,6 @@
 import { existsSync, writeFileSync } from "node:fs";
-import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import { dirname, resolve } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 
 type PersistableSessionManager = Pick<
   SessionManager,
@@ -30,4 +31,20 @@ export function persistSessionFileImmediately(sessionManager: PersistableSession
   // Reloading the exact same file marks it flushed, so later Pi writes append
   // instead of trying to create the already materialized file again.
   sessionManager.setSessionFile(sessionFile);
+}
+
+/** Rebuild the empty history header used by Desktop versions before 0f293b05. */
+export function repairMissingZeroTurnSessionFile(
+  sessionFile: string,
+  projectPath: string,
+  sessionsDirectory: string,
+): void {
+  const resolvedFile = resolve(sessionFile);
+  const resolvedDirectory = resolve(sessionsDirectory);
+  if (dirname(resolvedFile) !== resolvedDirectory) {
+    throw new Error("The missing Agent history path is outside the QDevBot Session directory.");
+  }
+  if (existsSync(resolvedFile)) return;
+  const manager = SessionManager.open(resolvedFile, resolvedDirectory, resolve(projectPath));
+  persistSessionFileImmediately(manager);
 }
