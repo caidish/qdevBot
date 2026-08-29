@@ -19,7 +19,7 @@
 - Jupyter 登录 Cookie 迁移：**已修未验收**。
 - managed runtime 升级后保留来源信任：**已修未验收**。
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
-- 新 instrMCP revision 已写入 lock，但本机 runtime bundle 仍是旧版本：**修复中**。
+- 新 instrMCP revision 已写入 lock，并已重建默认 runtime bundle：**已修未验收**。
 - 固定端口：**已修未验收**；旧 Session 兼容、退出清理、完整可迁移打包和长期运行：**未验收**。
 
 ## P0：会直接阻止用户继续工作的事项
@@ -67,8 +67,8 @@
 
 ### REL-06 新 instrMCP 尚未进入运行环境
 
-- **状态**：修复中。
-- **现象**：lock 已更新到含 add-cell 与自动端口修复的 `6980bba29e0937682cca095fb479040371fcf1aa`，默认 bundle 仍指向旧 revision `74dc78f...`。
+- **状态**：已修未验收。
+- **已证明**：lock 和默认 bundle 都指向含 add-cell 与自动端口修复的 `6980bba29e0937682cca095fb479040371fcf1aa`；bundle `qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4` 已通过完整解压、文件校验和 Python 探测，实际 import 报告 instrMCP `2.4.4`。旧 bundle 仍保留为本地回退副本。
 - **目标**：重建 managed runtime，验证 add-cell 修复，再装入最终 App。
 - **验收**：bundle manifest、运行时实际 import 和 App 内行为都使用新 revision；旧 bundle 不会被误用。
 

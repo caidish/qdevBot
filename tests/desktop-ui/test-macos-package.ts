@@ -43,7 +43,7 @@ function runtimeFixture(root: string) {
   execFileSync("/usr/bin/tar", ["-czf", archivePath, "-C", source, "."]);
   const packages = {
     ipykernel: "6.31.0",
-    instrmcp: "2.4.3",
+    instrmcp: buildLock.lock.sources.instrmcp.version,
     jupyterlab: "4.6.2",
     qcodes: "0.56.0",
     qmeasure: "1.2.7",
