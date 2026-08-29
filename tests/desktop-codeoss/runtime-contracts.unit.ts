@@ -515,6 +515,7 @@ describe("prepared Code OSS notification, Jupyter, and Terminal boundaries", () 
         cwd: "/Users/tester/work/p1",
         env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", LANG: "en_US.UTF-8" },
         executable: "/bin/zsh",
+        name: "p1 Project Terminal",
         strictEnv: true,
         useShellEnvironment: false,
         ignoreConfigurationCwd: true,
