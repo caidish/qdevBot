@@ -360,7 +360,7 @@ export class DesktopManagedRuntimeService {
         throw new Error("Managed runtime archive is missing.");
       }
       if (statSync(archivePath).size > MAX_ARCHIVE_BYTES) throw new Error("Managed runtime archive exceeds 8 GiB.");
-      this.progress("verify", 1, 5, "Verifying the packaged runtime archive");
+      await this.progressAndYield("verify", 1, 5, "Verifying the packaged runtime archive");
       if (sha256File(archivePath) !== manifest.archiveSha256) throw new Error("Managed runtime archive hash does not match its manifest.");
       this.validateArchiveEntries(archivePath);
 
@@ -373,7 +373,7 @@ export class DesktopManagedRuntimeService {
         const temporary = join(this.releasesPath, `.install-${manifest.runtimeId}-${randomUUID()}`);
         mkdirSync(temporary, { recursive: false, mode: 0o700 });
         try {
-          this.progress("extract", 2, 5, "Extracting the managed runtime into an isolated release");
+          await this.progressAndYield("extract", 2, 5, "Extracting the managed runtime into an isolated release");
           execFileSync("tar", ["-xzf", archivePath, "-C", temporary], { stdio: "pipe", timeout: 10 * 60_000 });
           this.validateExtractedTree(temporary);
           // Point the venv at this location before anything executes it. The
@@ -381,7 +381,7 @@ export class DesktopManagedRuntimeService {
           // so relocation has to precede both the probe and verifyTree.
           const venvRule = venvConfigRule(manifest);
           if (venvRule) relocateVenvConfig(temporary, venvRule);
-          this.progress("probe", 3, 5, "Checking Python and exact runtime package versions");
+          await this.progressAndYield("probe", 3, 5, "Checking Python and exact runtime package versions");
           versions = await this.verifyRelease(temporary, manifest);
           if (pathExists(releasePath)) {
             const quarantined = `${releasePath}.replaced-${Date.now()}-${randomUUID()}`;
@@ -397,9 +397,9 @@ export class DesktopManagedRuntimeService {
         }
       }
 
-      this.progress("activate", 4, 5, "Activating the verified runtime atomically");
+      await this.progressAndYield("activate", 4, 5, "Activating the verified runtime atomically");
       this.activateRelease(releasePath, options.repair === true && options.confirmRepair === true);
-      this.progress("complete", 5, 5, "Managed runtime is ready");
+      await this.progressAndYield("complete", 5, 5, "Managed runtime is ready");
       // Confirm the activation, not the tree. These exact bytes were verified a
       // moment ago and only a rename happened since, so calling status() here
       // re-hashed every file for no added guarantee — about 210 seconds of it
@@ -645,6 +645,18 @@ export class DesktopManagedRuntimeService {
   private progress(phase: DesktopManagedRuntimeProgress["phase"], completed: number, total: number, summary: string): void {
     const event = { phase, completed, total, summary };
     for (const listener of this.progressListeners) listener(event);
+  }
+
+  private async progressAndYield(
+    phase: DesktopManagedRuntimeProgress["phase"],
+    completed: number,
+    total: number,
+    summary: string,
+  ): Promise<void> {
+    this.progress(phase, completed, total, summary);
+    // Let the extension forward this phase before the next synchronous archive
+    // or filesystem operation occupies the event loop.
+    await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
   }
 
   /** Holds the on-disk lock for the whole operation. `await` inside the `try`

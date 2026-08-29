@@ -132,6 +132,16 @@ function makeFixture(options: {
 }
 
 describe("DesktopManagedRuntimeService", () => {
+  it("yields after publishing progress before starting the next blocking phase", async () => {
+    const fixture = makeFixture();
+
+    const installing = fixture.service.install();
+    expect(fixture.progress.map((event) => event.phase)).toEqual(["verify"]);
+
+    await expect(installing).resolves.toMatchObject({ state: "ready" });
+    expect(fixture.progress.map((event) => event.phase)).toEqual(["verify", "extract", "probe", "activate", "complete"]);
+  });
+
   it("installs an exact release and activates it through an atomic managed link", async () => {
     const fixture = makeFixture();
 
