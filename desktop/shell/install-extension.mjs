@@ -24,6 +24,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const ADAPTER_MODULE_PACKAGE = `${JSON.stringify({ private: true, type: "module" }, null, 2)}\n`;
 
+function packagingNoise(path) {
+  const normalized = path.replaceAll("\\", "/");
+  return normalized.endsWith(".map") || normalized.split("/").at(-1) === ".DS_Store";
+}
+
 function paths(options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
@@ -62,15 +67,14 @@ export function computeInstallSourceInputs(options = {}) {
   requireArtifacts(resolved);
   const nodeModules = adapterNodeModules(options);
   if (!existsSync(nodeModules)) throw new Error(`Adapter production dependencies are missing: ${nodeModules}`);
-  const excludeSourceMap = (path) => path.endsWith(".map");
-  const excludeAdapterDependency = (path) => excludeSourceMap(path) || path.split("/").includes(".bin");
+  const excludeAdapterDependency = (path) => packagingNoise(path) || path.split("/").includes(".bin");
   return {
     extensionPackageSha256: sha256File(join(resolved.extensionSrc, "package.json")),
-    extensionDistSha256: sha256Tree(join(resolved.extensionSrc, "dist"), { rejectSymlinks: true }),
-    extensionResourcesSha256: sha256Tree(join(resolved.extensionSrc, "resources"), { rejectSymlinks: true }),
-    webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
-    adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
-    workspaceTemplateSha256: sha256Tree(resolved.workspaceTemplate, { rejectSymlinks: true }),
+    extensionDistSha256: sha256Tree(join(resolved.extensionSrc, "dist"), { rejectSymlinks: true, exclude: packagingNoise }),
+    extensionResourcesSha256: sha256Tree(join(resolved.extensionSrc, "resources"), { rejectSymlinks: true, exclude: packagingNoise }),
+    webviewDistSha256: sha256Tree(resolved.webviewDist, { rejectSymlinks: true, exclude: packagingNoise }),
+    adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: packagingNoise }),
+    workspaceTemplateSha256: sha256Tree(resolved.workspaceTemplate, { rejectSymlinks: true, exclude: packagingNoise }),
     adapterModulePackageSha256: sha256Text(ADAPTER_MODULE_PACKAGE),
     adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeAdapterDependency }),
     packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
@@ -101,12 +105,12 @@ export function verifyInstalledExtension(target, expectedSourceInputs) {
 
 function copyPayload(staging, resolved, nodeModules) {
   cpSync(join(resolved.extensionSrc, "package.json"), join(staging, "package.json"));
-  cpSync(join(resolved.extensionSrc, "dist"), join(staging, "dist"), { recursive: true });
-  cpSync(join(resolved.extensionSrc, "resources"), join(staging, "resources"), { recursive: true });
-  const excludeSourceMap = (source) => !source.endsWith(".map");
-  cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter: excludeSourceMap });
-  cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter: excludeSourceMap });
-  cpSync(resolved.workspaceTemplate, join(staging, "workspace"), { recursive: true });
+  const include = (source) => !packagingNoise(source);
+  cpSync(join(resolved.extensionSrc, "dist"), join(staging, "dist"), { recursive: true, filter: include });
+  cpSync(join(resolved.extensionSrc, "resources"), join(staging, "resources"), { recursive: true, filter: include });
+  cpSync(resolved.webviewDist, join(staging, "webview-ui"), { recursive: true, filter: include });
+  cpSync(resolved.adapterDist, join(staging, "adapter"), { recursive: true, filter: include });
+  cpSync(resolved.workspaceTemplate, join(staging, "workspace"), { recursive: true, filter: include });
   rmSync(join(staging, "adapter", "node_modules"), { recursive: true, force: true });
   writeFileSync(join(staging, "adapter", "package.json"), ADAPTER_MODULE_PACKAGE, "utf8");
   // The adapter imports libraries directly and never executes npm shims.
@@ -114,7 +118,7 @@ function copyPayload(staging, resolved, nodeModules) {
   // is symlink-free even when a production dependency has its own lockfile.
   const includeAdapterDependency = (source) => {
     const path = relative(nodeModules, source);
-    return !source.endsWith(".map") && !path.split(sep).includes(".bin");
+    return !packagingNoise(source) && !path.split(sep).includes(".bin");
   };
   cpSync(nodeModules, join(staging, "adapter", "node_modules"), {
     recursive: true,
@@ -122,7 +126,7 @@ function copyPayload(staging, resolved, nodeModules) {
     filter: includeAdapterDependency,
   });
   for (const entry of treeEntries(staging)) {
-    if (entry.path.endsWith(".map")) throw new Error(`source map leaked into the packaged extension: ${entry.path}`);
+    if (packagingNoise(entry.path)) throw new Error(`packaging noise leaked into the packaged extension: ${entry.path}`);
   }
 }
 

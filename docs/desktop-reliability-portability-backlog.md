@@ -103,7 +103,8 @@
 
 ### PKG-05 可迁移性没有最终证据
 
-- **状态**：未验收；当前 package manifest 明确记录 `cleanMachineAttested: false`。
+- **状态**：部分通过，完整 App 仍未验收；当前 package manifest 明确记录 `cleanMachineAttested: false`。
+- **已有证据**：打包 runtime 已解压到独立系统临时目录运行，Python 和 instrMCP、qmeasure、qcodes、ipykernel、JupyterLab 均从新位置正常加载，没有使用源码仓库或 Conda。App 内不再包含 `.DS_Store` 或 source map 等开发机杂物。
 - **目标**：App 不依赖源码仓库、开发机绝对路径、Home 下的 Python、Node 或旧 cache；首次启动只在自己的用户数据目录写文件。
 - **验收**：把打包 App 复制到一个没有 qdevbot 源码和开发依赖的干净用户环境，启动、创建模拟 Station/Project、运行 Notebook、退出并再次打开。
 

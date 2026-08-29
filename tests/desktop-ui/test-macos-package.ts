@@ -141,11 +141,15 @@ function fixture() {
   const adapterNodeModulesPath = join(root, "adapter-node-modules");
   write(join(extensionSrc, "package.json"), JSON.stringify({ publisher: "qdevbot", name: "qdevbot-desktop" }));
   write(join(extensionSrc, "dist", "extension.js"), "export {};\n");
+  write(join(extensionSrc, "dist", ".DS_Store"), "finder metadata\n");
   write(join(extensionSrc, "resources", "icon.svg"), "<svg/>\n");
   write(join(webviewDist, "index.html"), "<main/>\n");
   write(join(webviewDist, "assets", "index.js"), "export {};\n");
+  write(join(webviewDist, ".DS_Store"), "finder metadata\n");
   write(join(adapterDist, "cli.js"), "console.log('adapter');\n");
+  write(join(adapterDist, ".DS_Store"), "finder metadata\n");
   write(join(repoRoot, "workspace", "AGENTS.md"), "# Fixture workspace\n");
+  write(join(repoRoot, "workspace", ".DS_Store"), "finder metadata\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = {};\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js.map"), "{}\n");
   mkdirSync(join(adapterNodeModulesPath, ".bin"), { recursive: true });
@@ -350,6 +354,10 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(JSON.stringify(result.manifest)).not.toContain(item.root);
     expect(result.manifest).not.toHaveProperty("builtAt");
     expect(() => readFileSync(join(result.appPath, "Contents/Resources/app/extensions/github-authentication/package.json"))).toThrow();
+    const packagedQdevbot = join(result.appPath, "Contents/Resources/app/extensions/qdevbot-desktop");
+    for (const relativePath of ["dist/.DS_Store", "webview-ui/.DS_Store", "adapter/.DS_Store", "workspace/.DS_Store"]) {
+      expect(() => readFileSync(join(packagedQdevbot, relativePath)), relativePath).toThrow();
+    }
     const packagedRuntime = join(result.appPath, "Contents", "Resources", "qdevbot-runtime");
     expect(JSON.parse(readFileSync(join(packagedRuntime, "manifest.json"), "utf8"))).toEqual(item.runtime.manifest);
     expect(sha256File(join(packagedRuntime, "runtime.tar.gz"))).toBe(item.runtime.manifest.archiveSha256);
