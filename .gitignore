@@ -21,6 +21,11 @@ __pycache__/
 # Testing
 .pytest_cache/
 coverage/
+.cache/
+.tmp/
+tests/desktop-codeoss/artifacts/
+tests/desktop-release/artifacts/
+tests/desktop-release/tests/
 
 # Logs
 logs/
