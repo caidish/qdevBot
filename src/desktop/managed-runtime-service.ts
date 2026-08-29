@@ -23,9 +23,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { arch, homedir, platform } from "node:os";
+import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -208,7 +209,7 @@ export class DesktopManagedRuntimeService {
   private readonly progressListeners = new Set<NonNullable<ManagedRuntimeOptions["onProgress"]>>();
 
   constructor(options: ManagedRuntimeOptions = {}) {
-    this.managedPath = resolve(options.managedPath ?? join(homedir(), ".qdevbot", "runtime", "managed"));
+    this.managedPath = resolve(options.managedPath ?? join(qdevbotHome(), "runtime", "managed"));
     this.runtimeRoot = dirname(this.managedPath);
     this.releasesPath = join(this.runtimeRoot, "releases");
     this.lockPath = join(this.runtimeRoot, "managed-runtime.lock");

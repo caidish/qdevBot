@@ -14,12 +14,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import type { Writable } from "node:stream";
 import { DESKTOP_SCHEMA_VERSION, type DesktopEvent, type DesktopRequest, type DesktopResponse } from "./contract.js";
 import { DesktopAdapter, type DesktopAdapterOptions } from "./adapter.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 import {
   runDesktopProtocolConnection,
   type DesktopRequestHandler,
@@ -156,7 +156,7 @@ export async function startDesktopSupervisorServer(
   options: DesktopSupervisorServerOptions = {},
 ): Promise<DesktopSupervisorServer> {
   const requestedDirectory = options.runtimeDirectory
-    ?? join(homedir(), ".qdevbot", "runtime", "desktop-supervisor");
+    ?? join(qdevbotHome(), "runtime", "desktop-supervisor");
   if (!isAbsolute(requestedDirectory)) throw new Error("Desktop supervisor runtime directory must be absolute.");
   mkdirSync(requestedDirectory, { recursive: true, mode: 0o700 });
   if (lstatSync(requestedDirectory).isSymbolicLink() || !lstatSync(requestedDirectory).isDirectory()) {

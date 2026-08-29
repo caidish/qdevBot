@@ -7,7 +7,6 @@
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
@@ -16,6 +15,7 @@ import { startDesktopSupervisorServer } from "./desktop/supervisor-server.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { isToolError } from "./hooks/reflection.js";
+import { qdevbotHome } from "./qdevbot-home.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -398,7 +398,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
 
   const tracePath =
     process.env.QDEVBOT_TRACE_FILE ??
-    join(homedir(), ".qdevbot", "traces", `run_${Date.now()}.jsonl`);
+    join(qdevbotHome(), "traces", `run_${Date.now()}.jsonl`);
   const trace = new TraceEmitter(tracePath);
   trace.emit({ type: "agent_start", model: args.model, profile: args.profile });
 

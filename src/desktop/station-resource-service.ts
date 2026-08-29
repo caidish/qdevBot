@@ -8,6 +8,7 @@ import type {
   DesktopStationResourceDiscovery,
 } from "./contract.js";
 import { DesktopOperationLedger } from "./operation-ledger.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 
 export interface DesktopResourceDiscoveryPart {
   resources: Array<Omit<DesktopStationResource, "resourceId">>;
@@ -64,7 +65,7 @@ export class DesktopStationResourceService {
 
   constructor(private readonly options: DesktopStationResourceServiceOptions) {
     this.ledger = new DesktopOperationLedger(
-      options.ledgerPath ?? join(homedir(), ".qdevbot", "logs", "station-assistant-operations.jsonl"),
+      options.ledgerPath ?? join(qdevbotHome(), "logs", "station-assistant-operations.jsonl"),
     );
     this.visaDiscovery = options.visaDiscovery ?? (() => this.discoverVisa());
     this.serialDiscovery = options.serialDiscovery ?? (() => this.discoverSerial());

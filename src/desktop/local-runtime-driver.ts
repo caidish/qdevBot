@@ -42,6 +42,7 @@ import type {
   DesktopRuntimeDriver,
 } from "./lifecycle-supervisor.js";
 import { DesktopProjectStore } from "./project-store.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 import type { DesktopStationSnapshot } from "./station-registry.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
@@ -2171,7 +2172,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     this.pythonPath = options.pythonPath
       ?? process.env.QDEVBOT_DESKTOP_PYTHON
       ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
-    this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
+    this.runtimeRoot = options.runtimeRoot ?? join(qdevbotHome(), "runtime", "desktop");
     try {
       assertRuntimeRootOutsideGlobalWorkspace(this.runtimeRoot);
       this.runtimeRootValidationError = null;

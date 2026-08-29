@@ -5,7 +5,7 @@
  */
 
 import { join } from "path";
-import { homedir } from "os";
+import { qdevbotHome } from "../qdevbot-home.js";
 import { InstrMCPManager } from "./manager.js";
 import { ToolMetadataCache } from "./tool-cache.js";
 import {
@@ -73,7 +73,7 @@ export const DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS = [
   "measureit_wait_for_sweep",
 ] as const;
 
-const cacheDir = (): string => join(homedir(), ".qdevbot", "mcp-cache");
+const cacheDir = (): string => join(qdevbotHome(), "mcp-cache");
 
 /**
  * Token-efficient adapter for instrMCP server.

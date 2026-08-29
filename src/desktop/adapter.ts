@@ -9,12 +9,12 @@ import {
   readdirSync,
   renameSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parse as parseYaml } from "yaml";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
+import { qdevbotHome, qdevbotUserHome } from "../qdevbot-home.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import {
   getQdevBotDir,
@@ -1463,7 +1463,7 @@ export class DesktopAdapter {
         }
         case "tutorial.create": {
           const payload = request.payload as { path?: string };
-          const projectPath = payload.path ?? join(homedir(), "QDevBot Projects", "QDevBot Tutorial");
+          const projectPath = payload.path ?? join(qdevbotUserHome(), "QDevBot Projects", "QDevBot Tutorial");
           const requestedPath = resolve(projectPath);
           if (existsSync(requestedPath)) {
             const requestedStats = lstatSync(requestedPath);
@@ -3893,7 +3893,7 @@ export class DesktopAdapter {
 
   private requireStationRegistry(): DesktopStationRegistry {
     if (!this.stationRegistry) {
-      this.stationRegistry = new DesktopStationRegistry(join(homedir(), ".qdevbot", "stations"), {
+      this.stationRegistry = new DesktopStationRegistry(join(qdevbotHome(), "stations"), {
         driverProbeReceiptVerifier: this.stationDriverProbeReceiptVerifier,
         driverProbeRuntimeVerifier: this.stationDriverProbeRuntimeVerifier,
         driverExecutionAuthorizationReceiptVerifier: this.stationDriverExecutionAuthorizationReceiptVerifier,

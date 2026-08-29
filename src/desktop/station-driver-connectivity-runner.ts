@@ -20,6 +20,7 @@ import type {
 } from "./station-profile-revision-service.js";
 import type { DesktopStationValueV1 } from "./station-yaml-builder-service.js";
 import { DesktopOperationLedger } from "./operation-ledger.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -186,7 +187,7 @@ export class DesktopStationDriverConnectivityRunner {
 
   constructor(private readonly options: DesktopStationDriverConnectivityRunnerOptions) {
     this.ledger = new DesktopOperationLedger(
-      options.ledgerPath ?? join(homedir(), ".qdevbot", "logs", "station-assistant-operations.jsonl"),
+      options.ledgerPath ?? join(qdevbotHome(), "logs", "station-assistant-operations.jsonl"),
     );
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.createOperationId = options.createOperationId ?? randomUUID;

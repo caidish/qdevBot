@@ -14,10 +14,11 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DesktopRuntimeFingerprint } from "./contract.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 
 export type DesktopEnvironmentKind = "managed" | "conda" | "venv";
 
@@ -378,10 +379,10 @@ export class DesktopRuntimeEnvironmentService {
   }>();
 
   constructor(options: DesktopRuntimeEnvironmentServiceOptions = {}) {
-    const configDirectory = options.configDirectory ?? join(homedir(), ".qdevbot", "config");
+    const configDirectory = options.configDirectory ?? join(qdevbotHome(), "config");
     this.selectionPath = join(configDirectory, "desktop-runtime.json");
     this.managedEnvironmentPath = resolve(
-      options.managedEnvironmentPath ?? join(homedir(), ".qdevbot", "runtime", "managed"),
+      options.managedEnvironmentPath ?? join(qdevbotHome(), "runtime", "managed"),
     );
     this.processEnvironment = options.processEnvironment ?? process.env;
     this.probeRunner = options.probeRunner ?? ((pythonPath) => this.runProbe(pythonPath));
