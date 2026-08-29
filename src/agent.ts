@@ -58,7 +58,7 @@ import type { TodoManager } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
-import { resolveModelFromConfig } from "./model-resolver.js";
+import { registerConfiguredProviders, resolveModelFromConfig } from "./model-resolver.js";
 import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -213,19 +213,7 @@ export async function createQdevBotSession(
   });
   const modelRegistry = new ModelRegistry(modelRuntime);
 
-  for (const [providerName, providerConfig] of Object.entries(
-    config.models.providers
-  )) {
-    modelRegistry.registerProvider(providerName, {
-      baseUrl: providerConfig.baseUrl,
-      apiKey: providerConfig.apiKey,
-      api: providerConfig.api as "anthropic-messages",
-      models: providerConfig.models,
-    });
-    if (providerConfig.apiKey) {
-      await modelRuntime.setRuntimeApiKey(providerName, providerConfig.apiKey);
-    }
-  }
+  await registerConfiguredProviders(modelRegistry, modelRuntime, config.models.providers);
 
   // --- Resolve model from config providers first (correct baseUrl + apiKey) ---
   const modelRef = opts.model || config.agent.defaultModel;

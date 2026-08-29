@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import type { QdevBotConfig } from "../src/config.js";
-import { resolveModelFromConfig } from "../src/model-resolver.js";
+import { registerConfiguredProviders, resolveModelFromConfig } from "../src/model-resolver.js";
 
 function fixture() {
   const models = new Map([
@@ -30,6 +31,35 @@ function fixture() {
 }
 
 describe("exact model resolution", () => {
+  it("keeps official default-endpoint models in the built-in catalog", async () => {
+    const runtime = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(),
+      modelsPath: null,
+      refreshOnCreate: false,
+    });
+    const registry = new ModelRegistry(runtime);
+
+    await registerConfiguredProviders(registry, runtime, {
+      anthropic: {
+        baseUrl: "",
+        apiKey: "local-test-key",
+        api: "anthropic-messages",
+        models: [{
+          id: "claude-sonnet-4-5",
+          name: "Claude Sonnet 4.5",
+          reasoning: true,
+          input: ["text", "image"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 200_000,
+          maxTokens: 32_768,
+        }],
+      },
+    });
+
+    expect(registry.find("anthropic", "claude-sonnet-4-5")).toBeDefined();
+    expect(runtime.hasConfiguredAuth("anthropic")).toBe(true);
+  });
+
   it("returns only the exact configured provider/model and keeps its headers", () => {
     const { config, find, registry } = fixture();
     expect(resolveModelFromConfig(registry, config, "openai", "gpt-5.6-terra", "exact")).toMatchObject({

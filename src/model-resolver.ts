@@ -4,8 +4,33 @@
  * and SubagentRunner use the same logic for custom provider support.
  */
 
-import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { QdevBotConfig } from "./config.js";
+
+/**
+ * Add configured providers without shadowing the maintained built-in catalog.
+ * Official providers with their default endpoint already have exact model
+ * metadata; only their in-memory credential needs to be attached.
+ */
+export async function registerConfiguredProviders(
+  registry: ModelRegistry,
+  runtime: ModelRuntime,
+  providers: QdevBotConfig["models"]["providers"],
+): Promise<void> {
+  for (const [providerName, providerConfig] of Object.entries(providers)) {
+    const usesBuiltInCatalog = !providerConfig.baseUrl.trim()
+      && providerConfig.models.every((model) => registry.find(providerName, model.id) !== undefined);
+    if (!usesBuiltInCatalog) {
+      registry.registerProvider(providerName, {
+        baseUrl: providerConfig.baseUrl,
+        apiKey: providerConfig.apiKey,
+        api: providerConfig.api as "anthropic-messages",
+        models: providerConfig.models,
+      });
+    }
+    if (providerConfig.apiKey) await runtime.setRuntimeApiKey(providerName, providerConfig.apiKey);
+  }
+}
 
 /**
  * Default User-Agent for every provider request.
