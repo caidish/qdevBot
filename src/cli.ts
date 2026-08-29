@@ -603,16 +603,15 @@ async function main(): Promise<void> {
               runtimeDirectory: process.env.QDEVBOT_DESKTOP_RUNTIME_DIRECTORY,
               buildId: desktopSupervisorBuildId(),
             });
-            await new Promise<void>((resolvePromise, rejectPromise) => {
-              let closing = false;
-              const close = () => {
-                if (closing) return;
-                closing = true;
-                void supervisor.close().then(resolvePromise, rejectPromise);
-              };
-              process.once("SIGTERM", close);
-              process.once("SIGINT", close);
-            });
+            let signalReceived = false;
+            const close = () => {
+              if (signalReceived) return;
+              signalReceived = true;
+              void supervisor.close().catch(() => {});
+            };
+            process.once("SIGTERM", close);
+            process.once("SIGINT", close);
+            await supervisor.closed;
           }
           break;
         case "json":

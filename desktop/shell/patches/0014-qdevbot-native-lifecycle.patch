@@ -46,7 +46,7 @@
 +	}
 +
  	private registerQdevbotSafetyAuthority(): void {
-@@ -275,6 +279,92 @@
+@@ -275,6 +279,106 @@
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -55,6 +55,13 @@
 +		const emitter = app as NodeJS.EventEmitter;
 +		emitter.on('qdevbot-quit-requested', onQuitRequested);
 +		this._register({ dispose: () => emitter.removeListener('qdevbot-quit-requested', onQuitRequested) });
++	}
++
++	private async shutdownQdevbotSupervisor(): Promise<void> {
++		const client = this.qdevbotSupervisorClient;
++		if (!client) throw new Error('QDevBot supervisor client is unavailable.');
++		this.unwrapQdevbotResponse(await client.request('desktop.supervisor.shutdown', {}, 30_000));
++		client.dispose();
 +	}
 +
 +	private async requestQdevbotQuit(): Promise<void> {
@@ -80,6 +87,7 @@
 +				return;
 +			}
 +			if (!snapshot.ownerId) {
++				await this.shutdownQdevbotSupervisor();
 +				app.quit();
 +				return;
 +			}
@@ -106,9 +114,14 @@
 +				}
 +				return;
 +			}
++			if (choice.response === 2) {
++				app.quit();
++				return;
++			}
 +			if (choice.response === 1) {
 +				const current = await this.refreshQdevbotSafety();
 +				if (!current.ownerId) {
++					await this.shutdownQdevbotSupervisor();
 +					app.quit();
 +					return;
 +				}
@@ -118,6 +131,7 @@
 +				}
 +				await this.dispatchQdevbotSafety({ method: 'experiment.stop', ownerId: owner.ownerId });
 +			}
++			await this.shutdownQdevbotSupervisor();
 +			app.quit();
 +		} catch (error) {
 +			this.logService.error('QDevBot did not quit because safety finalization failed.', error);

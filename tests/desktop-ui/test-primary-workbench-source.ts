@@ -577,6 +577,10 @@ describe("primary Workbench executable source architecture", () => {
     ));
     expect(quitItems).toHaveLength(1);
     expect(quitItems[0].getText(menubar)).toContain("qdevbot-quit-requested");
+    const application = sourceFile(applicationPath).getText();
+    expect(application).toContain("desktop.supervisor.shutdown");
+    expect(application).toContain("await this.shutdownQdevbotSupervisor()");
+    expect(application).toContain("Leave Running");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
@@ -648,6 +652,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(requestMethods.sort()).toEqual([
       "desktop.state.get",
       "desktop.state.get",
+      "desktop.supervisor.shutdown",
       "experiment.emergencyStop",
       "experiment.stop",
       "experiment.stop.preview",

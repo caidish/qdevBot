@@ -20,7 +20,7 @@
 - managed runtime 升级后保留来源信任：**已修未验收**。
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
 - 新 instrMCP revision 已写入 lock，并已重建默认 runtime bundle：**已修未验收**。
-- 固定端口：**已修未验收**；旧 Session 兼容、退出清理、完整可迁移打包和长期运行：**未验收**。
+- 固定端口与完全退出清理：**已修未验收**；旧 Session 兼容、完整可迁移打包和长期运行：**未验收**。
 
 ## P0：会直接阻止用户继续工作的事项
 
@@ -51,7 +51,7 @@
 
 ### REL-04 Jupyter URL 被误判为不能嵌入
 
-- **状态**：未验收。
+- **状态**：已修未验收。
 - **现象**：显示 `non-loopback or malformed JupyterLab URL; embedding is disabled`。
 - **风险**：服务绑定 `127.0.0.1`，浏览器入口会转换为 `localhost`；各层必须接受并核对同一个经过证明的本机地址，不能各自写死不同主机名。
 - **目标**：统一生成和验证 Jupyter URL；只接受 `http` 本机地址、实际端口、当前 PID/token 和 `/lab` 路径。
@@ -62,6 +62,7 @@
 - **状态**：未验收。
 - **现象**：用户停止或退出后仍看到旧 Supervisor/Jupyter；旧进程随后占端口或让新 App 连接到错误实例。
 - **现有行为**：关闭窗口会故意保留 Supervisor 以支持长任务；升级时会替换空闲 Supervisor；Jupyter 有 API shutdown、TERM、KILL 清理。
+- **已修**：Close Window 和 Leave Running 继续保留后台任务；Quit 与 Stop then Quit 在无控制所有者、无安全锁后，请求 Supervisor 关闭 Project/Jupyter 并结束自身。成功响应写回后才删除 socket/PID；若控制仍活动或安全状态未知则拒绝退出。自动测试已覆盖成功关闭与忙碌拒绝。
 - **目标**：界面明确区分“关闭窗口但继续运行”和“完全退出并停止”；正常 Stop 必须回收本 Session 的 kernel/Jupyter；完全退出必须回收 App 拥有的空闲进程；绝不杀死其他 Project 或用户进程。
 - **验收**：检查真实进程树；Stop、窗口关闭、完全退出、崩溃恢复和升级五条路径都没有孤儿进程或误杀。
 

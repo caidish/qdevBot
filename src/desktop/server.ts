@@ -11,6 +11,7 @@ import { DesktopAdapter, type DesktopAdapterOptions } from "./adapter.js";
 
 export interface DesktopRequestHandler {
   handle(request: DesktopRequest): Promise<DesktopResponse>;
+  shutdownIfIdle?(): Promise<void>;
   dispose?(): Promise<void>;
 }
 
@@ -26,6 +27,8 @@ export interface DesktopProtocolConnectionOptions {
   output: Writable;
   errorOutput: Writable;
   handler: DesktopRequestHandler;
+  additionalMethods?: ReadonlySet<string>;
+  afterResponseWritten?: (request: DesktopRequest, response: DesktopResponse) => Promise<void> | void;
 }
 
 function protocolFailure(
@@ -54,7 +57,7 @@ function requestIdentity(value: unknown): { requestId: string; sessionId: string
   };
 }
 
-function validateRequestEnvelope(value: unknown): string | null {
+function validateRequestEnvelope(value: unknown, additionalMethods: ReadonlySet<string>): string | null {
   if (!value || typeof value !== "object") return "Desktop request must be a JSON object.";
   const request = value as Record<string, unknown>;
   if (typeof request.requestId !== "string" || request.requestId.length === 0) {
@@ -63,7 +66,10 @@ function validateRequestEnvelope(value: unknown): string | null {
   if (request.sessionId !== null && typeof request.sessionId !== "string") {
     return "Desktop sessionId must be a string or null.";
   }
-  if (typeof request.method !== "string" || !(request.method in DESKTOP_REQUEST_METHODS)) {
+  if (
+    typeof request.method !== "string"
+    || (!(request.method in DESKTOP_REQUEST_METHODS) && !additionalMethods.has(request.method))
+  ) {
     return `Unknown Desktop method: ${String(request.method)}`;
   }
   if (!request.payload || typeof request.payload !== "object" || Array.isArray(request.payload)) {
@@ -138,7 +144,7 @@ export async function runDesktopProtocolConnection(options: DesktopProtocolConne
     }
 
     const identity = requestIdentity(decoded);
-    const validationError = validateRequestEnvelope(decoded);
+    const validationError = validateRequestEnvelope(decoded, options.additionalMethods ?? new Set());
     if (validationError) {
       await writeMessage(protocolFailure(
         identity.requestId,
@@ -149,8 +155,12 @@ export async function runDesktopProtocolConnection(options: DesktopProtocolConne
       continue;
     }
 
-    const operation = handler.handle(decoded as DesktopRequest)
-      .then(writeMessage)
+    const request = decoded as DesktopRequest;
+    const operation = handler.handle(request)
+      .then(async (response) => {
+        await writeMessage(response);
+        await options.afterResponseWritten?.(request, response);
+      })
       .catch((error: unknown) => {
         errorOutput.write(`[qdevbot-desktop] ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
         return writeMessage(protocolFailure(

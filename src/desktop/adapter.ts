@@ -1265,6 +1265,13 @@ export class DesktopAdapter {
     await this.stationOwnedVirtualStateHost.stopAll();
   }
 
+  async shutdownIfIdle(): Promise<void> {
+    const lifecycle = this.lifecycle;
+    if (lifecycle?.getStatus().safetyLock || lifecycle?.getControlSession()) {
+      throw new Error("An active control Experiment or unresolved safety lock still owns the runtime.");
+    }
+  }
+
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
     return await this.requestContext.run(request.requestId, () => this.handleRequest(request));
   }
