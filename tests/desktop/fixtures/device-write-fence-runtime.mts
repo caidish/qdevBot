@@ -407,6 +407,7 @@ async function run(): Promise<void> {
     pythonPath: PYTHON,
     runtimeRoot,
     startTimeoutMs: RUNTIME_START_TIMEOUT_MS,
+    testSafetyProviderPhaseTimeoutMs: 30_000,
   });
   const lifecycle = new DesktopLifecycleSupervisor(store, driver);
   const snapshot = registry.snapshot(store.projectPath, station.stationId, driver.getRuntimeIdentity());
@@ -691,6 +692,8 @@ async function run(): Promise<void> {
     let allowProviderAbort!: () => void;
     const providerAbortDispatched = new Promise<void>((resolve) => { markProviderAbortDispatched = resolve; });
     const providerAbortMayProceed = new Promise<void>((resolve) => { allowProviderAbort = resolve; });
+    // Only the no-hardware bundled simulator receives the longer phase budget;
+    // reviewed physical providers must retain the production 5-second bound.
     let abortDispatchBrokerStatus: DesktopDeviceWriteBrokerStatus | null = null;
     let finalizeDispatchesBeforeAbortRelease = 0;
     let finalizeDispatches = 0;

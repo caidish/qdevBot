@@ -319,6 +319,8 @@ export interface LocalDesktopRuntimeDriverOptions {
   stationSafetyProviderRegistry?: DesktopStationSafetyProviderRegistry;
   deviceWriteBroker?: DesktopDeviceWriteBroker;
   allowHeadlessSafetyProviderOnlyControl?: boolean;
+  /** @internal Evidence fixtures may hold a provider at a deliberate barrier. */
+  testSafetyProviderPhaseTimeoutMs?: number;
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -2558,6 +2560,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly ownsStationSafetyProviderRegistry: boolean;
   private readonly configDirectory: string | null;
   private readonly allowHeadlessSafetyProviderOnlyControl: boolean;
+  private readonly testSafetyProviderPhaseTimeoutMs: number | null;
   private projectPath: string | null = null;
   private runtimePath: string | null = null;
   private startingServer: { requestedProjectPath?: string } | null = null;
@@ -2608,6 +2611,19 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     this.projectPath = options.projectPath ? realpathSync(resolve(options.projectPath)) : null;
     this.configDirectory = options.configDirectory ? realpathSync(resolve(options.configDirectory)) : null;
     this.allowHeadlessSafetyProviderOnlyControl = options.allowHeadlessSafetyProviderOnlyControl === true;
+    if (options.testSafetyProviderPhaseTimeoutMs !== undefined) {
+      if (
+        process.env.NODE_ENV !== "test"
+        || !Number.isSafeInteger(options.testSafetyProviderPhaseTimeoutMs)
+        || options.testSafetyProviderPhaseTimeoutMs < SAFETY_PROVIDER_PHASE_TIMEOUT_MS
+        || options.testSafetyProviderPhaseTimeoutMs > DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
+      ) {
+        throw new Error("The test safety-provider phase timeout override is unavailable or invalid.");
+      }
+      this.testSafetyProviderPhaseTimeoutMs = options.testSafetyProviderPhaseTimeoutMs;
+    } else {
+      this.testSafetyProviderPhaseTimeoutMs = null;
+    }
     this.stationSafetyProviderRegistry = options.stationSafetyProviderRegistry
       ?? new DesktopStationSafetyProviderRegistry({
         verifyAuthorization: (authority, authorization, receipt) => (
@@ -4755,9 +4771,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private safetyProviderPhaseTimeoutMs(descriptor: DesktopStationControlDescriptorV1): number {
-    return isDeclarativeStationSafetyDescriptor(descriptor)
-      ? DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
-      : SAFETY_PROVIDER_PHASE_TIMEOUT_MS;
+    return this.testSafetyProviderPhaseTimeoutMs
+      ?? (isDeclarativeStationSafetyDescriptor(descriptor)
+        ? DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
+        : SAFETY_PROVIDER_PHASE_TIMEOUT_MS);
   }
 
   private async executeDeclarativeStationSafety(

@@ -833,13 +833,15 @@ function driverWithInstrMcpClient(
 function driverWithRegisteredSafetyProvider(
   provider: DesktopStationSafetyProvider,
   snapshotId: string,
+  options: Pick<LocalDesktopRuntimeDriverOptions, "testSafetyProviderPhaseTimeoutMs"> = {},
 ): LocalDesktopRuntimeDriver {
-  return registeredSafetyRuntime(provider, snapshotId).driver;
+  return registeredSafetyRuntime(provider, snapshotId, options).driver;
 }
 
 function registeredSafetyRuntime(
   provider: DesktopStationSafetyProvider,
   snapshotId: string,
+  options: Pick<LocalDesktopRuntimeDriverOptions, "testSafetyProviderPhaseTimeoutMs"> = {},
 ): { driver: LocalDesktopRuntimeDriver; projectPath: string; snapshot: DesktopStationSnapshot } {
   const projectPath = mkdtempSync(join(tmpdir(), "qdevbot-local-safety-provider-"));
   roots.push(projectPath);
@@ -857,6 +859,7 @@ function registeredSafetyRuntime(
     driver: new LocalDesktopRuntimeDriver({
       projectPath,
       stationSafetyProviderRegistry,
+      ...options,
     }),
     projectPath,
     snapshot,
@@ -6113,6 +6116,52 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
       expect((error as Error).message).toMatch(new RegExp(`${phase}.*(?:timeout|timed out|deadline)`, "i"));
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("allows a bounded test-only provider barrier without changing the default safety deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const never = new Promise<never>(() => {});
+      const provider = safetyProvider({ abort: vi.fn(() => never) });
+      const driver = driverWithRegisteredSafetyProvider(
+        provider,
+        "snapshot-test-provider-barrier",
+        { testSafetyProviderPhaseTimeoutMs: 30_000 },
+      );
+      let settled = false;
+      const observed = driver.requestEmergencyStop("snapshot-test-provider-barrier", {
+        operationId: "operation-test-provider-barrier",
+      }).then(
+        (value) => ({ kind: "fulfilled" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      ).finally(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled, "the fixture override must not alter the default 5-second deadline globally").toBe(false);
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(observed).resolves.toMatchObject({
+        kind: "rejected",
+        error: expect.objectContaining({ message: expect.stringContaining("30000ms") }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects the provider timeout test hook outside a test process", () => {
+    const original = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      expect(() => new LocalDesktopRuntimeDriver({
+        testSafetyProviderPhaseTimeoutMs: 30_000,
+      })).toThrow(/test safety-provider phase timeout override/i);
+    } finally {
+      if (original === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = original;
     }
   });
 
