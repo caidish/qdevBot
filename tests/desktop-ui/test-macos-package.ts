@@ -4,7 +4,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { packageMacOS } from "../../desktop/shell/package-macos.mjs";
+import { __testUtils, packageMacOS } from "../../desktop/shell/package-macos.mjs";
 import { preparedSourceSha256 } from "../../desktop/shell/integrity.mjs";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 
@@ -176,6 +176,45 @@ function fixture() {
 }
 
 describe("SHELL: controlled macOS package pipeline", () => {
+  it("runs upstream npm ci in CI mode so nested Husky cannot install parent repository hooks", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-package-ci-"));
+    temporaryRoots.push(root);
+    const tree = join(root, "prepared-code-oss");
+    const capturePath = join(root, "install-environment.txt");
+    const npmCli = join(root, "npm-cli.cjs");
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(
+      npmCli,
+      [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "fs.writeFileSync(process.env.QDEVBOT_TEST_INSTALL_ENV, process.env.CI || '');",
+        "const bin = path.join(process.cwd(), 'node_modules', '.bin');",
+        "fs.mkdirSync(bin, { recursive: true });",
+        "fs.writeFileSync(path.join(bin, 'gulp'), '#!/bin/sh\\n');",
+      ].join("\n"),
+    );
+
+    const previousNpmExecPath = process.env.npm_execpath;
+    const previousCapturePath = process.env.QDEVBOT_TEST_INSTALL_ENV;
+    const previousCi = process.env.CI;
+    process.env.npm_execpath = npmCli;
+    process.env.QDEVBOT_TEST_INSTALL_ENV = capturePath;
+    process.env.CI = "false";
+    try {
+      __testUtils.ensurePreparedDependencies(tree, true);
+    } finally {
+      if (previousNpmExecPath === undefined) delete process.env.npm_execpath;
+      else process.env.npm_execpath = previousNpmExecPath;
+      if (previousCapturePath === undefined) delete process.env.QDEVBOT_TEST_INSTALL_ENV;
+      else process.env.QDEVBOT_TEST_INSTALL_ENV = previousCapturePath;
+      if (previousCi === undefined) delete process.env.CI;
+      else process.env.CI = previousCi;
+    }
+
+    expect(readFileSync(capturePath, "utf8")).toBe("true");
+  });
+
   it("keeps prepared-source attestation stable across repeat Code OSS builds", () => {
     const root = mkdtempSync(join(tmpdir(), "qdb-prepared-source-"));
     temporaryRoots.push(root);

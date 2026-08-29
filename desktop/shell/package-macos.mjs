@@ -144,6 +144,7 @@ function ensurePreparedDependencies(tree, allowInstall) {
     cwd: tree,
     env: {
       ...process.env,
+      CI: "true",
       CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag,
     },
     stdio: "inherit",
@@ -415,3 +416,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     process.exit(1);
   }
 }
+
+export const __testUtils = { ensurePreparedDependencies };
