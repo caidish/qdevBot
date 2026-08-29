@@ -192,7 +192,7 @@ function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }
   return JSON.parse(block.text);
 }
 
-function exactQcodesValue(result: { content: Array<{ type: string; text?: string }> }, expected: number, label: string): void {
+function qcodesValue(result: { content: Array<{ type: string; text?: string }> }, label: string): unknown {
   const payload = mcpTextJson(result, label);
   assert.ok(Array.isArray(payload), `${label} must return the detailed QCoDeS batch envelope`);
   assert.equal(payload.length, 1, `${label} must contain exactly one requested readback`);
@@ -203,7 +203,31 @@ function exactQcodesValue(result: { content: Array<{ type: string; text?: string
   };
   assert.equal(reading.error, undefined, `${label} must not contain a readback error`);
   assert.deepEqual(reading.query, { instrument: "demo_gate", parameter: "dac1", fresh: true });
-  assert.equal(reading.value, expected, `${label} must independently observe demo_gate.dac1=${expected}`);
+  return reading.value;
+}
+
+function exactQcodesValue(result: { content: Array<{ type: string; text?: string }> }, expected: number, label: string): void {
+  assert.equal(qcodesValue(result, label), expected, `${label} must independently observe demo_gate.dac1=${expected}`);
+}
+
+async function waitForExactQcodesValue(
+  client: InstrMCPAdapter,
+  expected: number,
+  label: string,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let observed: unknown;
+  while (Date.now() < deadline) {
+    const readback = await bounded(client.callUnfiltered("qcodes_get_parameter_values", {
+      queries: JSON.stringify([{ instrument: "demo_gate", parameter: "dac1", fresh: true }]),
+      detailed: true,
+    }), label, Math.max(1, deadline - Date.now()));
+    observed = qcodesValue(readback, label);
+    if (observed === expected) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(observed, expected, `${label} must independently observe demo_gate.dac1=${expected}`);
 }
 
 function exactDeviceGuardRejection(path: string, label: string): void {
@@ -443,11 +467,7 @@ async function run(): Promise<void> {
       status: baselineWritePayload.status,
       hasError: baselineWritePayload.has_error,
     }, { success: true, blocked: false, status: "completed", hasError: false });
-    const baselineReadback = await bounded(toolClient.callUnfiltered("qcodes_get_parameter_values", {
-      queries: JSON.stringify([{ instrument: "demo_gate", parameter: "dac1", fresh: true }]),
-      detailed: true,
-    }), "independent nonzero QCoDeS readback", 15_000);
-    exactQcodesValue(baselineReadback, 0.5, "independent nonzero QCoDeS readback");
+    await waitForExactQcodesValue(toolClient, 0.5, "independent nonzero QCoDeS readback");
 
     phase = "real MeasureIt Sweep1D/SweepQueue arming";
     const measureItCode = [
