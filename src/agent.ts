@@ -60,6 +60,7 @@ import { resolveSubagentConfig } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { registerConfiguredProviders, resolveModelFromConfig } from "./model-resolver.js";
 import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
+import { persistSessionFileImmediately } from "./session-file-persistence.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 
@@ -99,6 +100,8 @@ export interface CreateQdevBotSessionOptions {
   instrumentAccess?: "configured" | "disabled" | "required";
   /** Enable the preloaded live Dashboard publisher in Desktop control kernels. */
   desktopObservability?: boolean;
+  /** Persist even a zero-turn Session so Desktop can resume it after restart. */
+  persistSessionImmediately?: boolean;
 }
 
 export interface ContextUsageInfo {
@@ -481,6 +484,10 @@ export async function createQdevBotSession(
 
   // --- Disable SDK auto-compaction (we manage it ourselves) ---
   session.setAutoCompactionEnabled(false);
+
+  if (opts.persistSessionImmediately) {
+    persistSessionFileImmediately(sessionManager);
+  }
 
   // --- Attach the session to the mode controllers (Spec 1 + 2) ---
   loopController.attachSession(session);

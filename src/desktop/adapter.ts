@@ -971,6 +971,7 @@ async function createDefaultAgentBridge(
     instrMcpAdapter: options.instrMcpAdapter,
     instrumentAccess: options.instrumentAccess,
     desktopObservability: options.instrumentAccess === "required",
+    persistSessionImmediately: true,
     ephemeral: false,
   });
   return new QdevBotDesktopAgentBridge(bot);
