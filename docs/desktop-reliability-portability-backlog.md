@@ -17,14 +17,14 @@
 
 - Code OSS 安装依赖时破坏 qdevbot Git hooks：**已修未验收**。
 - Jupyter 登录 Cookie 迁移：**已修未验收**。
-- managed runtime 升级后保留来源信任：**已修未验收**。
+- managed runtime 升级后保留来源信任：**已在最终 App 用旧 Project 验收**。
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
 - 新 instrMCP revision 已写入 lock，并已重建默认 runtime bundle：**已修未验收**。
 - 旧 Pi SDK 与开发工具漏洞、打包 Node 版本不兼容：**已修未验收**；生产依赖和完整依赖审计均为 0。
 - 固定端口、WebView、localhost 嵌入、控制启动和完全退出清理：**已在最终 App 验收**。
 - 最终 App 已在独立目录和独立用户状态中完成首次启动、教程控制、停止、退出、重开和 Session Resume；真正的另一台干净 Mac 尚未验收。
 - 零消息 Session 过去只记录历史路径但不创建文件，导致重开后无法 Resume：**已修并在最终 App 验收**。
-- 8 天时钟推进、31 天 Session 文件继续、31 天后 managed runtime 升级兼容：**自动测试已通过，最终 App 和真实长时间运行仍未验收**；safety recovery 工作区修改继续暂缓。
+- 8 天时钟推进、31 天 Session 文件继续、31 天后 managed runtime 升级兼容：**自动测试已通过**；最终 App 已验证旧 Project/旧 Session/旧来源 driver 跨版本恢复，真实长时间运行仍未验收。safety recovery 工作区修改继续暂缓。
 
 ## P0：会直接阻止用户继续工作的事项
 
@@ -39,7 +39,7 @@
 
 ### REL-02 旧 Frozen Station 授权在升级后失效
 
-- **状态**：来源代码型 driver 已修并通过 31 天 + managed runtime 升级自动测试；安装包型 driver 的跨运行环境恢复仍未完成。工作区 safety recovery 候选尚未接受。
+- **状态**：来源代码型 driver 已修，通过 31 天 + managed runtime 升级自动测试，并在最终 App 用旧 Project 验收；安装包型 driver 的跨运行环境恢复仍未完成。工作区 safety recovery 候选尚未接受。
 - **现象**：旧 Experiment 或隔天/隔月的 Session 报 `Frozen Station execution authorization is invalid`，用户无法继续。
 - **代码证据**：Frozen snapshot 同时绑定 Station revision、runtime fingerprint、driver source 和授权记录；capability review 还绑定当前 worker/policy 的完整哈希。
 - **目标**：历史 Session 永远可以只读打开；继续控制时进行一次明确的新检查和新授权，创建新的运行段，但保留原对话、Notebook、数据和审计；升级不能把历史记录变成永久打不开。
@@ -120,7 +120,7 @@
 - **目标**：App 不依赖源码仓库、开发机绝对路径、Home 下的 Python、Node 或旧 cache；首次启动只在自己的用户数据目录写文件。
 - **验收**：把打包 App 复制到一个没有 qdevbot 源码和开发依赖的干净用户环境，启动、创建模拟 Station/Project、运行 Notebook、退出并再次打开。
 - **本次证据**：最终 App 复制到 `/private/tmp`，产品状态和 Code OSS 用户状态均为空且独立；managed runtime、Project、Station、配置、Session 全部写入该隔离根目录。Computer Use 完成首次启动、控制、停止、退出、重开、Resume；包内提交为 `0f293b05`，严格签名校验通过。
-- **打包路径修复**：从 detached worktree 或其他源码目录打包时，会自动从共享 shell cache 的相邻目录发现 managed runtime，不再要求手动设置 `QDEVBOT_MANAGED_RUNTIME_BUNDLE`。自动测试已通过，尚待重新打包 App 验收。
+- **打包路径修复**：从 detached worktree 或其他源码目录打包时，会自动从共享 shell cache 的相邻目录发现 managed runtime，不再要求手动设置 `QDEVBOT_MANAGED_RUNTIME_BUNDLE`。自动测试和最终 App 重新打包均已通过。
 
 ### PKG-06 旧依赖有漏洞，最新版又要求较新的 Node
 
@@ -169,3 +169,12 @@
 - managed runtime：`qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4`。
 - Computer Use：独立状态首次启动、WebView、教程 Station、localhost Jupyter、控制启动、停止、安全收尾、完全退出、重开、新零消息 Session Resume、修复前旧零消息 Session 自动迁移全部通过。
 - 未覆盖：真实硬件、另一台干净 Mac、并行两个 Project、20 次 consent 循环、31 天跨版本和 7–8 天真实持续运行。
+
+## 2026-08-29 长期兼容补充验收
+
+- 修复提交：`9d2e9a95f2052fca607301f200cb43313eda6e60`；App 内容哈希：`59840cac35fb9a15930a21e6e00081036a8b18e1592c64285ee8dd87220dacc3`；严格签名校验通过。
+- 打包：从 detached worktree 执行，不设置 `QDEVBOT_MANAGED_RUNTIME_BUNDLE`，自动找到共享 managed runtime 并成功产出 App。
+- 自动测试：13 个相关测试文件、154 个测试通过；TypeScript 编译通过；生产依赖审计为 0。
+- Computer Use：新 App 直接打开旧版本产生的真实 Tutorial Project；WebView 与 localhost Jupyter 正常；Resume 创建新控制运行段，Agent/Kernel/InstrMCP 为 ready/ready/connected，模拟仪器读数可见，没有 `Frozen Station execution authorization is invalid`。
+- 退出：安全 Stop 完成后完全退出；进程检查确认本次 App、Supervisor、Jupyter 和端口 59927 均已消失。
+- 仍未覆盖：安装包型第三方 driver 在其精确 Python/package 被替换后的自动迁移；真实 7–8 天持续运行；真正一个月后的打包 App 人工操作；真实硬件和另一台干净 Mac。
