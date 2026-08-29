@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createServer, type Server } from "node:net";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
@@ -6742,6 +6743,16 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       model: "gpt-5.6-terra",
       profile: "measurement",
     });
+    let occupiedMcpPort: Server | null = createServer();
+    await new Promise<void>((resolvePromise, reject) => {
+      occupiedMcpPort!.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "EADDRINUSE") {
+          occupiedMcpPort = null;
+          resolvePromise();
+        } else reject(error);
+      });
+      occupiedMcpPort!.listen(8123, "127.0.0.1", resolvePromise);
+    });
 
     try {
       const server = await driver.startProjectServer(projectPath);
@@ -6838,10 +6849,11 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       expect(existsSync(join(projectPath, "data", experiment.experimentId, "qcodes.db"))).toBe(true);
 
       expect(endpoint).toEqual({
-        url: "http://127.0.0.1:8123/mcp",
+        url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/),
         transport: "http",
         local: true,
       });
+      expect(endpoint?.url).not.toBe("http://127.0.0.1:8123/mcp");
       expect(health).toMatchObject({
         endpointStatus: "reachable",
         failures: ["InstrMCP consent frontend is not attested for the active control kernel."],
@@ -6892,6 +6904,11 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       await restartedDesktop.stopProjectServer();
     } finally {
       await driver.stopProjectServer();
+      if (occupiedMcpPort) {
+        await new Promise<void>((resolvePromise, reject) => occupiedMcpPort!.close((error) => (
+          error ? reject(error) : resolvePromise()
+        )));
+      }
     }
   }, 90_000);
 });

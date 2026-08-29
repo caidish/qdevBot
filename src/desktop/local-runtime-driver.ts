@@ -93,7 +93,6 @@ import {
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
 
-const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
 const EMBEDDED_JUPYTER_COOKIE_NAME = "qdevbot-login";
 const CODE_OSS_WEBVIEW_FRAME_ANCESTORS = [
@@ -163,6 +162,7 @@ interface ControlStartupStatus {
   phase: ControlStartupPhase;
   snapshotId: string;
   binding: string;
+  mcpEndpoint?: string;
   error?: { type: string; message: string };
 }
 
@@ -223,6 +223,15 @@ export function validateControlStartupStatus(
   }
   if (record.state === "ready" && record.phase !== "complete") {
     throw new Error("Control runtime reported readiness before completing every bootstrap phase.");
+  }
+  if (record.state === "ready") {
+    const match = typeof record.mcpEndpoint === "string"
+      ? /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(record.mcpEndpoint)
+      : null;
+    const port = match ? Number(match[1]) : 0;
+    if (!match || port > 65_535) {
+      throw new Error("Control runtime readiness omitted a valid loopback MCP endpoint.");
+    }
   }
   if (record.state === "failed") {
     const error = record.error;
@@ -289,14 +298,6 @@ async function reserveEphemeralPort(): Promise<number> {
       const port = address.port;
       server.close((error) => error ? reject(error) : resolvePromise(port));
     });
-  });
-}
-
-async function portIsAvailable(port: number): Promise<boolean> {
-  return new Promise((resolvePromise) => {
-    const server = createServer();
-    server.once("error", () => resolvePromise(false));
-    server.listen(port, "127.0.0.1", () => server.close(() => resolvePromise(true)));
   });
 }
 
@@ -1541,8 +1542,10 @@ export function writeKernelSpec(
     "    if module_hash != payload['moduleSourceSha256'] or module_size != payload['moduleSourceSize']:",
     "        raise RuntimeError('Installed package module changed after review')",
     "    return module_path",
-    "def __qdb_write_status(state, phase, exc=None):",
+    "def __qdb_write_status(state, phase, exc=None, mcp_endpoint=None):",
     "    payload = {'schemaVersion': 1, 'state': state, 'phase': phase, 'snapshotId': __qdb_snapshot_id, 'binding': __qdb_binding}",
+    "    if mcp_endpoint is not None:",
+    "        payload['mcpEndpoint'] = mcp_endpoint",
     "    if exc is not None:",
     "        payload['error'] = {'type': type(exc).__name__[:200], 'message': str(exc)[:4000]}",
     "    temporary = f'{__qdb_status_path}.{os.getpid()}.{secrets.token_hex(8)}.tmp'",
@@ -2088,7 +2091,7 @@ export function writeKernelSpec(
     "    __qdb_extension._do_set_option('database', True, announce=False)",
     "    __qdb_phase = 'mcp-start'",
     "    __qdb_write_status('starting', __qdb_phase)",
-    "    __qdb_extension._do_start_server(announce=False)",
+    "    __qdb_extension._do_start_server(announce=False, host='127.0.0.1', port=int(os.environ['QDEVBOT_MCP_PORT']))",
     "    __qdb_config = __qdb_extension._get_current_config()",
     "    if not __qdb_config.get('server_running') or __qdb_config.get('mode') != 'unsafe' or __qdb_config.get('dangerous'):",
     "        raise RuntimeError(f'InstrMCP reported an unsafe startup configuration: {__qdb_config!r}')",
@@ -2096,7 +2099,11 @@ export function writeKernelSpec(
     "        raise RuntimeError(f'InstrMCP required options are missing: {__qdb_config!r}')",
     "    if 'dynamictool' in __qdb_config.get('enabled_options', ()):",
     "        raise RuntimeError('InstrMCP dynamictool option is forbidden')",
-    "    __qdb_write_status('ready', 'complete')",
+    "    __qdb_mcp_host, __qdb_mcp_port = __qdb_config.get('host'), __qdb_config.get('port')",
+    "    if __qdb_mcp_host != '127.0.0.1' or isinstance(__qdb_mcp_port, bool) or not isinstance(__qdb_mcp_port, int) or not 1 <= __qdb_mcp_port <= 65535:",
+    "        raise RuntimeError(f'InstrMCP reported an invalid loopback endpoint: {__qdb_config!r}')",
+    "    __qdb_mcp_endpoint = f'http://127.0.0.1:{__qdb_mcp_port}/mcp'",
+    "    __qdb_write_status('ready', 'complete', mcp_endpoint=__qdb_mcp_endpoint)",
     "except BaseException as __qdb_exc:",
     "    try:",
     "        if __qdb_station is not None:",
@@ -2121,7 +2128,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly runtimeRoot: string;
   private readonly runtimeRootValidationError: string | null;
   private readonly parentOrigin?: string;
-  private readonly mcpPort: number;
+  private readonly requestedMcpPort: number;
   private readonly startTimeoutMs: number;
   private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
   private readonly instrMcpClient?: DesktopInstrMcpClient;
@@ -2149,6 +2156,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     consentPath: string;
     notebookPath: string;
     frontendMode?: "attested" | "safety-only";
+    mcpEndpoint?: string;
     stationHealth?: DesktopStationHealth;
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
@@ -2171,9 +2179,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       this.runtimeRootValidationError = error instanceof Error ? error.message : String(error);
     }
     this.parentOrigin = normalizeParentOrigin(options.parentOrigin);
-    this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
-    if (this.mcpPort !== LOCAL_MCP_PORT) {
-      throw new Error(`This InstrMCP runtime is pinned to loopback port ${LOCAL_MCP_PORT}; configurable ports are not supported upstream.`);
+    this.requestedMcpPort = options.mcpPort ?? 0;
+    if (
+      !Number.isInteger(this.requestedMcpPort)
+      || this.requestedMcpPort < 0
+      || this.requestedMcpPort > 65_535
+    ) {
+      throw new Error("The InstrMCP listener port must be an integer from 0 to 65535; use 0 for automatic selection.");
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
     this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
@@ -2233,8 +2245,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       interpreter: this.pythonPath,
       dependencies: this.getExactRuntimeDependencies(),
       endpoint: {
-        url: `http://127.0.0.1:${this.mcpPort}/mcp`,
-        transport: "http" as const,
+        url: "managed://instrmcp",
+        transport: "stdio" as const,
         local: true,
       },
     };
@@ -2907,9 +2919,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           stationSnapshotId,
         };
       }
-      if (!await portIsAvailable(this.mcpPort)) {
-        throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
-      }
       const snapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
       const stationSafetyProvider = await this.providerForSnapshotId(stationSnapshotId);
       controlProvider = await this.requireSimulatedProvider(snapshot);
@@ -2965,6 +2974,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           QDEVBOT_SIMULATOR_URL: providerEndpoint.url,
           QDEVBOT_SIMULATOR_TOKEN: providerEndpoint.token,
           QDEVBOT_FRONTEND_ATTESTATION_NONCE: frontendAttestationNonce,
+          QDEVBOT_MCP_PORT: String(this.requestedMcpPort),
           QDEVBOT_DEVICE_WRITE_STATE_PATH: this.getDeviceWriteBroker().statePath,
           QDEVBOT_DEVICE_WRITE_LEDGER_PATH: this.getDeviceWriteBroker().ledgerPath,
           QDEVBOT_DEVICE_WRITE_LOCK_PATH: this.getDeviceWriteBroker().lockPath,
@@ -3061,7 +3071,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         if (!brokerStatus.writesRevoked) {
           await this.getDeviceWriteBroker().bindRuntime({
             kernelId: response.kernel.id,
-            mcpEndpoint: brokerStatus.boundMcpEndpoint,
           });
         }
         await this.executeControlBootstrap(
@@ -3069,7 +3078,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           controlStartup.path,
           controlStartup.sha256,
         );
-        await this.waitForControlStartup(response.kernel.id, this.controlBinding);
+        const mcpEndpoint = await this.waitForControlStartup(response.kernel.id, this.controlBinding);
+        this.controlBinding.mcpEndpoint = mcpEndpoint;
+        await this.getDeviceWriteBroker().bindRuntime({
+          kernelId: response.kernel.id,
+          mcpEndpoint,
+        });
       }
       return { kernelId: response.kernel.id };
     } catch (error) {
@@ -3232,11 +3246,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       !this.controlBinding
       || this.controlBinding.kernelId !== kernelId
       || this.controlBinding.snapshotId !== stationSnapshotId
+      || !this.controlBinding.mcpEndpoint
     ) {
       throw new Error("InstrMCP binding does not match the active control kernel and frozen Station snapshot.");
     }
     const endpoint: DesktopMcpEndpoint = {
-      url: `http://127.0.0.1:${this.mcpPort}/mcp`, transport: "http", local: true,
+      url: this.controlBinding.mcpEndpoint, transport: "http", local: true,
     };
     const deadline = Date.now() + this.startTimeoutMs;
     let lastError: unknown;
@@ -4515,7 +4530,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private async waitForControlStartup(
     kernelId: string,
     binding: NonNullable<LocalDesktopRuntimeDriver["controlBinding"]>,
-  ): Promise<void> {
+  ): Promise<string> {
     const expectedBinding = `${binding.snapshotId}:${binding.nonce}`;
     const deadline = Date.now() + this.startTimeoutMs;
     let lastPhase: ControlStartupPhase = "database-load";
@@ -4539,7 +4554,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
               `Control runtime bootstrap failed during ${status.phase}: ${status.error!.type}: ${status.error!.message}`,
             );
           }
-          if (status.state === "ready") return;
+          if (status.state === "ready") return status.mcpEndpoint!;
         } catch (error) {
           if (error instanceof SyntaxError) {
             throw new Error("Control runtime startup status contains invalid JSON.");

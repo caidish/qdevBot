@@ -19,17 +19,18 @@
 - Jupyter 登录 Cookie 迁移：**已修未验收**。
 - managed runtime 升级后保留来源信任：**已修未验收**。
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
-- 新 instrMCP revision 已写入 lock，但本机 runtime bundle 仍是旧版本：**未修**。
-- 固定端口、旧 Session 兼容、退出清理、完整可迁移打包和长期运行：**未验收**。
+- 新 instrMCP revision 已写入 lock，但本机 runtime bundle 仍是旧版本：**修复中**。
+- 固定端口：**已修未验收**；旧 Session 兼容、退出清理、完整可迁移打包和长期运行：**未验收**。
 
 ## P0：会直接阻止用户继续工作的事项
 
 ### REL-01 InstrMCP 固定使用 8123 端口
 
-- **状态**：未修。
+- **状态**：已修未验收，qdevBot 候选与 instrMCP 提交 `6980bba` 已通过真实运行测试。
 - **现象**：端口被旧进程或另一实例占用后，启动控制失败，测试也会互相冲突。
 - **代码证据**：`src/desktop/local-runtime-driver.ts` 定义 `LOCAL_MCP_PORT = 8123`，并拒绝其他端口。
 - **目标**：每个 Supervisor 自动申请一个空闲的本机端口，并把实际地址传给 kernel、consent、Agent 和恢复流程；安全判断只要求本机地址和当前进程身份，不要求固定端口。
+- **已证明**：预先占用 8123 后，真实 Jupyter + instrMCP 控制运行自动选择其他端口，模拟仪器读取、停止和重启通过；实验快照改用稳定的 `managed://instrmcp` 身份，不记录临时端口。
 - **验收**：预先占用 8123 后仍能启动；两个独立 Project 同时运行不冲突；恢复后允许换端口且不丢 Session。
 
 ### REL-02 旧 Frozen Station 授权在升级后失效
@@ -66,8 +67,8 @@
 
 ### REL-06 新 instrMCP 尚未进入运行环境
 
-- **状态**：未修。
-- **现象**：lock 已指向 `6e71720cafc88ac803159bf71427907457e62fc0`，默认 bundle 仍指向旧 revision `74dc78f...`。
+- **状态**：修复中。
+- **现象**：lock 已更新到含 add-cell 与自动端口修复的 `6980bba29e0937682cca095fb479040371fcf1aa`，默认 bundle 仍指向旧 revision `74dc78f...`。
 - **目标**：重建 managed runtime，验证 add-cell 修复，再装入最终 App。
 - **验收**：bundle manifest、运行时实际 import 和 App 内行为都使用新 revision；旧 bundle 不会被误用。
 
