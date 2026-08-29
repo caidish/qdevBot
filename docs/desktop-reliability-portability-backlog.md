@@ -72,10 +72,10 @@
 
 ### REL-07 零消息 Session 重开后不能 Resume
 
-- **状态**：已验收，提交 `0f293b05`。
+- **状态**：已验收，新 Session 修复提交 `0f293b05`，旧数据迁移提交 `155f2f3f`。
 - **原问题**：Pi 只在第一条 Agent 回复后创建历史文件。Desktop 已经保存了 Session 路径，但用户若未发消息就停止、退出，重开后 Resume 会报历史文件不存在。
 - **修复**：Desktop Agent 就绪时立即创建最小合法历史文件；后续消息仍正常追加，不改变普通 CLI 的延迟保存行为。
-- **最终 App 证据**：创建控制 Session 后不发送任何消息，确认历史文件已存在；Stop、Quit 后所有 App/Supervisor/Jupyter 进程退出；重开后 Resume 成功创建新运行段，Agent、Kernel、InstrMCP 全部 ready/connected。
+- **最终 App 证据**：创建控制 Session 后不发送任何消息，确认历史文件已存在；Stop、Quit 后所有 App/Supervisor/Jupyter 进程退出；重开后 Resume 成功创建新运行段。另用修复前真实产生、历史文件确实缺失的旧 Project 验证自动迁移，Resume 同样成功。两条路径的 Agent、Kernel、InstrMCP 均 ready/connected。若审计表明旧 Session 曾发送过 Agent 输入，则不会伪造空历史，而是明确报告历史缺失。
 
 ### REL-06 新 instrMCP 尚未进入运行环境
 
@@ -161,8 +161,8 @@
 ## 2026-08-29 最终 App 验收记录
 
 - 相关自动测试：12 个测试文件、146 个测试全部通过；TypeScript 主程序和扩展编译通过。
-- 打包提交：`0f293b0564df6a2ba6d0600b68f7cdb8122b31fd`。
-- App 内容哈希：`cae734e2e135e1a3cced5183ecd2bdc6b07865c1ced2cbc4285914e2069fdc3e`；严格签名校验通过。
+- 打包提交：`155f2f3f88329357437391e13fca0acd6a80b2ae`。
+- App 内容哈希：`1167f3a7659abf7f35bf8953b9512630fff60bac0c5f6d4d00c30f145cf13eb5`；严格签名校验通过。
 - managed runtime：`qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4`。
-- Computer Use：独立状态首次启动、WebView、教程 Station、localhost Jupyter、控制启动、停止、安全收尾、完全退出、重开、零消息 Session Resume 全部通过。
+- Computer Use：独立状态首次启动、WebView、教程 Station、localhost Jupyter、控制启动、停止、安全收尾、完全退出、重开、新零消息 Session Resume、修复前旧零消息 Session 自动迁移全部通过。
 - 未覆盖：真实硬件、另一台干净 Mac、并行两个 Project、20 次 consent 循环、31 天跨版本和 7–8 天真实持续运行。
