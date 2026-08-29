@@ -2065,6 +2065,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         const configPath = join(runtimePath, "jupyter_server_config.py");
         expect(realpathSync(configPath)).toBe(realpathSync(expectedConfigPath));
         const config = readFileSync(configPath, "utf8");
+        expect(config).toContain("c.IdentityProvider.cookie_name = 'qdevbot-login'");
         const assignment = config.match(/^c\.LabApp\.workspaces_dir = (.+)$/m)?.[1];
         const settingsAssignment = config.match(/^c\.LabApp\.user_settings_dir = (.+)$/m)?.[1];
         const consumed = readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n")

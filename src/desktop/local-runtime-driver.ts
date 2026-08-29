@@ -95,6 +95,7 @@ import { runDeclarativeStationSafety } from "./declarative-station-safety-runner
 
 const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
+const EMBEDDED_JUPYTER_COOKIE_NAME = "qdevbot-login";
 const CODE_OSS_WEBVIEW_FRAME_ANCESTORS = [
   "vscode-file://vscode-app",
   "vscode-webview:",
@@ -2634,6 +2635,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         `c.LabApp.workspaces_dir = ${JSON.stringify(requestedWorkspacePath)}`,
         `c.LabApp.user_settings_dir = ${JSON.stringify(requestedSettingsPath)}`,
         `c.IdentityProvider.token = ${JSON.stringify(token)}`,
+        `c.IdentityProvider.cookie_name = '${EMBEDDED_JUPYTER_COOKIE_NAME}'`,
         // JupyterLab is embedded beneath the Code OSS vscode-file and
         // vscode-webview origins. Its kernel WebSocket cannot attach with the
         // default SameSite=Lax login cookie in that cross-site frame. Loopback

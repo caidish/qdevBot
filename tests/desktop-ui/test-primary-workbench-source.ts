@@ -751,4 +751,14 @@ describe("primary Workbench executable source architecture", () => {
       expect(ts.isPropertyAccessExpression(reference.parent) && reference.parent.expression === reference && allowedWebviewUses.has(reference.parent.name.text), `IWebviewElement has an untraceable alias/escape at ${reference.getStart(host)}`).toBe(true);
     }
   });
+
+  it("WB-JUPYTER-COOKIE-SRC-01 removes only legacy port-named localhost login cookies", () => {
+    const application = sourceFile(applicationPath).getText();
+    expect(application).toContain("this.removeLegacyQdevbotJupyterCookies();");
+    expect(application).toContain("cookies.get({ domain: 'localhost' })");
+    expect(application).toContain("/^username-localhost-(\\d{1,5})$/");
+    expect(application).toContain("cookie.domain === 'localhost' && cookie.path === '/' && cookie.httpOnly");
+    expect(application).toContain("port > 0 && port <= 65535");
+    expect(application).toContain("cookies.remove(`${cookie.secure ? 'https' : 'http'}://localhost/`, cookie.name)");
+  });
 });

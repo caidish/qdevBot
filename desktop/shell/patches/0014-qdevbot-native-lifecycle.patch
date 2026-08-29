@@ -17,7 +17,7 @@
  
  	constructor(
  		private readonly mainProcessNodeIpcServer: NodeIPCServer,
-@@ -171,7 +172,10 @@
+@@ -171,10 +172,27 @@
  		@IUserDataProfilesMainService private readonly userDataProfilesMainService: IUserDataProfilesMainService
  	) {
  		super();
@@ -25,10 +25,27 @@
 +		if (this.productService.applicationName === 'qdevbot-desktop') {
 +			this.registerQdevbotSafetyAuthority();
 +			this.registerQdevbotQuitLifecycle();
++			this.removeLegacyQdevbotJupyterCookies();
 +		}
  
  		this.configureSession();
  		this.registerListeners();
+ 	}
+ 
++	private removeLegacyQdevbotJupyterCookies(): void {
++		const cookies = session.defaultSession.cookies;
++		void cookies.get({ domain: 'localhost' }).then(async candidates => {
++			const legacy = candidates.filter(cookie => {
++				const match = /^username-localhost-(\d{1,5})$/.exec(cookie.name);
++				const port = match ? Number(match[1]) : 0;
++				return cookie.domain === 'localhost' && cookie.path === '/' && cookie.httpOnly && port > 0 && port <= 65535;
++			});
++			await Promise.all(legacy.map(cookie => cookies.remove(`${cookie.secure ? 'https' : 'http'}://localhost/`, cookie.name)));
++			if (legacy.length > 0) this.logService.info(`QDevBot removed ${legacy.length} legacy port-scoped Jupyter login cookies.`);
++		}).catch(error => this.logService.error('QDevBot legacy Jupyter cookie migration failed.', error));
++	}
++
+ 	private registerQdevbotSafetyAuthority(): void {
 @@ -275,6 +279,92 @@
  		return await this.refreshQdevbotSafety();
  	}

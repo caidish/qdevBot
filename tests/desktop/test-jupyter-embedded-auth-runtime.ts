@@ -67,7 +67,13 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("embedded Jupyter
       expect(bodyText).toContain("Idle");
       expect(await page.context().cookies(runtime.url)).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ httpOnly: true, sameSite: "None", secure: true }),
+          expect.objectContaining({
+            domain: "localhost",
+            httpOnly: true,
+            name: "qdevbot-login",
+            sameSite: "None",
+            secure: true,
+          }),
         ]),
       );
       await driver.stopKernel(kernel.kernelId);
