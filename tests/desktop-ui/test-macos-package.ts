@@ -437,6 +437,14 @@ describe("SHELL: controlled macOS package pipeline", () => {
       .toThrow(/exact checked-in build lock/i);
   });
 
+  it("finds the managed runtime beside a shared shell cache without an extra path setting", () => {
+    const item = fixture();
+    expect(__testUtils.resolveManagedRuntimeBundlePath({
+      repoRoot: item.repoRoot,
+      cacheDir: item.cacheDir,
+    }, "arm64")).toBe(join(item.root, "qdevbot-managed-runtime", "macos-arm64"));
+  });
+
   it("fails closed before build on pin drift, stale prepared inputs, or a missing upstream gulp", () => {
     const pinDrift = fixture();
     writeFileSync(pinDrift.pinPath, JSON.stringify({ commit: "c".repeat(40), tarballUrl: "fixture", tarballSha256: "b".repeat(64) }));

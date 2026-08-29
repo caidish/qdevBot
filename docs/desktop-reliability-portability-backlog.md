@@ -24,7 +24,7 @@
 - 固定端口、WebView、localhost 嵌入、控制启动和完全退出清理：**已在最终 App 验收**。
 - 最终 App 已在独立目录和独立用户状态中完成首次启动、教程控制、停止、退出、重开和 Session Resume；真正的另一台干净 Mac 尚未验收。
 - 零消息 Session 过去只记录历史路径但不创建文件，导致重开后无法 Resume：**已修并在最终 App 验收**。
-- 一个月跨版本与 7–8 天真实运行：**仍未验收**；safety recovery 工作区修改继续暂缓。
+- 8 天时钟推进、31 天 Session 文件继续、31 天后 managed runtime 升级兼容：**自动测试已通过，最终 App 和真实长时间运行仍未验收**；safety recovery 工作区修改继续暂缓。
 
 ## P0：会直接阻止用户继续工作的事项
 
@@ -39,10 +39,11 @@
 
 ### REL-02 旧 Frozen Station 授权在升级后失效
 
-- **状态**：未修；工作区 safety recovery 候选尚未接受。
+- **状态**：来源代码型 driver 已修并通过 31 天 + managed runtime 升级自动测试；安装包型 driver 的跨运行环境恢复仍未完成。工作区 safety recovery 候选尚未接受。
 - **现象**：旧 Experiment 或隔天/隔月的 Session 报 `Frozen Station execution authorization is invalid`，用户无法继续。
 - **代码证据**：Frozen snapshot 同时绑定 Station revision、runtime fingerprint、driver source 和授权记录；capability review 还绑定当前 worker/policy 的完整哈希。
 - **目标**：历史 Session 永远可以只读打开；继续控制时进行一次明确的新检查和新授权，创建新的运行段，但保留原对话、Notebook、数据和审计；升级不能把历史记录变成永久打不开。
+- **已证明**：已确认 15 分钟只限制用户确认前的临时 token，不会终止已授权 Session。来源代码型 driver 的长期授权不再绑定 managed runtime 的发布目录或无关版本字节；31 天后切换到新打包 runtime 仍可验证旧 Frozen Station。安装包型 driver 仍保持精确 Python/package 绑定，不能把这一项误报为全部完成。
 - **验收**：用一个月前格式的 fixture 跨两个 App/runtime 版本打开；历史内容可读；Continue 能重新检查后启动；旧授权不能直接写硬件；不重放旧代码或写操作。
 
 ### REL-03 Jupyter consent 前端偶发无法附着
@@ -119,6 +120,7 @@
 - **目标**：App 不依赖源码仓库、开发机绝对路径、Home 下的 Python、Node 或旧 cache；首次启动只在自己的用户数据目录写文件。
 - **验收**：把打包 App 复制到一个没有 qdevbot 源码和开发依赖的干净用户环境，启动、创建模拟 Station/Project、运行 Notebook、退出并再次打开。
 - **本次证据**：最终 App 复制到 `/private/tmp`，产品状态和 Code OSS 用户状态均为空且独立；managed runtime、Project、Station、配置、Session 全部写入该隔离根目录。Computer Use 完成首次启动、控制、停止、退出、重开、Resume；包内提交为 `0f293b05`，严格签名校验通过。
+- **打包路径修复**：从 detached worktree 或其他源码目录打包时，会自动从共享 shell cache 的相邻目录发现 managed runtime，不再要求手动设置 `QDEVBOT_MANAGED_RUNTIME_BUNDLE`。自动测试已通过，尚待重新打包 App 验收。
 
 ### PKG-06 旧依赖有漏洞，最新版又要求较新的 Node
 
@@ -133,13 +135,14 @@
 
 ### LONG-01 7–8 天 Session 不得自行停止
 
-- **状态**：部分逻辑已有自动重试，长期打包 App 未验收。
+- **状态**：8 天时钟推进自动测试已通过；真实 7–8 天打包 App 未验收。
 - **目标**：没有闲置超时；短暂网络、WebView、Jupyter 或窗口断开不会自动结束 Experiment；安全不确定时暂停新的写入并持续恢复，不把 Session 标成永久死亡。
 - **验收**：时钟推进自动测试覆盖 8 天；故障注入覆盖断网、WebView 重载、Jupyter 重启和 App UI 关闭；最终再做真实长时间运行记录。
+- **已证明**：控制 Session 启动后把系统时钟推进 8 天，Agent、Kernel、InstrMCP、控制所有权和持久化 Session 均保持 running/ready；再次执行 Station 健康检查成功，没有闲置或授权到期自动停止。
 
 ### LONG-02 一个月前的 Session 必须可读、可继续
 
-- **状态**：同版本退出重开及零消息 Session 已验收；31 天和跨版本 fixture 仍未验收。
+- **状态**：同版本退出重开及零消息 Session 已在最终 App 验收；31 天历史文件继续和来源 driver 跨 runtime 升级已通过自动测试，安装包型 driver 与最终 App 的完整跨版本流程仍未验收。
 - **目标**：旧 Session 原样可读；若当前版本不能直接继续，显示清楚原因并提供迁移/重新检查入口，不能只显示无效 UUID。
 - **验收**：保存跨版本 fixture；把时间推进 31 天；升级 runtime、安全 provider 和 capability worker 后仍能浏览并通过新检查继续。
 
@@ -160,7 +163,7 @@
 
 ## 2026-08-29 最终 App 验收记录
 
-- 相关自动测试：12 个测试文件、146 个测试全部通过；TypeScript 主程序和扩展编译通过。
+- 相关自动测试：原最终 App 相关范围为 12 个测试文件、146 个测试全部通过；新增长期和打包路径回归后为 13 个测试文件、154 个测试全部通过；TypeScript 主程序编译通过，依赖审计为 0。
 - 打包提交：`155f2f3f88329357437391e13fca0acd6a80b2ae`。
 - App 内容哈希：`1167f3a7659abf7f35bf8953b9512630fff60bac0c5f6d4d00c30f145cf13eb5`；严格签名校验通过。
 - managed runtime：`qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4`。

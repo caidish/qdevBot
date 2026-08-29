@@ -58,6 +58,17 @@ function within(root, candidate) {
   return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep);
 }
 
+function resolveManagedRuntimeBundlePath(options, requestedArch) {
+  const packageCacheDir = options.cacheDir
+    ?? process.env.QDEVBOT_SHELL_CACHE
+    ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-desktop-shell");
+  return resolve(
+    options.managedRuntimeBundlePath
+      ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
+      ?? join(dirname(packageCacheDir), "qdevbot-managed-runtime", `macos-${requestedArch}`),
+  );
+}
+
 function validatePreparedInputs(options) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const cacheDir = options.cacheDir ?? process.env.QDEVBOT_SHELL_CACHE ?? join(repoRoot, ".cache", "qdevbot-desktop-shell");
@@ -236,11 +247,7 @@ function packageMacOSUnlocked(options = {}) {
     throw new Error("Phase-one macOS packaging supports the current host architecture only; universal packaging is not attested.");
   }
 
-  const runtimeBundlePath = resolve(
-    options.managedRuntimeBundlePath
-      ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
-      ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-managed-runtime", `macos-${requestedArch}`),
-  );
+  const runtimeBundlePath = resolveManagedRuntimeBundlePath(options, requestedArch);
   // Verify before the expensive Code - OSS build, then verify the copied bytes
   // again in the final application. A fixture probe is an explicit test-only
   // injection; production packaging always executes the bundled Python probe.
@@ -455,4 +462,4 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
 }
 
-export const __testUtils = { ensurePreparedDependencies };
+export const __testUtils = { ensurePreparedDependencies, resolveManagedRuntimeBundlePath };

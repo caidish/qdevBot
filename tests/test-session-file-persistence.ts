@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionManager, parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import {
   persistSessionFileImmediately,
@@ -11,6 +11,7 @@ import {
 const roots: string[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -55,5 +56,29 @@ describe("Desktop Session file persistence", () => {
       project,
       sessions,
     )).toThrow(/outside the QDevBot Session directory/i);
+  });
+
+  it("opens and continues an existing Session after 31 days", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-07-01T00:00:00.000Z"));
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-month-old-session-"));
+    roots.push(root);
+    const project = join(root, "project");
+    const sessions = join(root, "sessions");
+    const original = SessionManager.create(project, sessions);
+    const sessionFile = original.getSessionFile()!;
+    persistSessionFileImmediately(original);
+    original.appendSessionInfo("created by an older Desktop release");
+
+    vi.setSystemTime(new Date("2026-08-01T00:00:00.000Z"));
+    const reopened = SessionManager.open(sessionFile, sessions, project);
+    reopened.appendSessionInfo("continued after 31 days");
+
+    expect(reopened.getSessionId()).toBe(original.getSessionId());
+    expect(parseSessionEntries(readFileSync(sessionFile, "utf8"))).toEqual([
+      expect.objectContaining({ type: "session", id: original.getSessionId(), cwd: project }),
+      expect.objectContaining({ type: "session_info", name: "created by an older Desktop release" }),
+      expect.objectContaining({ type: "session_info", name: "continued after 31 days" }),
+    ]);
   });
 });
