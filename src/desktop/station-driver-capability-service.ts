@@ -41,7 +41,7 @@ const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorizati
 const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
 export const WINDOWS_SANDBOX_PROVIDER = "qdevbot.windows-appcontainer-job" as const;
-export const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/2" as const;
+export const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/3" as const;
 export const WINDOWS_SANDBOX_POLICY = [
   WINDOWS_SANDBOX_POLICY_REVISION,
   "appcontainer-capabilities:none",
@@ -51,6 +51,7 @@ export const WINDOWS_SANDBOX_POLICY = [
   "job-kill-on-close:true",
   "job-ui-restrictions:all",
   "inherited-handles:stdio-only",
+  "child-environment:fixed-allowlist",
 ].join("\n");
 type CapabilitySandboxProvider = "qdevbot.macos-seatbelt" | typeof WINDOWS_SANDBOX_PROVIDER;
 export interface CapabilitySandboxAttestation {

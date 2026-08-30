@@ -284,7 +284,7 @@ describe("DesktopStationRegistry driver probe evidence", () => {
     evidence.sandbox = {
       ...evidence.sandbox!,
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/2",
+      policyRevision: "qdevbot.windows-appcontainer-job/3",
       sandboxExecutablePath: "C:\\QDevBot\\qdevbot-windows-sandbox-host.exe",
       profileSha256: sha256("windows-appcontainer-job-policy"),
     };
@@ -293,7 +293,7 @@ describe("DesktopStationRegistry driver probe evidence", () => {
 
     expect(station.driverProbe?.sandbox).toMatchObject({
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/2",
+      policyRevision: "qdevbot.windows-appcontainer-job/3",
     });
   });
 

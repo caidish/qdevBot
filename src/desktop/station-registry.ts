@@ -279,7 +279,7 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
       ? sandbox.policyRevision === "qdevbot.macos-seatbelt/1" &&
         sandbox.sandboxExecutablePath === "/usr/bin/sandbox-exec"
       : sandbox.providerId === "qdevbot.windows-appcontainer-job" &&
-        sandbox.policyRevision === "qdevbot.windows-appcontainer-job/2" &&
+        sandbox.policyRevision === "qdevbot.windows-appcontainer-job/3" &&
         /(?:^|[\\/])qdevbot-windows-sandbox-host\.exe$/i.test(sandbox.sandboxExecutablePath);
     if (
       !exactObjectKeys(sandbox, [

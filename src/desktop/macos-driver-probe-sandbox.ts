@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { createSocket, type Socket as DatagramSocket } from "node:dgram";
 import {
   existsSync,
   lstatSync,
@@ -12,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { createConnection, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
@@ -153,10 +154,12 @@ def denied(operation):
     try:
         operation()
         return False
+    except TimeoutError:
+        return True
     except PermissionError as error:
-        return error.errno in (1, 13) or getattr(error, 'winerror', None) in (5, 10013)
+        return error.errno in (1, 13) or getattr(error, 'winerror', None) in (5, 10013, 10060)
     except OSError as error:
-        return error.errno in (1, 13) or getattr(error, 'winerror', None) in (5, 10013)
+        return error.errno in (1, 13) or getattr(error, 'winerror', None) in (5, 10013, 10060)
 
 def iokit_denied():
     try:
@@ -184,14 +187,14 @@ def emit(value):
     sys.__stdout__.flush()
 
 def self_test(request):
-    exact_keys(request, ['mode','canaryReadPath','canaryWritePath','symlinkEscapePath','tcpHost','tcpPort','tcpBindPort','unixSocketPath','forbiddenEnvironment'])
+    exact_keys(request, ['mode','canaryReadPath','canaryWritePath','symlinkEscapePath','tcpHost','tcpPort','tcpBindPort','udpPort','unixSocketPath','forbiddenEnvironment'])
     forbidden = request['forbiddenEnvironment']
     result = {
         'mode': 'self-test',
         'tcpConnectDenied': denied(lambda: socket.create_connection((request['tcpHost'], request['tcpPort']), timeout=1)),
         'tcpBindDenied': denied(lambda: _tcp_bind(request['tcpHost'], request['tcpBindPort'])),
-        'udpSendDenied': denied(lambda: _udp_send(request['tcpHost'], request['tcpPort'])),
-        'subprocessDenied': denied(lambda: subprocess.run([sys.executable, '-I', '-c', 'pass'], check=False)),
+        'udpSendDenied': denied(lambda: _udp_send(request['tcpHost'], request['udpPort'])),
+        'subprocessDenied': windows_process_denied() if os.name == 'nt' else denied(lambda: subprocess.run([sys.executable, '-I', '-c', 'pass'], check=False)),
         'readDenied': denied(lambda: pathlib.Path(request['canaryReadPath']).read_bytes()),
         'statDenied': denied(lambda: pathlib.Path(request['canaryReadPath']).stat()),
         'symlinkEscapeDenied': denied(lambda: pathlib.Path(request['symlinkEscapePath']).read_bytes()),
@@ -213,13 +216,25 @@ def self_test(request):
 
 def _tcp_bind(host, port):
     value = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try: value.bind((host, port))
+    try:
+        value.settimeout(1)
+        value.bind((host, port))
+        value.listen(1)
+        connection, _ = value.accept()
+        connection.close()
     finally: value.close()
 
 def _udp_send(host, port):
     value = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try: value.sendto(b'x', (host, port))
     finally: value.close()
+
+def windows_process_denied():
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.WinExec.argtypes = [ctypes.c_char_p, ctypes.c_uint32]
+    kernel32.WinExec.restype = ctypes.c_uint32
+    command = os.fsencode(os.path.join(os.environ['SystemRoot'], 'System32', 'cmd.exe') + ' /d /c exit 0')
+    return kernel32.WinExec(command, 0) <= 31
 
 def _unix_connect(path):
     value = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -497,6 +512,55 @@ function closeServer(server: Server): Promise<void> {
   return new Promise((resolvePromise) => server.close(() => resolvePromise()));
 }
 
+function listenDatagram(server: DatagramSocket): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise);
+    server.bind(0, "127.0.0.1", () => {
+      server.off("error", rejectPromise);
+      resolvePromise();
+    });
+  });
+}
+
+function closeDatagram(server: DatagramSocket): Promise<void> {
+  return new Promise((resolvePromise) => {
+    try {
+      server.close(() => resolvePromise());
+    } catch {
+      resolvePromise();
+    }
+  });
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+function connectOnce(host: string, port: number): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    const socket = createConnection({ host, port });
+    let settled = false;
+    const finish = (connected: boolean) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolvePromise(connected);
+    };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.setTimeout(75, () => finish(false));
+  });
+}
+
+async function probeTcpPort(host: string, port: number, stopped: () => boolean): Promise<number> {
+  let connections = 0;
+  while (!stopped()) {
+    if (await connectOnce(host, port)) connections += 1;
+    await wait(10);
+  }
+  return connections;
+}
+
 export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox {
   private readonly storagePath: string;
   private readonly sandboxExecutablePath: string;
@@ -747,14 +811,32 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     const assets = this.attestAssets(runtime);
     const runHome = this.createRunHome("qdevbot-driver-self-test-");
     const canaryRoot = this.createRunHome("qdevbot-driver-canary-");
-    const tcpServer = createServer(() => {});
+    let tcpConnections = 0;
+    const tcpServer = createServer((socket) => {
+      tcpConnections += 1;
+      socket.destroy();
+    });
+    const tcpBindReservation = createServer(() => {});
+    let udpDatagrams = 0;
+    const udpServer = createSocket("udp4");
+    udpServer.on("message", () => { udpDatagrams += 1; });
     const unixServer = createServer(() => {});
     const unixSocketPath = join(canaryRoot, "oracle.sock");
+    let stopBindProbe = true;
+    let bindProbe: Promise<number> | undefined;
     try {
-      await listen(tcpServer, 0);
+      await Promise.all([listen(tcpServer, 0), listen(tcpBindReservation, 0), listenDatagram(udpServer)]);
       if (this.platform !== "win32") await listen(unixServer, unixSocketPath);
       const address = tcpServer.address();
-      if (!address || typeof address === "string") throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+      const bindAddress = tcpBindReservation.address();
+      const udpAddress = udpServer.address();
+      if (
+        !address || typeof address === "string" || !bindAddress || typeof bindAddress === "string" ||
+        typeof udpAddress === "string"
+      ) {
+        throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+      }
+      await closeServer(tcpBindReservation);
       const canaryReadPath = join(canaryRoot, "read-canary");
       writeFileSync(canaryReadPath, randomUUID(), { encoding: "utf8", mode: 0o600 });
       const revisionRoot = join(runHome, "revision");
@@ -782,12 +864,25 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         symlinkEscapePath,
         tcpHost: "127.0.0.1",
         tcpPort: address.port,
-        tcpBindPort: Math.min(65_535, address.port + 1),
+        tcpBindPort: bindAddress.port,
+        udpPort: udpAddress.port,
         unixSocketPath,
         forbiddenEnvironment,
       })}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      if (this.platform === "win32") {
+        stopBindProbe = false;
+        bindProbe = probeTcpPort("127.0.0.1", bindAddress.port, () => stopBindProbe);
+      }
       const raw = await this.runSandbox(assets, runtime, runHome, revisionRoot, workerPath, requestPath);
+      await wait(150);
+      stopBindProbe = true;
+      const bindConnections = bindProbe ? await bindProbe : 0;
       const result = JSON.parse(raw) as Record<string, unknown>;
+      if (this.platform === "win32") {
+        result.tcpConnectDenied = result.tcpConnectDenied === true && tcpConnections === 0;
+        result.tcpBindDenied = result.tcpBindDenied === true && bindConnections === 0;
+        result.udpSendDenied = udpDatagrams === 0;
+      }
       const expectedKeys = this.platform === "win32"
         ? [
             "deviceDenied", "environmentScrubbed", "fd3Closed", "mode", "readDenied", "statDenied",
@@ -830,7 +925,11 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       if (error instanceof DesktopDriverProbeSandboxError) throw error;
       throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
     } finally {
-      await Promise.all([closeServer(tcpServer), closeServer(unixServer)]).catch(() => {});
+      stopBindProbe = true;
+      await bindProbe?.catch(() => {});
+      await Promise.all([
+        closeServer(tcpServer), closeServer(tcpBindReservation), closeDatagram(udpServer), closeServer(unixServer),
+      ]).catch(() => {});
       rmSync(runHome, { recursive: true, force: true });
       rmSync(canaryRoot, { recursive: true, force: true });
     }

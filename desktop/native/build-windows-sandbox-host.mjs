@@ -35,7 +35,7 @@ export function buildWindowsSandboxHost() {
   const evidence = {
     schemaVersion: 1,
     providerId: "qdevbot.windows-appcontainer-job",
-    policyRevision: "qdevbot.windows-appcontainer-job/2",
+    policyRevision: "qdevbot.windows-appcontainer-job/3",
     sourceSha256: sha256(SOURCE),
     executableSha256: sha256(OUTPUT),
   };

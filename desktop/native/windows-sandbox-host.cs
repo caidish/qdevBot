@@ -14,9 +14,10 @@ using System.Threading.Tasks;
 
 internal static class QDevBotWindowsSandboxHost
 {
-    private const string ProfileNamePrefix = "QDevBot.DriverSandbox.v2.";
+    private const string ProfileNamePrefix = "QDevBot.DriverSandbox.v3.";
     private const int ErrorAlreadyExistsHresult = unchecked((int)0x800700B7);
     private const uint CreateSuspended = 0x00000004;
+    private const uint CreateUnicodeEnvironment = 0x00000400;
     private const uint CreateNoWindow = 0x08000000;
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const int StartfUseStdHandles = 0x00000100;
@@ -440,6 +441,36 @@ internal static class QDevBotWindowsSandboxHost
         }
         output.Append('\\', slashes * 2).Append('"');
         return output.ToString();
+    }
+
+    private static IntPtr ChildEnvironment(Options options)
+    {
+        SortedDictionary<string, string> values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "HOME", options.RunRoot },
+            { "USERPROFILE", options.RunRoot },
+            { "TEMP", options.RunRoot },
+            { "TMP", options.RunRoot },
+            { "TMPDIR", options.RunRoot },
+            { "LANG", "C" },
+            { "LC_ALL", "C" },
+            { "PYTHONDONTWRITEBYTECODE", "1" },
+            { "PYTHONNOUSERSITE", "1" },
+            { "QCODES_USER_PATH", ".\\.qcodes" },
+        };
+        string[] inheritedAllowlist = { "LOCALAPPDATA", "SystemDrive", "SystemRoot", "WINDIR" };
+        foreach (string name in inheritedAllowlist)
+        {
+            string value = Environment.GetEnvironmentVariable(name);
+            if (!String.IsNullOrEmpty(value)) values[name] = value;
+        }
+        StringBuilder block = new StringBuilder();
+        foreach (KeyValuePair<string, string> entry in values)
+        {
+            block.Append(entry.Key).Append('=').Append(entry.Value).Append('\0');
+        }
+        block.Append('\0');
+        return Marshal.StringToHGlobalUni(block.ToString());
     }
 
     private static Options Parse(string[] arguments)
@@ -880,6 +911,7 @@ internal static class QDevBotWindowsSandboxHost
         IntPtr attributeList = IntPtr.Zero;
         IntPtr capabilityPointer = IntPtr.Zero;
         IntPtr handleListPointer = IntPtr.Zero;
+        IntPtr environment = IntPtr.Zero;
         IntPtr job = IntPtr.Zero;
         bool assignedToJob = false;
         bool processExited = false;
@@ -936,14 +968,15 @@ internal static class QDevBotWindowsSandboxHost
             command.Add(options.Executable);
             command.AddRange(options.Arguments);
             StringBuilder commandLine = new StringBuilder(String.Join(" ", command.ConvertAll(Quote).ToArray()));
+            environment = ChildEnvironment(options);
             Require(CreateProcess(
                 options.Executable,
                 commandLine,
                 IntPtr.Zero,
                 IntPtr.Zero,
                 true,
-                CreateSuspended | CreateNoWindow | ExtendedStartupInfoPresent,
-                IntPtr.Zero,
+                CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfoPresent,
+                environment,
                 options.RunRoot,
                 ref startup,
                 out process), "CreateProcessW AppContainer");
@@ -1015,6 +1048,7 @@ internal static class QDevBotWindowsSandboxHost
             if (attributeList != IntPtr.Zero) Marshal.FreeHGlobal(attributeList);
             if (capabilityPointer != IntPtr.Zero) Marshal.FreeHGlobal(capabilityPointer);
             if (handleListPointer != IntPtr.Zero) Marshal.FreeHGlobal(handleListPointer);
+            if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
             if (input != IntPtr.Zero) CloseHandle(input);
             if (output != IntPtr.Zero) CloseHandle(output);
             if (error != IntPtr.Zero) CloseHandle(error);
@@ -1034,7 +1068,7 @@ internal static class QDevBotWindowsSandboxHost
             SecurityIdentifier identifier = new SecurityIdentifier(sid);
             if (arguments.Length == 1 && arguments[0] == "--self-test")
             {
-                Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/2\",\"appContainerSid\":\"" + identifier.Value + "\"}");
+                Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/3\",\"appContainerSid\":\"" + identifier.Value + "\"}");
                 return 0;
             }
             if (arguments.Length > 0 && arguments[0] == "--prepare-runtime")

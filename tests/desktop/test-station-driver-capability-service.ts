@@ -568,7 +568,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       "from qcodes.instrument import Instrument",
       "class ProbeInstrument(Instrument):",
       "    def __init__(self, name, **kwargs):",
-      "        assert all(key not in os.environ for key in ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CONDA_PREFIX', 'PYTHONPATH'))",
+      "        assert all(key not in os.environ for key in ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'PATH', 'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'CONDA_PREFIX', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'))",
       "        try:",
       "            os.fstat(4)",
       "        except OSError as error:",
