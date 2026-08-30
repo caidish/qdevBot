@@ -4252,6 +4252,78 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(result.status).toBe(0);
   });
 
+  it("binds the requested loopback MCP endpoint with both current and legacy InstrMCP start signatures", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-instrmcp-start-signature-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    writeKernelSpec(
+      join(root, "jupyter-path"),
+      "qdevbot-instrmcp-start-signature",
+      "/usr/bin/python3",
+      "control",
+      [],
+      snapshot,
+      captureFrozenStationExecutionPayload(snapshot),
+      "a".repeat(32),
+      join(root, "status.json"),
+      join(root, "qcodes.db"),
+      join(root, "observability.json"),
+      join(root, "consent.json"),
+      {},
+      root,
+    );
+    const startup = readFileSync(
+      join(root, "jupyter-path", "kernels", "qdevbot-instrmcp-start-signature", "qdevbot_startup.py"),
+      "utf8",
+    );
+    const start = startup.indexOf("    __qdb_mcp_host = '127.0.0.1'");
+    const end = startup.indexOf("    __qdb_config = __qdb_extension._get_current_config()", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const startServerBlock = startup
+      .slice(start, end)
+      .split("\n")
+      .map((line) => line.startsWith("    ") ? line.slice(4) : line)
+      .join("\n");
+    const probe = [
+      "import inspect, json, os",
+      `block = ${JSON.stringify(startServerBlock)}`,
+      "os.environ['QDEVBOT_MCP_PORT'] = '53127'",
+      "class Modern:",
+      "    def __init__(self): self.bound = None",
+      "    def _do_start_server(self, announce=False, host=None, port=None): self.bound = (host, port)",
+      "modern = Modern()",
+      "__qdb_extension = modern",
+      "exec(block)",
+      "assert modern.bound == ('127.0.0.1', 53127)",
+      "class Legacy:",
+      "    def __init__(self):",
+      "        self.bound = None",
+      "        owner = self",
+      "        class Server:",
+      "            def __init__(self, ipython=None, host='127.0.0.1', port=8123): owner.bound = (host, port)",
+      "        self.JupyterMCPServer = Server",
+      "    def _do_start_server(self, announce=False): self.JupyterMCPServer(None)",
+      "legacy = Legacy()",
+      "original = legacy.JupyterMCPServer",
+      "__qdb_extension = legacy",
+      "exec(block)",
+      "assert legacy.bound == ('127.0.0.1', 53127)",
+      "assert legacy.JupyterMCPServer is original",
+      "print(json.dumps({'modern': modern.bound, 'legacy': legacy.bound}))",
+    ].join("\n");
+    const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", "-c", probe], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      modern: ["127.0.0.1", 53127],
+      legacy: ["127.0.0.1", 53127],
+    });
+  });
+
   it("fails closed when executable Station bytes change after snapshot validation", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-execution-drift-"));
     roots.push(root);
