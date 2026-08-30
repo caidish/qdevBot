@@ -104,7 +104,6 @@ def hash_regular(path, limit):
     before_lstat = candidate.lstat()
     if candidate.is_symlink() or not stat.S_ISREG(before_lstat.st_mode) or before_lstat.st_nlink != 1 or before_lstat.st_size > limit:
         raise ValueError('unsafe input file')
-    resolved = candidate.resolve(strict=True)
     digest = hashlib.sha256()
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
     descriptor = os.open(candidate, flags)
@@ -119,9 +118,24 @@ def hash_regular(path, limit):
         after = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+    named_after = candidate.lstat()
+    if candidate.is_symlink() or not stat.S_ISREG(named_after.st_mode) or named_after.st_nlink != 1:
         raise ValueError('input changed')
-    return str(resolved), digest.hexdigest()
+    verification_descriptor = os.open(candidate, flags)
+    try:
+        named_opened = os.fstat(verification_descriptor)
+    finally:
+        os.close(verification_descriptor)
+    def identity(value): return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+    if identity(before_lstat) != identity(before) or identity(before) != identity(after) or identity(before) != identity(named_opened):
+        raise ValueError('input changed')
+    resolved = os.path.abspath(os.fspath(candidate)) if os.name == 'nt' else str(candidate.resolve(strict=True))
+    return resolved, digest.hexdigest()
+
+def same_path(left, right):
+    if os.name == 'nt':
+        return os.path.samefile(os.fspath(left), os.fspath(right))
+    return pathlib.Path(left).resolve(strict=True) == pathlib.Path(right).resolve(strict=True)
 
 def private_request(path):
     resolved, _ = hash_regular(path, MAX_REQUEST_BYTES)
@@ -296,8 +310,7 @@ def execute_driver(request):
             module = importlib.util.module_from_spec(specification)
             sys.modules[request['moduleName']] = module
             specification.loader.exec_module(module)
-            imported_path = pathlib.Path(module.__file__).resolve(strict=True)
-            if imported_path != pathlib.Path(source_path): raise ImportError('wrong module source')
+            if not same_path(module.__file__, source_path): raise ImportError('wrong module source')
             import qcodes
             if qcodes.__version__ != request['qcodesVersion']: raise ImportError('wrong qcodes version')
             candidate = getattr(module, request['className'])
@@ -315,8 +328,7 @@ def execute_package(request):
         with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
             import importlib, importlib.metadata
             module = importlib.import_module(request['moduleName'])
-            imported_path = pathlib.Path(module.__file__).resolve(strict=True)
-            if imported_path != pathlib.Path(source_path): raise ImportError('wrong package module source')
+            if not same_path(module.__file__, source_path): raise ImportError('wrong package module source')
             if importlib.metadata.version(request['distribution']) != request['version']: raise ImportError('wrong distribution version')
             import qcodes
             if qcodes.__version__ != request['qcodesVersion']: raise ImportError('wrong qcodes version')
@@ -738,8 +750,6 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     const unixServer = createServer(() => {});
     const unixSocketPath = join(canaryRoot, "oracle.sock");
     try {
-      // Add the exact AppContainer ACE before the escape-oracle junction exists.
-      if (this.platform === "win32") this.prepareWindowsRunRoot(assets, runtime, runHome);
       await listen(tcpServer, 0);
       if (this.platform !== "win32") await listen(unixServer, unixSocketPath);
       const address = tcpServer.address();
@@ -943,27 +953,6 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       "--",
       ...child,
     ];
-  }
-
-  private prepareWindowsRunRoot(
-    assets: RunAssets,
-    runtime: Omit<DesktopRuntimeFingerprint, "createdAt">,
-    runHome: string,
-  ): void {
-    const result = spawnSync(assets.sandboxExecutablePath, this.windowsSandboxArguments(runtime, runHome, [
-      runtime.python.executableRealPath,
-      "-I", "-S", "-B", "-c", "pass",
-    ]), {
-      cwd: runHome,
-      env: this.sandboxEnvironment(runHome),
-      encoding: "utf8",
-      timeout: this.timeoutMs + 5_000,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    if (result.status !== 0 || result.signal !== null || result.error || result.stdout !== "" || result.stderr !== "") {
-      throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
-    }
   }
 
   private runSandbox(
