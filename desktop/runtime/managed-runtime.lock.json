@@ -8,7 +8,7 @@
   "sources": {
     "instrmcp": {
       "version": "2.4.4",
-      "revision": "e849949ad2a07bbcc93957e8d3437cd96dea321c"
+      "revision": "2f9b54e3838949443f865610d078e56e246cb299"
     },
     "qmeasure": {
       "version": "1.2.7",
