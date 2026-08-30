@@ -254,6 +254,21 @@ describe("WEL: Welcome information architecture", () => {
     expect(installRequest?.payload).toEqual({});
   });
 
+  it("WEL-7C updates a selected managed runtime before opening a Project with the same package version", async () => {
+    const { transport } = await renderWelcome();
+    transport.setManagedState("update-available");
+    const requests = vi.spyOn(transport, "request");
+
+    fireEvent.click(screen.getByTestId("action-tutorial"));
+    fireEvent.click(await screen.findByTestId("run-tutorial-button"));
+    await screen.findByTestId("agent-pane");
+
+    const methods = requests.mock.calls.map(([request]) => request.method);
+    expect(methods.indexOf("runtime.managed.install")).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("runtime.managed.install")).toBeLessThan(methods.indexOf("tutorial.create"));
+    expect(requests.mock.calls.find(([request]) => request.method === "runtime.managed.install")?.[0].payload).toEqual({});
+  });
+
   it("WEL-8 station panel lists Stations and imports/adds endpoints via contract", async () => {
     await renderWelcome();
     fireEvent.click(screen.getByTestId("action-stations"));

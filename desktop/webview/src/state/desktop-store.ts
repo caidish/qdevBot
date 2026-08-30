@@ -3523,18 +3523,24 @@ export class DesktopStore {
     this.set({ runtimeSetup: { ...this.state.runtimeSetup, managed: runtime, environments, loading: false, error: null } });
 
     const selected = environments.find((environment) => environment.selected);
-    if (selected) {
+    if (selected && selected.kind !== "managed") {
       if (selected.status !== "ready") {
         throw new Error(`The selected Desktop runtime is not ready: ${selected.issues.join(" ")}`);
       }
       return;
     }
 
-    if (runtime.state === "not-installed") {
+    if (runtime.state === "not-installed" || runtime.state === "update-available") {
       if (await this.installManagedRuntime({ repair: false })) return;
       throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be installed.");
     }
-    if (runtime.state === "ready" || runtime.state === "update-available") {
+    if (runtime.state === "ready" && selected) {
+      if (selected.status !== "ready") {
+        throw new Error(`The selected Desktop runtime is not ready: ${selected.issues.join(" ")}`);
+      }
+      return;
+    }
+    if (runtime.state === "ready") {
       if (await this.selectEnvironment("managed", runtime.managedPath)) return;
       throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be selected.");
     }
