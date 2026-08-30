@@ -1,6 +1,6 @@
 # Desktop 稳定性、可迁移性与长期 Session 问题清单
 
-更新时间：2026-08-29
+更新时间：2026-08-30
 
 这份文件是当前唯一的遗留问题清单。`TODO.md`、`manual_test.md` 和历史测试报告可以提供证据，但不能单独把问题标记为完成。
 
@@ -19,7 +19,7 @@
 - Jupyter 登录 Cookie 迁移：**已修未验收**。
 - managed runtime 升级后保留来源信任：**已在最终 App 用旧 Project 验收**。
 - safety recovery 工作区修改：**修复中，暂不提交，不能作为完成证据**。
-- 新 instrMCP revision 已写入 lock，并已重建默认 runtime bundle：**已修未验收**。
+- instrMCP 前端附着与动态端口两组修复已合并、写入 lock，并装入最终 App：**已验收**。
 - 旧 Pi SDK 与开发工具漏洞、打包 Node 版本不兼容：**已修未验收**；生产依赖和完整依赖审计均为 0。
 - 固定端口、WebView、localhost 嵌入、控制启动和完全退出清理：**已在最终 App 验收**。
 - 最终 App 已在独立目录和独立用户状态中完成首次启动、教程控制、停止、退出、重开和 Session Resume；真正的另一台干净 Mac 尚未验收。
@@ -30,11 +30,12 @@
 
 ### REL-01 InstrMCP 固定使用 8123 端口
 
-- **状态**：已修未验收，qdevBot 候选与 instrMCP 提交 `6980bba` 已通过真实运行测试。
+- **状态**：已在最终 App 验收。instrMCP 集成提交 `2f9b54e` 同时包含动态端口和新版 Jupyter 前端附着修复。
 - **现象**：端口被旧进程或另一实例占用后，启动控制失败，测试也会互相冲突。
 - **代码证据**：`src/desktop/local-runtime-driver.ts` 定义 `LOCAL_MCP_PORT = 8123`，并拒绝其他端口。
 - **目标**：每个 Supervisor 自动申请一个空闲的本机端口，并把实际地址传给 kernel、consent、Agent 和恢复流程；安全判断只要求本机地址和当前进程身份，不要求固定端口。
 - **已证明**：预先占用 8123 后，真实 Jupyter + instrMCP 控制运行自动选择其他端口，模拟仪器读取、停止和重启通过；实验快照改用稳定的 `managed://instrmcp` 身份，不记录临时端口。
+- **最终 App 证据**：运行时让系统从端口 0 分配空闲端口，并把实际非零端口回报给 qdevbot；Resume 和全新 Start Control 均成功连接，没有固定端口或 `port: 0` 失败。
 - **验收**：预先占用 8123 后仍能启动；两个独立 Project 同时运行不冲突；恢复后允许换端口且不丢 Session。
 
 ### REL-02 旧 Frozen Station 授权在升级后失效
@@ -52,6 +53,7 @@
 - **现象**：长期停在 `Waiting for the JupyterLab consent frontend to attach`，随后 attestation timeout。
 - **已处理**：迁移并清理旧的 localhost 登录 Cookie。
 - **已证明**：独立状态首次启动和 App 重启后的 Resume 都自动附着；控制状态达到 Agent ready、Kernel ready、InstrMCP connected。Jupyter 重启后从 `localhost:56741` 自适应换到 `localhost:57638`，无需用户打开外部页面。
+- **本次证据**：最终 App 使用 instrMCP `2f9b54e`；旧 Session Resume 约 18 秒达到 Kernel ready、InstrMCP connected，刷新后仍保持 control running；全新 Start Control 约 3 秒达到相同状态。
 - **验收**：连续启动/停止/恢复 20 次无超时；Cookie 数量保持有界；不要求用户手动打开 Jupyter 页面触发附着。
 
 ### REL-04 Jupyter URL 被误判为不能嵌入
@@ -81,7 +83,8 @@
 ### REL-06 新 instrMCP 尚未进入运行环境
 
 - **状态**：已在最终 App 验收。
-- **已证明**：lock 和默认 bundle 都指向含 add-cell 与自动端口修复的 `6980bba29e0937682cca095fb479040371fcf1aa`；bundle `qdevbot-runtime-darwin-arm64-py3.12.12-39f83f0ba4be53b4` 已通过完整解压、文件校验和 Python 探测，实际 import 报告 instrMCP `2.4.4`。旧 bundle 仍保留为本地回退副本。
+- **已证明**：远端前端修复 `e849949` 与动态端口修复 `6980bba` 原本是同一父提交上的两个分支，单独使用任一个都会缺少另一组修复。集成提交 `2f9b54e3838949443f865610d078e56e246cb299` 已合并两者；bundle `qdevbot-runtime-darwin-arm64-py3.12.12-243a6d9686003f06` 的实际文件同时包含新 JupyterLab 前端和端口 0 回报逻辑。
+- **最终 App 证据**：managed 链接已切换到上述 runtime；App 内 Resume、刷新恢复、全新 Start Control、两次安全停止均通过，模拟仪器最终读数为 0。
 - **目标**：重建 managed runtime，验证 add-cell 修复，再装入最终 App。
 - **验收**：bundle manifest、运行时实际 import 和 App 内行为都使用新 revision；旧 bundle 不会被误用。
 
@@ -182,3 +185,13 @@
 - 最新分包 App 再次复制到独立目录后，Computer Use 验证 Home、旧 Project、Station 模块和 localhost Jupyter 均正常加载；完全退出后本次 App、Supervisor、Jupyter 和端口 62839 均无残留。
 - 新增安装包型恢复候选：App 更新保留的旧 managed release、仍存在的旧 Conda/venv 即使不再是当前选择，也会按旧 Station 记录重新校验全部 Python、核心包和 driver 包内容；校验完全一致后，只有 control kernel 与 safety 检查使用旧 Python，分析 kernel 继续使用当前 Python。环境缺失、路径越界、Python 被改、driver 包被改都会拒绝。
 - 仍未覆盖：外部 Conda/venv 被删除或原地覆盖后的第三方 driver 依赖文件恢复；真实 7–8 天持续运行；真正一个月后的打包 App 人工操作；真实硬件和另一台干净 Mac。
+
+## 2026-08-30 Resume 与 instrMCP 组合版本验收
+
+- qdevbot 修复提交：`a4a49b4d`（Resume 启动请求不再在 30 秒提前放弃）、`6618ad9e`（同版本号但内容更新的 managed runtime 仍会自动安装）、`dac77868`（锁定源码构建不复用 Python 包缓存）、`4ba2c7b3`（锁到组合 instrMCP）。
+- instrMCP 集成提交：`2f9b54e3838949443f865610d078e56e246cb299`；相关 32 个 instrMCP 测试通过。
+- 最终 App 内容哈希：`853b8fc852a4382f0326116641a516b65b0ea02200d094bdf04e90e509060ec3`；包内 qdevbot 提交 `4ba2c7b3`；严格签名校验通过。
+- 最终 runtime：`qdevbot-runtime-darwin-arm64-py3.12.12-243a6d9686003f06`；归档哈希 `3844ff5da1fac61803b7215868429958d47bbfded4acb89b3e631da1ba2a5d8d`。
+- 自动测试：Resume、控制状态、前端附着、运行时更新和 build lock 相关 6 个文件、110 个测试全部通过。
+- Computer Use：真实旧 Project 的历史 Session Resume、刷新恢复、新建 Start Control 和两次安全停止均通过；最终保留在 AI_111 Project，无活动控制，`demo_gate.dac1 = 0`。
+- 仍未覆盖：20 次连续 consent 循环、真实硬件、另一台干净 Mac、真实 7–8 天持续运行；LONG-03 的 safety recovery 工作区修改继续暂缓。
