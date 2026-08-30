@@ -5725,6 +5725,7 @@ describe("DesktopAdapter", () => {
       "",
     ].join("\n"), "utf8");
     const imported = await adapter.handle(request("station.import", { sourcePath, name: "Ambiguous migration" }));
+    expect(imported.ok, JSON.stringify(imported)).toBe(true);
     const station = (imported.payload as any).station;
     const opened = await adapter.handle(request("station.assistant.import.open", { stationId: station.stationId }));
     let draft = (opened.payload as any).draft;
