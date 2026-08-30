@@ -738,6 +738,8 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     const unixServer = createServer(() => {});
     const unixSocketPath = join(canaryRoot, "oracle.sock");
     try {
+      // Add the exact AppContainer ACE before the escape-oracle junction exists.
+      if (this.platform === "win32") this.prepareWindowsRunRoot(assets, runtime, runHome);
       await listen(tcpServer, 0);
       if (this.platform !== "win32") await listen(unixServer, unixSocketPath);
       const address = tcpServer.address();
@@ -909,6 +911,61 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     return realpathSync(path);
   }
 
+  private sandboxEnvironment(runHome: string): NodeJS.ProcessEnv {
+    return {
+      HOME: runHome,
+      USERPROFILE: runHome,
+      TEMP: runHome,
+      TMP: runHome,
+      TMPDIR: runHome,
+      LANG: "C",
+      LC_ALL: "C",
+      PYTHONDONTWRITEBYTECODE: "1",
+      PYTHONNOUSERSITE: "1",
+      ...(this.platform === "win32" ? {
+        LOCALAPPDATA: process.env.LOCALAPPDATA,
+        SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
+        WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
+      } : {}),
+    };
+  }
+
+  private windowsSandboxArguments(
+    runtime: Omit<DesktopRuntimeFingerprint, "createdAt">,
+    runHome: string,
+    child: string[],
+  ): string[] {
+    return [
+      "--run-root", runHome,
+      "--runtime-root", runtime.python.prefixRealPath,
+      "--base-runtime-root", runtime.python.basePrefixRealPath,
+      "--timeout-ms", String(this.timeoutMs),
+      "--",
+      ...child,
+    ];
+  }
+
+  private prepareWindowsRunRoot(
+    assets: RunAssets,
+    runtime: Omit<DesktopRuntimeFingerprint, "createdAt">,
+    runHome: string,
+  ): void {
+    const result = spawnSync(assets.sandboxExecutablePath, this.windowsSandboxArguments(runtime, runHome, [
+      runtime.python.executableRealPath,
+      "-I", "-S", "-B", "-c", "pass",
+    ]), {
+      cwd: runHome,
+      env: this.sandboxEnvironment(runHome),
+      encoding: "utf8",
+      timeout: this.timeoutMs + 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    if (result.status !== 0 || result.signal !== null || result.error || result.stdout !== "" || result.stderr !== "") {
+      throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+    }
+  }
+
   private runSandbox(
     assets: RunAssets,
     runtime: Omit<DesktopRuntimeFingerprint, "createdAt">,
@@ -919,15 +976,10 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     outputMode: "protocol" | "silent-driver" = "protocol",
   ): Promise<string> {
     const args = this.platform === "win32"
-      ? [
-          "--run-root", runHome,
-          "--runtime-root", runtime.python.prefixRealPath,
-          "--base-runtime-root", runtime.python.basePrefixRealPath,
-          "--timeout-ms", String(this.timeoutMs),
-          "--",
+      ? this.windowsSandboxArguments(runtime, runHome, [
           runtime.python.executableRealPath,
           "-I", "-S", "-B", workerPath, requestPath,
-        ]
+        ])
       : [
           "-f", assets.profilePath,
           "-D", `PYTHON_REAL=${runtime.python.executableRealPath}`,
@@ -942,22 +994,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       const child = spawn(assets.sandboxExecutablePath, args, {
         shell: false,
         cwd: runHome,
-        env: {
-          HOME: runHome,
-          USERPROFILE: runHome,
-          TEMP: runHome,
-          TMP: runHome,
-          TMPDIR: runHome,
-          LANG: "C",
-          LC_ALL: "C",
-          PYTHONDONTWRITEBYTECODE: "1",
-          PYTHONNOUSERSITE: "1",
-          ...(this.platform === "win32" ? {
-            LOCALAPPDATA: process.env.LOCALAPPDATA,
-            SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
-            WINDIR: process.env.WINDIR ?? process.env.SystemRoot ?? process.env.SYSTEMROOT,
-          } : {}),
-        },
+        env: this.sandboxEnvironment(runHome),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
