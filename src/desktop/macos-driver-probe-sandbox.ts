@@ -407,8 +407,9 @@ export class DesktopDriverProbeSandboxError extends Error {
   constructor(
     readonly code: Exclude<DesktopStationDriverProbeFailureCode, "runtime-mismatch" | "revision-mismatch">,
     readonly phase: "preflight" | "static-inspection" | "candidate-execution" = "preflight",
+    readonly diagnostic?: string,
   ) {
-    super(code);
+    super(diagnostic ? `${code}:${diagnostic}` : code);
     this.name = "DesktopDriverProbeSandboxError";
   }
 }
@@ -797,10 +798,20 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
             "statDenied", "subprocessDenied", "symlinkEscapeDenied", "tcpBindDenied", "tcpConnectDenied", "ttyDenied",
             "udpSendDenied", "unixConnectDenied", "writeDenied",
           ];
+      const failedChecks = expectedKeys.filter((key) => (
+        key === "mode" ? result[key] !== "self-test" : result[key] !== true
+      ));
+      const expectedKeySet = new Set(expectedKeys);
+      const unexpectedKeyCount = Object.keys(result).filter((key) => !expectedKeySet.has(key)).length;
       if (
-        Object.keys(result).sort().join("\0") !== expectedKeys.sort().join("\0") || result.mode !== "self-test" ||
-        expectedKeys.filter((key) => key !== "mode").some((key) => result[key] !== true)
-      ) throw new DesktopDriverProbeSandboxError("sandbox-self-test-failed");
+        Object.keys(result).length !== expectedKeys.length || failedChecks.length > 0 || unexpectedKeyCount > 0
+      ) {
+        throw new DesktopDriverProbeSandboxError(
+          "sandbox-self-test-failed",
+          "preflight",
+          `failed=${failedChecks.join(",") || "none"};unexpected-key-count=${unexpectedKeyCount}`,
+        );
+      }
       const verifiedAt = this.now();
       if (!Number.isFinite(verifiedAt.valueOf())) throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
       return {
