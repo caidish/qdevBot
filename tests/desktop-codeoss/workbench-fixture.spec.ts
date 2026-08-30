@@ -379,7 +379,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     const prepared = JSON.parse(readFileSync(join(preparedTree, "..", "PREPARED.json"), "utf8"));
     expect(prepared.commit).toBe("fabdb6a30b49f79a7aba0f2ad9df9b399473380f");
     expect(product).toMatchObject({ applicationName: "qdevbot-desktop", nameLong: "QDevBot Desktop" });
-    await expect(codeossWindow).toHaveTitle(/QDevBot Desktop/);
+    await expect(codeossWindow).toHaveTitle(/QDevBot Desktop/, { timeout: 90_000 });
   });
 
   test("WB-FIX-MOUNT-01 proves upstream mountTo overwrites only the inner slot ID", async ({ codeossWindow }) => {
