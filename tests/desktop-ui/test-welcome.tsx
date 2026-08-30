@@ -417,7 +417,7 @@ describe("WEL: Welcome information architecture", () => {
     fireEvent.click(within(panel).getByTestId("station-peer-import"));
     fireEvent.click(within(panel).getByTestId("import-browse"));
     const input = (await within(panel).findByLabelText("Station file path")) as HTMLInputElement;
-    expect(input.value).toBe("/Users/scientist/stations/squid-lab/station.yaml");
+    await waitFor(() => expect(input.value).toBe("/Users/scientist/stations/squid-lab/station.yaml"));
 
     fireEvent.change(within(panel).getByLabelText("Import station name"), { target: { value: "Picked Station" } });
     fireEvent.click(within(panel).getByText("Import"));
