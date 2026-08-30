@@ -35,8 +35,9 @@ function envelope(correlationId: string, payload: unknown = {}): Record<string, 
 }
 
 describe("prepared Code OSS process identity", () => {
-  it("identifies the Windows extension host by its inherited ESM entrypoint", () => {
-    const environment = (entrypoint: string) => `SystemRoot=C:\\Windows\0VSCODE_ESM_ENTRYPOINT=${entrypoint}\0USERPROFILE=C:\\Users\\runner`;
+  const environment = (entrypoint: string) => `SystemRoot=C:\\Windows\0VSCODE_ESM_ENTRYPOINT=${entrypoint}\0USERPROFILE=C:\\Users\\runner`;
+
+  it("selects the root Windows extension host instead of descendants that inherited its environment", () => {
     const rows = [
       { pid: 10, ppid: 1, owner: "S-1-5-21-test", command: "QDevBot.exe" },
       { pid: 20, ppid: 10, owner: "S-1-5-21-test", command: "QDevBot.exe --type=renderer" },
@@ -52,6 +53,20 @@ describe("prepared Code OSS process identity", () => {
         ppid: 20,
         owner: "S-1-5-21-test",
         command: "QDevBot.exe --type=utility --utility-sub-type=node.mojom.NodeService",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+      {
+        pid: 50,
+        ppid: 42,
+        owner: "S-1-5-21-test",
+        command: "node.exe extension-worker.js",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+      {
+        pid: 51,
+        ppid: 50,
+        owner: "S-1-5-21-test",
+        command: "python.exe kernel.py",
         environment: environment("vs/workbench/api/node/extensionHostProcess"),
       },
       {
@@ -71,6 +86,36 @@ describe("prepared Code OSS process identity", () => {
     ];
 
     expect(selectPreparedExtensionHosts(rows, 10, "S-1-5-21-test", "win32").map((row) => row.pid)).toEqual([42]);
+  });
+
+  it("preserves independent Windows extension-host branches for the uniqueness check", () => {
+    const rows = [
+      { pid: 10, ppid: 1, owner: "S-1-5-21-test", command: "QDevBot.exe" },
+      { pid: 20, ppid: 10, owner: "S-1-5-21-test", command: "QDevBot.exe --type=renderer" },
+      {
+        pid: 42,
+        ppid: 20,
+        owner: "S-1-5-21-test",
+        command: "QDevBot.exe --type=utility",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+      {
+        pid: 44,
+        ppid: 20,
+        owner: "S-1-5-21-test",
+        command: "QDevBot.exe --type=utility",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+      {
+        pid: 50,
+        ppid: 42,
+        owner: "S-1-5-21-test",
+        command: "node.exe extension-worker.js",
+        environment: environment("vs/workbench/api/node/extensionHostProcess"),
+      },
+    ];
+
+    expect(selectPreparedExtensionHosts(rows, 10, "S-1-5-21-test", "win32").map((row) => row.pid)).toEqual([42, 44]);
   });
 });
 
