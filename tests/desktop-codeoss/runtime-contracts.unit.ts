@@ -120,6 +120,64 @@ describe("prepared Code OSS process identity", () => {
 });
 
 describe("prepared Code OSS executable bridge contracts", () => {
+  it("keeps a canceled extension dispatch pending for recovery rotation", async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectDispatch!: (error: Error) => void;
+      const logs: unknown[] = [];
+      const module = await bridgeModule();
+      const router = module.createQdevbotBridgeRouter({
+        randomBytes: () => new Uint8Array(32),
+        dispatch: () => new Promise((_resolve, reject) => { rejectDispatch = reject; }),
+        log: (record) => logs.push(record),
+      });
+      const handle = router.attach({ windowId: "window-a", deliver: () => {} });
+      const pending = handle.request(envelope("pending-canceled-dispatch"));
+      rejectDispatch(Object.assign(new Error("Canceled"), { name: "Canceled" }));
+      await Promise.resolve();
+
+      router.rotate("window-a", "extension-host-recovery");
+
+      await expect(pending).rejects.toMatchObject({ code: "STALE_BRIDGE_GENERATION" });
+      expect(logs.at(-1)).toMatchObject({
+        lifecycle: {
+          cause: "extension-host-recovery",
+          retired: { rejectedPendingCorrelationSha256: ["beff06de85e8fd2dbf4c653f62c95268146bbe7206af4653852defb4f6dcfc22"] },
+        },
+      });
+      await vi.runAllTimersAsync();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a canceled extension dispatch when no recovery rotation arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectDispatch!: (error: Error) => void;
+      const module = await bridgeModule();
+      const router = module.createQdevbotBridgeRouter({
+        randomBytes: () => new Uint8Array(32),
+        dispatch: () => new Promise((_resolve, reject) => { rejectDispatch = reject; }),
+        log: () => {},
+      });
+      const handle = router.attach({ windowId: "window-a", deliver: () => {} });
+      const canceled = Object.assign(new Error("Canceled"), { name: "Canceled" });
+      const pending = handle.request(envelope("bounded-canceled-dispatch"));
+      let settled = false;
+      void pending.then(() => { settled = true; }, () => { settled = true; });
+      rejectDispatch(canceled);
+      await Promise.resolve();
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).rejects.toBe(canceled);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("WB-BRIDGE-01 rotates a 256-bit host-only capability on reload, crash, and extension recovery", async () => {
     const generatedCapabilities = [0x11, 0x42, 0x73, 0xa4].map((value) => new Uint8Array(32).fill(value));
     let capabilityIndex = 0;

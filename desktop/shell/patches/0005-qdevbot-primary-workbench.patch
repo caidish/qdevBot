@@ -368,7 +368,7 @@
  	readonly _serviceBrand: undefined;
 --- /dev/null
 +++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotBridgeRouter.ts
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,209 @@
 +export type QdevbotBridgeRotationCause = 'reload' | 'webview-crash' | 'extension-host-recovery';
 +
 +export interface QdevbotBridgeRouterOptions {
@@ -391,6 +391,10 @@
 +
 +function codedError(code: string, message = code): Error & { code: string } {
 +	return Object.assign(new Error(message), { code });
++}
++
++function canceledDispatch(error: unknown): boolean {
++	return error instanceof Error && error.name === 'Canceled' && error.message === 'Canceled';
 +}
 +
 +function rotateRight(value: number, bits: number): number {
@@ -529,8 +533,13 @@
 +							if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 8 * 1024 * 1024) throw codedError('BRIDGE_RESPONSE_LIMIT');
 +							resolve(result);
 +						}, error => {
-+							attached.pending.delete(envelope.correlationId);
-+							reject(error);
++							const settle = () => {
++								if (windows.get(input.windowId) !== attached || !attached.pending.delete(envelope.correlationId)) return;
++								reject(error);
++							};
++							// RPC disposal precedes the extension-failure event; preserve cancellation for recovery rotation.
++							if (canceledDispatch(error)) setTimeout(settle, 5_000);
++							else settle();
 +						}).catch(reject);
 +					});
 +				},
