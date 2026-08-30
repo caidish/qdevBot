@@ -317,6 +317,7 @@ export function buildManagedRuntime(options = {}) {
       "pip", "install",
       "--python", join(venvRoot, "bin", "python"),
       "--link-mode", "copy",
+      "--no-cache",
       "--no-deps",
       instrmcpInstall,
       qmeasureInstall,
