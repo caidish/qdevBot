@@ -53,8 +53,12 @@ function Run([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][obje
 
 function RunOk([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][object[]]$CommandArgs) {
   $flat = FlatArgs $CommandArgs
-  & $Exe @flat *> $null
-  return $LASTEXITCODE -eq 0
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $Exe @flat > $null 2> $null
+    return $LASTEXITCODE -eq 0
+  } finally { $ErrorActionPreference = $previous }
 }
 
 function HashFile([string]$Path) {
@@ -85,8 +89,12 @@ function SetEnv([string]$Name, [string]$Value) {
 
 function TestL3Python([string]$PythonPath) {
   $probe = "from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; import qcodes; from qcodes.instrument_drivers.mock_instruments import MockDAC; print(FastMCP.__module__, JupyterMCPServer.__module__, qcodes.__version__, MockDAC.__name__)"
-  & $PythonPath -I -c $probe *> $null
-  return $LASTEXITCODE -eq 0
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $PythonPath -I -W ignore -c $probe > $null 2> $null
+    return $LASTEXITCODE -eq 0
+  } finally { $ErrorActionPreference = $previous }
 }
 
 function TestChromiumCache() {
