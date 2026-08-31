@@ -100,8 +100,12 @@ function TestL3Python([string]$PythonPath) {
 function TestChromiumCache() {
   if (-not $env:PLAYWRIGHT_BROWSERS_PATH -or -not (Test-Path -LiteralPath $env:PLAYWRIGHT_BROWSERS_PATH)) { return $false }
   $chrome = Get-ChildItem -LiteralPath $env:PLAYWRIGHT_BROWSERS_PATH -Directory -Filter "chromium-*" -ErrorAction SilentlyContinue |
-    ForEach-Object { Join-Path $_.FullName "chrome-win\chrome.exe" } |
-    Where-Object { Test-Path -LiteralPath $_ } |
+    ForEach-Object {
+      @(
+        (Join-Path $_.FullName "chrome-win\chrome.exe"),
+        (Join-Path $_.FullName "chrome-win64\chrome.exe")
+      )
+    } | Where-Object { Test-Path -LiteralPath $_ } |
     Select-Object -First 1
   return [bool]$chrome
 }
