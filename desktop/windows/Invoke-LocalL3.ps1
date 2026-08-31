@@ -130,6 +130,11 @@ Step "Initialize D: cache root" {
     New-Item -ItemType Directory -Force -Path (Join-Path $CacheRoot $child) | Out-Null
   }
   SetEnv "npm_config_cache" (Join-Path $CacheRoot "npm")
+  SetEnv "npm_config_prefer_offline" "true"
+  SetEnv "npm_config_fetch_retries" "5"
+  SetEnv "npm_config_fetch_retry_maxtimeout" "120000"
+  SetEnv "npm_config_fetch_retry_mintimeout" "10000"
+  SetEnv "npm_config_fetch_timeout" "300000"
   SetEnv "PIP_CACHE_DIR" (Join-Path $CacheRoot "pip")
   SetEnv "PLAYWRIGHT_BROWSERS_PATH" (Join-Path $CacheRoot "playwright")
   SetEnv "QDEVBOT_SHELL_CACHE" (Join-Path $CacheRoot "shell")
