@@ -407,7 +407,7 @@ async function run(): Promise<void> {
     pythonPath: PYTHON,
     runtimeRoot,
     startTimeoutMs: RUNTIME_START_TIMEOUT_MS,
-    testSafetyProviderPhaseTimeoutMs: 30_000,
+    testSafetyProviderPhaseTimeoutMs: 60_000,
   });
   const lifecycle = new DesktopLifecycleSupervisor(store, driver);
   const snapshot = registry.snapshot(store.projectPath, station.stationId, driver.getRuntimeIdentity());

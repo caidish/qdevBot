@@ -6130,7 +6130,7 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
       const driver = driverWithRegisteredSafetyProvider(
         provider,
         "snapshot-test-provider-barrier",
-        { testSafetyProviderPhaseTimeoutMs: 30_000 },
+        { testSafetyProviderPhaseTimeoutMs: 60_000 },
       );
       let settled = false;
       const observed = driver.requestEmergencyStop("snapshot-test-provider-barrier", {
@@ -6142,13 +6142,13 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
 
       await vi.advanceTimersByTimeAsync(5_000);
       expect(settled, "the fixture override must not alter the default 5-second deadline globally").toBe(false);
-      await vi.advanceTimersByTimeAsync(24_999);
+      await vi.advanceTimersByTimeAsync(54_999);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(settled).toBe(true);
       await expect(observed).resolves.toMatchObject({
         kind: "rejected",
-        error: expect.objectContaining({ message: expect.stringContaining("30000ms") }),
+        error: expect.objectContaining({ message: expect.stringContaining("60000ms") }),
       });
     } finally {
       vi.useRealTimers();

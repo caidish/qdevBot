@@ -125,6 +125,8 @@ const MEASUREIT_STOP_STATUS_CALL_LIMIT = 10;
 const MEASUREIT_STOP_CALL_TIMEOUT_MS = 5_000;
 const SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 5_000;
 const DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 30_000;
+// Fixtures may deliberately hold the simulator while exercising real write-rejection paths.
+const TEST_SAFETY_PROVIDER_PHASE_TIMEOUT_MAX_MS = 60_000;
 const DESKTOP_RUNTIME_DISTRIBUTIONS = desktopRuntimeDistributions();
 const SAFE_SNAPSHOT_ID = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const INSTRMCP_EXTENSION_MODULE = "instrmcp.servers.jupyter_qcodes.jupyter_mcp_extension";
@@ -2616,7 +2618,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         process.env.NODE_ENV !== "test"
         || !Number.isSafeInteger(options.testSafetyProviderPhaseTimeoutMs)
         || options.testSafetyProviderPhaseTimeoutMs < SAFETY_PROVIDER_PHASE_TIMEOUT_MS
-        || options.testSafetyProviderPhaseTimeoutMs > DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
+        || options.testSafetyProviderPhaseTimeoutMs > TEST_SAFETY_PROVIDER_PHASE_TIMEOUT_MAX_MS
       ) {
         throw new Error("The test safety-provider phase timeout override is unavailable or invalid.");
       }
