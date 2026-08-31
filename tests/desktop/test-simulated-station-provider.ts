@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +142,32 @@ describe("SimulatedStationProviderService", () => {
       operationId: "operation-1",
       readbacks: [{ instrument: "demo_gate", parameter: "dac1", value: 0 }],
     });
+  });
+
+  it("uses the injected simulator HTTP timeout without changing the default", async () => {
+    const { service } = setup();
+    const originalTimeout = AbortSignal.timeout;
+    const timeoutCalls: number[] = [];
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockImplementation((timeoutMs: number) => {
+      timeoutCalls.push(timeoutMs);
+      return originalTimeout.call(AbortSignal, timeoutMs);
+    });
+    try {
+      const defaultProvider = new DesktopSimulatedStationSafetyProvider(service);
+      await expect(defaultProvider.abort("operation-default-timeout-budget")).resolves.toMatchObject({
+        operationId: "operation-default-timeout-budget",
+        steps: [{ stepId: "simulator-abort", status: "completed" }],
+      });
+
+      const provider = new DesktopSimulatedStationSafetyProvider(service, 45_000);
+      await expect(provider.abort("operation-timeout-budget")).resolves.toMatchObject({
+        operationId: "operation-timeout-budget",
+        steps: [{ stepId: "simulator-abort", status: "completed" }],
+      });
+      expect(timeoutCalls).toEqual([5_000, 45_000]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it("refuses corrupted persisted state instead of resetting hardware state silently", () => {

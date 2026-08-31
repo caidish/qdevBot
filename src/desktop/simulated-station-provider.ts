@@ -74,6 +74,7 @@ const PROVIDER_PROTOCOL_SOURCE = JSON.stringify({
   preserveStateSupported: false,
   operationIdempotency: "persisted-result-by-kind-and-operation-id",
 });
+const SIMULATED_PROVIDER_HTTP_TIMEOUT_MS = 5_000;
 
 export const SIMULATED_STATION_PROVIDER_REVISION = createHash("sha256")
   .update(PROVIDER_PROTOCOL_SOURCE)
@@ -268,27 +269,31 @@ export class SimulatedStationProviderService {
     kind: "abort" | "finalize",
     operationId: string,
     preserveDeclaredState = false,
+    timeoutMs = SIMULATED_PROVIDER_HTTP_TIMEOUT_MS,
   ): Promise<SimulatedSafetyResult> {
     const endpoint = await this.start();
     const response = await fetch(`${endpoint.url}/v1/safety/${kind}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${endpoint.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ operationId, preserveDeclaredState }),
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await response.json() as SimulatedSafetyResult | { error?: string };
     if (!response.ok) throw new Error("error" in body && body.error ? body.error : `Simulated safety provider failed with HTTP ${response.status}.`);
     return body as SimulatedSafetyResult;
   }
 
-  async verifySafetyState(operationId?: string): Promise<SimulatedSafetyVerification> {
+  async verifySafetyState(
+    operationId?: string,
+    timeoutMs = SIMULATED_PROVIDER_HTTP_TIMEOUT_MS,
+  ): Promise<SimulatedSafetyVerification> {
     if (operationId !== undefined && !Object.values(this.state.operations).some((operation) => operation.operationId === operationId)) {
       throw new Error(`No simulated safety operation is recorded for operationId ${operationId}.`);
     }
     const endpoint = await this.start();
     const response = await fetch(`${endpoint.url}/v1/parameter/demo_gate/dac1`, {
       headers: { Authorization: `Bearer ${endpoint.token}` },
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await response.json() as { value?: unknown; error?: string };
     if (!response.ok || typeof body.value !== "number" || !Number.isFinite(body.value)) {
@@ -328,10 +333,13 @@ export class DesktopSimulatedStationSafetyProvider implements DesktopStationSafe
   readonly providerId = SIMULATED_STATION_PROVIDER_ID;
   readonly providerRevision = SIMULATED_STATION_PROVIDER_REVISION;
 
-  constructor(private readonly service: SimulatedStationProviderService) {}
+  constructor(
+    private readonly service: SimulatedStationProviderService,
+    private readonly requestTimeoutMs = SIMULATED_PROVIDER_HTTP_TIMEOUT_MS,
+  ) {}
 
   async checkHealth(_snapshotId: string, _allowIdentityQueries: boolean) {
-    const result = await this.service.verifySafetyState();
+    const result = await this.service.verifySafetyState(undefined, this.requestTimeoutMs);
     return {
       healthy: true,
       readbacks: [{
@@ -344,7 +352,7 @@ export class DesktopSimulatedStationSafetyProvider implements DesktopStationSafe
   }
 
   async abort(operationId: string) {
-    const result = await this.service.requestSafety("abort", operationId);
+    const result = await this.service.requestSafety("abort", operationId, false, this.requestTimeoutMs);
     return {
       operationId,
       steps: [{
@@ -356,7 +364,7 @@ export class DesktopSimulatedStationSafetyProvider implements DesktopStationSafe
   }
 
   async finalize(operationId: string, preserveDeclaredState: boolean) {
-    const result = await this.service.requestSafety("finalize", operationId, preserveDeclaredState);
+    const result = await this.service.requestSafety("finalize", operationId, preserveDeclaredState, this.requestTimeoutMs);
     return {
       operationId,
       steps: [{
@@ -368,7 +376,7 @@ export class DesktopSimulatedStationSafetyProvider implements DesktopStationSafe
   }
 
   async readFinal(operationId: string) {
-    const result = await this.service.verifySafetyState(operationId);
+    const result = await this.service.verifySafetyState(operationId, this.requestTimeoutMs);
     return {
       operationId,
       safe: true as const,

@@ -4841,7 +4841,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         snapshot.safetyProvider.providerRevision,
       ) && this.ownsStationSafetyProviderRegistry) {
         this.stationSafetyProviderRegistry.registerBundledSimulator(
-          new DesktopSimulatedStationSafetyProvider(await this.requireSimulatedProvider(snapshot)),
+          new DesktopSimulatedStationSafetyProvider(
+            await this.requireSimulatedProvider(snapshot),
+            this.safetyProviderPhaseTimeoutMs(descriptor),
+          ),
         );
       }
       const authority = createBundledSimulatorSafetyAuthority({
