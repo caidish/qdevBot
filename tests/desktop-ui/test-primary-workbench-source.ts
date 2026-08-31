@@ -664,10 +664,21 @@ describe("primary Workbench executable source architecture", () => {
     expect(clientImports).toContain("node:net");
     expect(clientImports).toContain("node:child_process");
     expect(literalStrings(client)).toContain("1.0.0");
-    expect(calls(client, "spawn"), "Electron main must own exactly one supervisor launch path").toHaveLength(1);
+    const spawnCalls = calls(client, "spawn");
+    expect(spawnCalls, "Electron main may launch only the supervisor and its attested Windows pipe proxy").toHaveLength(2);
+    const spawnLiteralSets = spawnCalls.map((call) => new Set(walk(call).flatMap((node) => (
+      ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? [node.text] : []
+    ))));
+    expect(spawnLiteralSets.filter((strings) => strings.has("--proxy-pipe")), "Windows pipe access must use the attested helper").toHaveLength(1);
+    expect(spawnLiteralSets.filter((strings) => strings.has("--mode") && strings.has("desktop-supervisor")), "Electron main must own exactly one supervisor launch path").toHaveLength(1);
+    expect(literalStrings(client)).toContain("qdevbot-windows-sandbox-host.exe");
     expect(calls(client, "createConnection")).toHaveLength(1);
-    expect(calls(client, "readFileSync"), "Electron main must attest the supervisor PID file before trusting the endpoint").toHaveLength(1);
-    expect(calls(client, "kill"), "Electron main must require the attested supervisor PID to be live").toHaveLength(1);
+    const readFileTargets = calls(client, "readFileSync").map((call) => call.arguments[0]?.getText(client));
+    expect(readFileTargets.filter((target) => target === "this.pidPath"), "Electron main must attest the supervisor PID file before trusting the endpoint").toHaveLength(1);
+    expect(readFileTargets.filter((target) => target === "attestationPath"), "Electron main must read the Windows proxy attestation once").toHaveLength(1);
+    expect(readFileTargets.filter((target) => target === "executable"), "Electron main must hash the Windows proxy executable once").toHaveLength(1);
+    const killExpressions = calls(client, "kill").map((call) => call.expression.getText(client));
+    expect(killExpressions.filter((target) => target === "process.kill"), "Electron main must require the attested supervisor PID to be live").toHaveLength(1);
     expect(calls(client, "write")).toHaveLength(1);
     const safetyClient = sourceFile(safetyClientPath).getFullText();
     expect(safetyClient).toContain("if (!current.projectId || !current.experimentId) await refresh();");
