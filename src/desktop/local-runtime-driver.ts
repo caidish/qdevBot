@@ -5388,6 +5388,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private async terminateCandidateChild(child: ChildProcess): Promise<void> {
+    const lifecycle = child.stdio.at(5) as Writable | null | undefined;
+    if (lifecycle && !lifecycle.destroyed) lifecycle.end();
+    if (await waitForClose(child, 500)) return;
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
     if (!await waitForClose(child, 1_000)) child.kill("SIGKILL");
     if (!await waitForClose(child, 2_000)) {

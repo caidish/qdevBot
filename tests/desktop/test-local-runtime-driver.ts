@@ -4154,6 +4154,9 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
           expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.consumptionLedgerPath)).toHaveLength(1);
           expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.attestationAuditPath)).toHaveLength(1);
           expect.soft(jsonLines<Record<string, unknown>>(fakeRuntime.requestLedgerPath)).toEqual([]);
+          expect.soft(firstSpawns).toEqual(expect.arrayContaining([
+            expect.objectContaining({ invocation: 1, phase: "lifecycle-closed" }),
+          ]));
         }
         expectBrokerUnavailable(driver, `${firstFailure} rollback`);
         await expectKernelUnavailable(driver, projectA, `${firstFailure} rollback`);
