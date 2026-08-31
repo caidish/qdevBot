@@ -139,8 +139,6 @@ Step "Initialize D: cache root" {
   SetEnv "PLAYWRIGHT_BROWSERS_PATH" (Join-Path $CacheRoot "playwright")
   SetEnv "QDEVBOT_SHELL_CACHE" (Join-Path $CacheRoot "shell")
   SetEnv "UV_CACHE_DIR" (Join-Path $CacheRoot "uv")
-  SetEnv "TEMP" (Join-Path $CacheRoot "tmp")
-  SetEnv "TMP" (Join-Path $CacheRoot "tmp")
 }
 
 $node = Tool @("node.exe", "node")

@@ -11,6 +11,7 @@ import {
   signWindowsApplication,
   signWindowsExecutable,
 } from "../../desktop/shell/windows-authenticode.mjs";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 import {
   buildWindowsInstaller,
   createWindowsInstallerManifest,
@@ -181,7 +182,13 @@ describe("Windows Authenticode release signing", () => {
     expect(() => verifyWindowsInstallerPayload(payload, manifest)).toThrow(/does not match/i);
 
     const linked = installerFixture();
-    symlinkSync(join(linked.appPath, "resources", "app", "main.js"), join(linked.appPath, "linked.js"));
+    const target = join(linked.appPath, "resources", "app", "main.js");
+    const path = join(linked.appPath, "linked.js");
+    if (!symlinksAllowed(linked.appPath)) {
+      expectSymlinkPlantingRefused(target, path);
+      return;
+    }
+    symlinkSync(target, path);
     expect(() => createWindowsInstallerManifest(linked)).toThrow(/symbolic link/i);
   });
 
