@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { createConnection, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   DesktopDriverProbeSandboxAttestation,
   DesktopInstalledPackageDriverAuthority,
@@ -468,6 +468,31 @@ function hashSafeFile(path: string, maxBytes: number, expectedOwner?: number): s
     before.mtimeMs !== after.mtimeMs || content.length !== before.size
   ) throw new DesktopDriverProbeSandboxError("sandbox-attestation-failed");
   return sha256Text(content);
+}
+
+function expectedBasePrefixRealPath(layout: ReturnType<typeof resolveSelectedPythonLayout>, pythonVersion: string): string {
+  const markerPath = join(layout.prefixRealPath, "pyvenv.cfg");
+  if (!existsSync(markerPath)) return layout.managedBasePrefixRealPath ?? layout.prefixRealPath;
+  const markerStatus = lstatSync(markerPath);
+  if (!markerStatus.isFile() || markerStatus.isSymbolicLink() || markerStatus.size > 64 * 1024) {
+    throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+  }
+  const markerValues = Object.fromEntries(readFileSync(markerPath, "utf8").split(/\r?\n/).flatMap((line) => {
+    const separator = line.indexOf("=");
+    return separator < 0 ? [] : [[line.slice(0, separator).trim().toLowerCase(), line.slice(separator + 1).trim()]];
+  }));
+  const markerVersion = markerValues.version ?? markerValues.version_info;
+  if (markerVersion !== pythonVersion) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+  if (layout.managedRelocatable) {
+    if (markerValues.relocatable?.toLowerCase() !== "true" || !layout.managedBasePrefixRealPath) {
+      throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+    }
+    return layout.managedBasePrefixRealPath;
+  }
+  const markerHome = markerValues.home;
+  if (!markerHome || !isAbsolute(markerHome)) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
+  const homeRealPath = realpathSync(markerHome);
+  return ["bin", "Scripts"].includes(basename(homeRealPath)) ? dirname(homeRealPath) : homeRealPath;
 }
 
 function writePrivateAsset(path: string, source: string): void {
@@ -1003,8 +1028,10 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
 
   private assertRuntime(runtime: Omit<DesktopRuntimeFingerprint, "createdAt">): void {
     let layout: ReturnType<typeof resolveSelectedPythonLayout>;
+    let expectedBasePrefix: string;
     try {
       layout = resolveSelectedPythonLayout(runtime.environment.pythonPath);
+      expectedBasePrefix = expectedBasePrefixRealPath(layout, runtime.python.version);
     } catch {
       throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
     }
@@ -1013,7 +1040,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     if (
       !SHA256_PATTERN.test(runtime.fingerprintHash) || layout.declaredRootRealPath !== environmentReal ||
       pythonReal !== runtime.python.executableRealPath || layout.prefixRealPath !== runtime.python.prefixRealPath ||
-      (layout.managedBasePrefixRealPath ?? layout.prefixRealPath) !== runtime.python.basePrefixRealPath ||
+      expectedBasePrefix !== runtime.python.basePrefixRealPath ||
       hashSafeFile(pythonReal, 256 * 1024 * 1024) !== runtime.python.executableSha256 ||
       !within(pythonReal, runtime.python.prefixRealPath) && !within(pythonReal, runtime.python.basePrefixRealPath) ||
       runtime.python.sitePackagesRealPaths.length === 0 ||

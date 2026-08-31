@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type {
   DesktopRuntimeFingerprint,
@@ -30,6 +30,7 @@ import {
 import {
   SIMULATED_STATION_DRIVER_SOURCE,
 } from "../../src/desktop/simulated-station-provider.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 const receiptAuthorities = new Map<string, DesktopStationProfileRevisionService>();
@@ -538,10 +539,18 @@ describe("DesktopStationRegistry driver probe evidence", () => {
     const { registry, root } = setup();
     const ready = persist(registry, observedEvidence());
     const replacement = join(root, "outside-driver.py");
+    const driverPath = ready.driverSources![0]!.path;
     writeFileSync(replacement, driverSource, "utf8");
-    unlinkSync(ready.driverSources![0]!.path);
-    if (kind === "symlink") symlinkSync(replacement, ready.driverSources![0]!.path);
-    else linkSync(replacement, ready.driverSources![0]!.path);
+    unlinkSync(driverPath);
+    if (kind === "symlink") {
+      if (!symlinksAllowed(dirname(driverPath))) {
+        expectSymlinkPlantingRefused(replacement, driverPath);
+        return;
+      }
+      symlinkSync(replacement, driverPath);
+    } else {
+      linkSync(replacement, driverPath);
+    }
 
     const reloaded = reopenRegistry(registry.registryPath).get(ready.stationId);
 
