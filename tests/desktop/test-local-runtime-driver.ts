@@ -65,8 +65,20 @@ import {
 } from "./fake-jupyter-runtime-support.js";
 import { writeFakeInterpreter } from "./fake-interpreter.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
+
+type SymlinkType = Parameters<typeof symlinkSync>[2];
+
+function plantSymlinkOrAssertRefused(target: string, path: string, type?: SymlinkType): boolean {
+  if (!symlinksAllowed(dirname(path), type)) {
+    expectSymlinkPlantingRefused(target, path, type);
+    return false;
+  }
+  symlinkSync(target, path, type);
+  return true;
+}
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -1588,11 +1600,19 @@ function cloneSnapshot(snapshot: DesktopStationSnapshot, snapshotId: string): De
   return cloned;
 }
 
+interface FrozenFileExchange {
+  supported: boolean;
+  finish: (allowEarlyRejection: boolean) => Promise<boolean>;
+}
+
 async function exchangeFrozenFileAfterValidatedRead(
   targetPath: string,
   replacement: Buffer,
   mode: "replace" | "symlink",
-): Promise<{ finish: (allowEarlyRejection: boolean) => Promise<boolean> }> {
+): Promise<FrozenFileExchange> {
+  if (process.platform === "win32") {
+    return { supported: false, finish: async () => false };
+  }
   const trustedBytes = readFileSync(targetPath);
   const replacementPath = join(dirname(targetPath), `.path-exchange-${mode}-${sha256(targetPath)}.replacement`);
   const completionPath = `${replacementPath}.complete`;
@@ -2093,13 +2113,15 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
 
     const external = join(symlinkRoot, "external-win32");
     renameSync(join(symlinked.sitePackages, "win32"), external);
-    symlinkSync(external, join(symlinked.sitePackages, "win32"), "dir");
-    expect(() => validateWindowsPywin32LaunchLayout(
-      symlinkRoot,
-      [symlinked.sitePackages],
-      symlinked.evidence,
-      "3.12.12",
-    )).toThrow(/symbolic/i);
+    const symlinkPath = join(symlinked.sitePackages, "win32");
+    if (plantSymlinkOrAssertRefused(external, symlinkPath, "dir")) {
+      expect(() => validateWindowsPywin32LaunchLayout(
+        symlinkRoot,
+        [symlinked.sitePackages],
+        symlinked.evidence,
+        "3.12.12",
+      )).toThrow(/symbolic/i);
+    }
 
     rmSync(join(missing.sitePackages, "Pythonwin"), { recursive: true });
     expect(() => validateWindowsPywin32LaunchLayout(
@@ -2392,11 +2414,11 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     DesktopProjectStore.create(projectA, "Workspace A");
     DesktopProjectStore.create(projectB, "Workspace B");
     const projectAlias = join(root, "project-a-alias");
-    symlinkSync(projectA, projectAlias);
+    const projectAliasAvailable = plantSymlinkOrAssertRefused(projectA, projectAlias);
     const sharedRuntimeRoot = join(root, "shared-runtime");
     const otherRuntimeRoot = join(root, "other-runtime");
     const cases = [
-      { requestedProjectPath: projectAlias, canonicalProjectPath: projectA, runtimeRoot: sharedRuntimeRoot },
+      ...(projectAliasAvailable ? [{ requestedProjectPath: projectAlias, canonicalProjectPath: projectA, runtimeRoot: sharedRuntimeRoot }] : []),
       { requestedProjectPath: projectB, canonicalProjectPath: projectB, runtimeRoot: sharedRuntimeRoot },
       { requestedProjectPath: projectA, canonicalProjectPath: projectA, runtimeRoot: otherRuntimeRoot },
     ].map(({ requestedProjectPath, canonicalProjectPath, runtimeRoot }) => {
@@ -2544,11 +2566,14 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const exactWorkspacePath = realpathSync(record.expectedWorkspacePath);
       const exactSettingsPath = realpathSync(record.expectedSettingsPath);
       const exactDocManagerSettingsPath = realpathSync(record.expectedDocManagerSettingsPath);
+      const homeRealPath = realpathSync(homedir());
       expect(pathIsAtOrWithin(exactRuntimePath, exactRuntimeRoot)).toBe(true);
       expect(pathIsAtOrWithin(exactWorkspacePath, exactRuntimePath)).toBe(true);
       expect(pathIsAtOrWithin(exactSettingsPath, exactRuntimePath)).toBe(true);
-      expect(pathIsAtOrWithin(exactWorkspacePath, realpathSync(homedir()))).toBe(false);
-      expect(pathIsAtOrWithin(exactSettingsPath, realpathSync(homedir()))).toBe(false);
+      if (!pathIsAtOrWithin(realpathSync(tmpdir()), homeRealPath)) {
+        expect(pathIsAtOrWithin(exactWorkspacePath, homeRealPath)).toBe(false);
+        expect(pathIsAtOrWithin(exactSettingsPath, homeRealPath)).toBe(false);
+      }
       expect(exactWorkspacePath).not.toBe(exactGlobalWorkspacePath);
       let component = exactRuntimePath;
       for (const segment of relative(exactRuntimePath, exactWorkspacePath).split(sep).filter(Boolean)) {
@@ -2614,12 +2639,13 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
             };
           })
         : undefined;
-      if (unsafe.link === "runtime") {
-        symlinkSync(unsafe.targetPath, expectedRuntimePath);
-      } else {
+      const unsafeLinkPath = unsafe.link === "runtime"
+        ? expectedRuntimePath
+        : unsafe.link === "workspace" ? expectedWorkspacePath : expectedSettingsPath;
+      if (unsafe.link !== "runtime") {
         mkdirSync(expectedRuntimePath, { recursive: true });
-        symlinkSync(unsafe.targetPath, unsafe.link === "workspace" ? expectedWorkspacePath : expectedSettingsPath);
       }
+      if (!plantSymlinkOrAssertRefused(unsafe.targetPath, unsafeLinkPath)) continue;
       const { driver, internals } = fakeProjectServerHarness(
         projectPath,
         runtimeRoot,
@@ -3361,26 +3387,24 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         symlinkPath = jupyterPath;
         targetPath = join(targetRoot, "jupyter-path-target");
         mkdirSync(targetPath, { mode: 0o700 });
-        symlinkSync(targetPath, symlinkPath);
       } else if (symlinkLevel === "kernels-directory") {
         mkdirSync(jupyterPath, { mode: 0o700 });
         symlinkPath = kernelsPath;
         targetPath = join(targetRoot, "kernels-target");
         mkdirSync(targetPath, { mode: 0o700 });
-        symlinkSync(targetPath, symlinkPath);
       } else if (symlinkLevel === "analysis-directory") {
         mkdirSync(kernelsPath, { recursive: true, mode: 0o700 });
         symlinkPath = analysisPath;
         targetPath = join(targetRoot, "analysis-target");
         mkdirSync(targetPath, { mode: 0o700 });
-        symlinkSync(targetPath, symlinkPath);
       } else {
         mkdirSync(analysisPath, { recursive: true, mode: 0o700 });
         targetPath = join(targetRoot, "kernel-target.json");
         writeFileSync(targetPath, `${targetLocation} kernel target remains exact\n`, { mode: 0o600 });
         symlinkPath = kernelJsonPath;
-        symlinkSync(targetPath, symlinkPath);
       }
+      const symlinkType = symlinkLevel === "kernel-json" ? undefined : "dir";
+      if (!plantSymlinkOrAssertRefused(targetPath, symlinkPath, symlinkType)) return;
       const runtimeABefore = exactFilesystemManifest(runtimeA);
       const outsideBefore = exactFilesystemManifest(outside);
       const targetBefore = exactFilesystemManifest(targetPath);
@@ -3707,8 +3731,12 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         expect.soft(lstatSync(workspacePath).isDirectory() && !lstatSync(workspacePath).isSymbolicLink()).toBe(true);
         expect.soft(pathIsAtOrWithin(realpathSync(runtimePath), realpathSync(runtimeRoot))).toBe(true);
         expect.soft(pathIsAtOrWithin(realpathSync(workspacePath), realpathSync(runtimePath))).toBe(true);
-        expect.soft(pathIsAtOrWithin(realpathSync(workspacePath), realpathSync(homedir()))).toBe(false);
-        expect.soft(pathIsAtOrWithin(realpathSync(workspacePath), join(realpathSync(homedir()), ".jupyter"))).toBe(false);
+        const homeRealPath = realpathSync(homedir());
+        const workspaceRealPath = realpathSync(workspacePath);
+        if (!pathIsAtOrWithin(realpathSync(tmpdir()), homeRealPath)) {
+          expect.soft(pathIsAtOrWithin(workspaceRealPath, homeRealPath)).toBe(false);
+        }
+        expect.soft(pathIsAtOrWithin(workspaceRealPath, join(homeRealPath, ".jupyter"))).toBe(false);
         const broker = driver.getDeviceWriteBroker();
         expect.soft(pathIsAtOrWithin(broker.ledgerPath, join(realpathSync(projectPath), ".qdevbot"))).toBe(true);
       } finally {
@@ -4726,7 +4754,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const target = join(root, "driver-target.py");
     writeFileSync(target, SIMULATED_STATION_DRIVER_SOURCE);
     rmSync(snapshot.driverSources[0].path);
-    symlinkSync(target, snapshot.driverSources[0].path);
+    if (!plantSymlinkOrAssertRefused(target, snapshot.driverSources[0].path)) return;
 
     expect(() => captureFrozenStationExecutionPayload(snapshot)).toThrow();
   });
@@ -5285,6 +5313,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const issueReplacement = structuredClone(issueRuntime.descriptor);
     issueReplacement.safetyProvider.finalizationSummary += " replaced after validation";
     const issueExchange = await exchangeDescriptorAfterValidatedRead(issueRuntime.snapshot, issueReplacement, "replace");
+    if (!issueExchange.supported) {
+      expect(process.platform).toBe("win32");
+      return;
+    }
     let issueError: unknown;
     try {
       issueRuntime.driver.issueIdentityQueryConsentReceipt(issueRuntime.scope);
@@ -5305,6 +5337,10 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const checkReplacement = structuredClone(checkRuntime.descriptor);
     checkReplacement.safetyProvider.finalizationSummary += " symlinked after validation";
     const checkExchange = await exchangeDescriptorAfterValidatedRead(checkRuntime.snapshot, checkReplacement, "symlink");
+    if (!checkExchange.supported) {
+      expect(process.platform).toBe("win32");
+      return;
+    }
     let checkError: unknown;
     let health: Awaited<ReturnType<LocalDesktopRuntimeDriver["checkStation"]>> | undefined;
     try {
@@ -6813,7 +6849,7 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
       const outsidePath = join(projectPath, `outside-${target}`);
       writeFileSync(outsidePath, readFileSync(path));
       rmSync(path);
-      symlinkSync(outsidePath, path);
+      if (!plantSymlinkOrAssertRefused(outsidePath, path)) return;
 
       await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
         operationId: `operation-symlink-${target}`,
@@ -6881,7 +6917,7 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
     const snapshotRoot = dirname(snapshot.manifestPath);
     const movedRoot = join(projectPath, "outside-snapshot-component");
     renameSync(snapshotRoot, movedRoot);
-    symlinkSync(movedRoot, snapshotRoot);
+    if (!plantSymlinkOrAssertRefused(movedRoot, snapshotRoot, "dir")) return;
 
     await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
       operationId: "operation-symlink-component",
@@ -6914,6 +6950,10 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
             ? Buffer.from(JSON.stringify(descriptor))
             : Buffer.from(`${readFileSync(targetPath, "utf8")}\n# attacker driver replacement\n`);
       const exchange = await exchangeFrozenFileAfterValidatedRead(targetPath, replacement, mode);
+      if (!exchange.supported) {
+        expect(process.platform).toBe("win32");
+        return;
+      }
       let error: unknown;
       try {
         await driver.requestEmergencyStop(snapshot.snapshotId, {

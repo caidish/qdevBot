@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,8 +12,9 @@ import {
   runtimeFingerprintProbeTimeoutMs,
   runtimeMetadataProbeTimeoutMs,
 } from "../../src/desktop/runtime-environment-service.js";
+import { desktopRuntimeDistributions } from "../../src/desktop/runtime-packages.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
-import { expectPrivateMode } from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 /**
  * Builds the layout the host platform actually uses. POSIX puts the interpreter
@@ -645,6 +646,19 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
     ].join("\n"), environmentPath], { encoding: "utf8" }).trim();
   }
 
+  function copyRuntimeImportPackage(sitePath: string, importName: string): void {
+    const sourcePath = JSON.parse(execFileSync(realInstrMcpPython, ["-I", "-B", "-c", [
+      "import importlib.util, json, pathlib, sys",
+      "spec = importlib.util.find_spec(sys.argv[1])",
+      "if spec is None or spec.origin is None: raise SystemExit(1)",
+      "path = pathlib.Path(spec.submodule_search_locations[0] if spec.submodule_search_locations else spec.origin).resolve()",
+      "print(json.dumps(str(path)))",
+    ].join("\n"), importName], { encoding: "utf8" }).trim()) as string;
+    const targetPath = join(sitePath, basename(sourcePath));
+    rmSync(targetPath, { recursive: true, force: true });
+    cpSync(sourcePath, targetPath, { recursive: true, dereference: false });
+  }
+
   function writeSyntheticDistribution(sitePath: string): void {
     const packagePath = join(sitePath, "mutationpkg");
     const distInfoPath = join(sitePath, "mutationpkg-1.0.dist-info");
@@ -664,6 +678,47 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
       recordLine("mutationpkg-1.0.dist-info/METADATA", metadataPath),
       "mutationpkg-1.0.dist-info/RECORD,,",
     ].join("\n") + "\n", "utf8");
+  }
+
+  function writeSyntheticRuntimeDistribution(sitePath: string, name: string, version: string): void {
+    const moduleName = name.replace(/[-.]+/g, "_");
+    const packagePath = join(sitePath, moduleName);
+    const distInfoPath = join(sitePath, `${name}-${version}.dist-info`);
+    mkdirSync(packagePath, { recursive: true });
+    mkdirSync(distInfoPath, { recursive: true });
+    const files: Array<[string, string]> = [];
+    const addFile = (relativePath: string, content: string): void => {
+      const path = join(sitePath, ...relativePath.split("/"));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content, "utf8");
+      files.push([relativePath, path]);
+    };
+    addFile(`${moduleName}/__init__.py`, `__version__ = ${JSON.stringify(version)}\n`);
+    if (name === "qcodes") {
+      addFile("qcodes/dist/schemas/station-template.schema.json", "{}\n");
+    }
+    addFile(`${name}-${version}.dist-info/METADATA`, `Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n`);
+    const recordPath = join(distInfoPath, "RECORD");
+    const recordLines = files.map(([relativePath, path]) => {
+      const content = readFileSync(path);
+      return `${relativePath},sha256=${createHash("sha256").update(content).digest("base64url")},${content.length}`;
+    });
+    recordLines.push(`${name}-${version}.dist-info/RECORD,,`);
+    writeFileSync(recordPath, `${recordLines.join("\n")}\n`, "utf8");
+  }
+
+  function writeSyntheticRuntimeDistributions(sitePath: string): void {
+    const versions: Record<string, string> = {
+      ipykernel: "1.0.0",
+      instrmcp: "1.0.0",
+      jupyterlab: "4.5.6",
+      qcodes: "0.56.0",
+      qmeasure: "1.0.0",
+      pywin32: "311",
+    };
+    for (const name of desktopRuntimeDistributions()) {
+      writeSyntheticRuntimeDistribution(sitePath, name, versions[name] ?? "1.0.0");
+    }
   }
 
   function writeSyntheticEditableDistribution(sitePath: string, sourceRoot: string): void {
@@ -727,17 +782,21 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
       const fakeEnvironment = join(root, "fake-symlink");
       const fakePythonPath = pythonForEnvironment(fakeEnvironment, "venv");
       mkdirSync(dirname(fakePythonPath), { recursive: true });
-      symlinkSync(realpathSync(realInstrMcpPython), fakePythonPath);
-      const fakeService = new DesktopRuntimeEnvironmentService({
-        configDirectory: join(root, "fake-config"),
-        managedEnvironmentPath: join(root, "fake-managed"),
-        processEnvironment: {},
-        condaEnvironmentRunner: () => [],
-      });
-      expect(fakeService.probe("venv", fakeEnvironment)).toMatchObject({
-        status: "incompatible",
-        issues: ["Runtime probe failed in the selected environment."],
-      });
+      if (symlinksAllowed(dirname(fakePythonPath))) {
+        symlinkSync(realpathSync(realInstrMcpPython), fakePythonPath);
+        const fakeService = new DesktopRuntimeEnvironmentService({
+          configDirectory: join(root, "fake-config"),
+          managedEnvironmentPath: join(root, "fake-managed"),
+          processEnvironment: {},
+          condaEnvironmentRunner: () => [],
+        });
+        expect(fakeService.probe("venv", fakeEnvironment)).toMatchObject({
+          status: "incompatible",
+          issues: ["Runtime probe failed in the selected environment."],
+        });
+      } else {
+        expectSymlinkPlantingRefused(realpathSync(realInstrMcpPython), fakePythonPath);
+      }
 
       for (const [name, copy] of [["linked", false], ["copied", true]] as const) {
         const environmentPath = join(root, name);
@@ -757,6 +816,12 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
           processEnvironment: { VIRTUAL_ENV: environmentPath },
           condaEnvironmentRunner: () => [],
         });
+        const inheritedProbe = service.probe("venv", environmentPath);
+        if (inheritedProbe.status !== "ready") {
+          copyRuntimeImportPackage(sitePath, "packaging");
+          writeSyntheticRuntimeDistributions(sitePath);
+          expect(service.probe("venv", environmentPath)).toMatchObject({ status: "ready" });
+        }
         service.select("venv", environmentPath);
         const dependencies = copy ? ["editpkg==1.0", "mutationpkg==1.0"] : ["qcodes==0.56.0"];
         const first = service.fingerprint(dependencies);
