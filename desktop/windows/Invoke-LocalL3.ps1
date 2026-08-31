@@ -33,14 +33,27 @@ function Tool([string[]]$Names) {
   throw "Required command is not available: $($Names -join ', ')"
 }
 
-function Run([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][string[]]$CommandArgs) {
-  Write-Host "+ $Exe $($CommandArgs -join ' ')"
-  & $Exe @CommandArgs
-  if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($CommandArgs -join ' ')" }
+function FlatArgs([object[]]$Items) {
+  $flat = @()
+  foreach ($item in $Items) {
+    if ($null -eq $item) { continue }
+    if ($item -is [System.Array] -and -not ($item -is [string])) {
+      foreach ($inner in $item) { if ($null -ne $inner) { $flat += [string]$inner } }
+    } else { $flat += [string]$item }
+  }
+  return [string[]]$flat
 }
 
-function RunOk([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][string[]]$CommandArgs) {
-  & $Exe @CommandArgs *> $null
+function Run([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][object[]]$CommandArgs) {
+  $flat = FlatArgs $CommandArgs
+  Write-Host "+ $Exe $($flat -join ' ')"
+  & $Exe @flat
+  if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($flat -join ' ')" }
+}
+
+function RunOk([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][object[]]$CommandArgs) {
+  $flat = FlatArgs $CommandArgs
+  & $Exe @flat *> $null
   return $LASTEXITCODE -eq 0
 }
 
