@@ -222,6 +222,31 @@ describe("DesktopInstalledPackageDriverService", () => {
     expect(existsSync(startupMarker)).toBe(false);
   });
 
+  it.skipIf(!process.env.QDEVBOT_TEST_PYTHON || !existsSync(pythonPath))("resolves the real installed QCoDeS MockDAC authority without importing it", () => {
+    const probed = JSON.parse(execFileSync(pythonPath, ["-c", [
+      "import importlib.metadata as metadata, json, pathlib, sysconfig",
+      "paths = sorted({str(pathlib.Path(sysconfig.get_path(name)).resolve()) for name in ('purelib', 'platlib') if sysconfig.get_path(name) and pathlib.Path(sysconfig.get_path(name)).is_dir()})",
+      "print(json.dumps({'qcodes': metadata.version('qcodes'), 'sitePackages': paths}, sort_keys=True))",
+    ].join("\n")], { encoding: "utf8" })) as { qcodes: string; sitePackages: string[] };
+    expect(probed.qcodes).toBe("0.56.0");
+    expect(probed.sitePackages.length).toBeGreaterThan(0);
+
+    const inspected = inspectInstalledPackageDriverWithoutImport(
+      pythonPath,
+      probed.sitePackages,
+      importedDriverType,
+    );
+
+    expect(inspected).toMatchObject({
+      distribution: "qcodes",
+      version: "0.56.0",
+      moduleName: "qcodes.instrument_drivers.mock_instruments",
+      className: "MockDAC",
+      moduleRelativePath: "qcodes/instrument_drivers/mock_instruments/__init__.py",
+    });
+    expect(inspected.source).toContain("class MockDAC");
+  }, 120_000);
+
   it("rejects duplicate distribution ownership and caller-supplied symlink package roots", () => {
     const { root, python, sitePackages } = syntheticSitePackages("qdevbot-package-owner-");
     const packageRoot = join(sitePackages, "qdevbot_owner_fixture");

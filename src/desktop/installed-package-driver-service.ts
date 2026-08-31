@@ -59,6 +59,17 @@ function canonicalDistribution(value: string): string {
   return value.toLowerCase().replace(/[-_.]+/g, "-");
 }
 
+function inspectionFailureDiagnostic(error: unknown): string | null {
+  if (process.env.NODE_ENV !== "test" || !error || typeof error !== "object") return null;
+  const details = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
+  const text = [details.stderr, details.stdout, details.message]
+    .map((value) => Buffer.isBuffer(value) ? value.toString("utf8") : typeof value === "string" ? value : "")
+    .join("\n")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text ? text.slice(0, 800) : null;
+}
+
 function exactKeys(value: Record<string, unknown>, expected: string[], label: string): void {
   const actual = Object.keys(value).sort();
   const canonical = [...expected].sort();
@@ -140,14 +151,15 @@ export function inspectInstalledPackageDriverWithoutImport(
     "module_path = '/'.join(parts[:-1])",
     "candidate_names = {module_path + '.py', module_path + '/__init__.py'}",
     "owners = []",
-    "for distribution in metadata.distributions():",
-    "    matches = [item for item in (distribution.files or []) if item.as_posix() in candidate_names]",
-    "    if len(matches) == 1:",
-    "        owners.append((distribution, matches[0]))",
-    "    elif len(matches) > 1:",
-    "        raise ValueError('ambiguous module layout')",
+    "for package_path in environment_package_paths:",
+    "    for distribution in metadata.distributions(path=[str(package_path)]):",
+    "        matches = [item for item in (distribution.files or []) if item.as_posix() in candidate_names]",
+    "        if len(matches) == 1:",
+    "            owners.append((package_path, distribution, matches[0]))",
+    "        elif len(matches) > 1:",
+    "            raise ValueError('ambiguous module layout')",
     "if len(owners) != 1: raise ValueError('module must have one owning distribution')",
-    "distribution, relative_item = owners[0]",
+    "package_root, distribution, relative_item = owners[0]",
     "distribution_name = re.sub(r'[-_.]+', '-', distribution.metadata['Name'].lower())",
     "if re.fullmatch(r'[a-z0-9][a-z0-9.-]{0,127}', distribution_name) is None: raise ValueError('invalid distribution name')",
     "source_path = pathlib.Path(distribution.locate_file(relative_item))",
@@ -156,10 +168,9 @@ export function inspectInstalledPackageDriverWithoutImport(
     "raw_metadata_path = pathlib.Path(getattr(distribution, '_path'))",
     "metadata_path = raw_metadata_path.resolve(strict=True)",
     "if raw_metadata_path != metadata_path or raw_metadata_path.is_symlink(): raise ValueError('unsafe distribution metadata path')",
-    "owning_package_roots = [root for root in environment_package_paths if metadata_path.is_relative_to(root)]",
-    "if len(owning_package_roots) != 1: raise ValueError('distribution metadata escapes selected runtime')",
-    "package_root = owning_package_roots[0]",
-    "root = metadata_path.parent",
+    "if not metadata_path.is_relative_to(package_root): raise ValueError('distribution metadata escapes selected runtime')",
+    "root = pathlib.Path(distribution.locate_file('')).resolve(strict=True)",
+    "if root != package_root: raise ValueError('distribution base escapes selected runtime')",
     "try: relative_resolved = resolved_path.relative_to(root)",
     "except ValueError: raise ValueError('module escapes distribution root')",
     "for guarded_path in (metadata_path, resolved_path):",
@@ -211,8 +222,13 @@ export function inspectInstalledPackageDriverWithoutImport(
       env: { ...platformSystemEnvironment(), PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
-  } catch {
-    throw new Error("Installed package driver could not be resolved without importing package code.");
+  } catch (error) {
+    const diagnostic = inspectionFailureDiagnostic(error);
+    throw new Error(
+      diagnostic
+        ? `Installed package driver could not be resolved without importing package code: ${diagnostic}`
+        : "Installed package driver could not be resolved without importing package code.",
+    );
   }
   try {
     return JSON.parse(output) as InstalledPackageInspection;
