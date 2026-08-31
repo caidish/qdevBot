@@ -18,6 +18,13 @@ export type WindowsProcessPerformanceRow = WindowsProcessRow & {
   workingSetBytes: number;
   privateBytes: number;
 };
+type WindowsProcessDetailRow = {
+  pid: number;
+  environment: string | null;
+  error: string | null;
+  sid: string;
+  sidError: string | null;
+};
 
 let compiledEnvironmentReader: string | null = null;
 
@@ -155,11 +162,10 @@ export function windowsProcessTable(): WindowsProcessRow[] {
     "$observerPid = [int]$PID",
     "$rows = foreach ($process in Get-CimInstance Win32_Process) {",
     "  if ([int]$process.ProcessId -eq $observerPid) { continue }",
-    "  $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
-    "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = [string]$owner.Sid; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath }",
+    "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = ''; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath }",
     "}",
     "ConvertTo-Json -InputObject @($rows) -Compress -Depth 3",
-  ].join("\n"), {}, 60_000);
+  ].join("\n"), {}, 30_000);
   const parsed: unknown = JSON.parse(output || "[]");
   if (!Array.isArray(parsed)) throw new Error("Windows process inventory is not an array.");
   return parsed.map((row) => {
@@ -174,6 +180,37 @@ export function windowsProcessTable(): WindowsProcessRow[] {
       executable: typeof value.executable === "string" ? value.executable : "",
     };
   });
+}
+
+function readWindowsProcessDetails(targets: WindowsProcessRow[]): Map<number, WindowsProcessDetailRow> {
+  const output = execFileSync(environmentReader(), targets.map((row) => String(row.pid)), {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 60_000,
+  }).trim();
+  const parsed: unknown = JSON.parse(output || "[]");
+  if (!Array.isArray(parsed)) throw new Error("Windows process detail reader returned an invalid result.");
+  const rows = new Map<number, WindowsProcessDetailRow>();
+  for (const item of parsed) {
+    if (!item || typeof item !== "object") throw new Error("Windows process detail reader returned an invalid row.");
+    const value = item as Record<string, unknown>;
+    if (!Number.isSafeInteger(value.pid)) throw new Error("Windows process detail reader returned an invalid PID.");
+    rows.set(value.pid as number, {
+      pid: value.pid as number,
+      environment: typeof value.environment === "string" ? value.environment : null,
+      error: typeof value.error === "string" ? value.error : null,
+      sid: typeof value.sid === "string" ? value.sid : "",
+      sidError: typeof value.sidError === "string" ? value.sidError : null,
+    });
+  }
+  return rows;
+}
+
+export function windowsProcessOwnerSid(pid: number): string {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  const details = readWindowsProcessDetails([{ pid, ppid: 0, sid: "", command: "", executable: "" }]).get(pid);
+  if (!details?.sid) throw new Error(`Could not read live Windows process ${pid} owner SID: ${details?.sidError ?? "missing evidence"}`);
+  return details.sid;
 }
 
 export function windowsDescendantProcesses(rootPid: number): WindowsProcessRow[] {
@@ -192,24 +229,9 @@ export function windowsDescendantProcesses(rootPid: number): WindowsProcessRow[]
 
 export function windowsProcessSecurityInventory(rootPid: number): WindowsProcessSecurityRow[] {
   const rows = windowsDescendantProcesses(rootPid);
-  const environments = new Map<number, { environment: string | null; error: string | null }>();
+  const environments = new Map<number, WindowsProcessDetailRow>();
   const readEnvironments = (targets: WindowsProcessRow[]): void => {
-    const output = execFileSync(environmentReader(), targets.map((row) => String(row.pid)), {
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 60_000,
-    }).trim();
-    const parsed: unknown = JSON.parse(output || "[]");
-    if (!Array.isArray(parsed)) throw new Error("Windows process environment reader returned an invalid result.");
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") throw new Error("Windows process environment reader returned an invalid row.");
-      const value = item as Record<string, unknown>;
-      if (!Number.isSafeInteger(value.pid)) throw new Error("Windows process environment reader returned an invalid PID.");
-      environments.set(value.pid as number, {
-        environment: typeof value.environment === "string" ? value.environment : null,
-        error: typeof value.error === "string" ? value.error : null,
-      });
-    }
+    for (const [pid, evidence] of readWindowsProcessDetails(targets)) environments.set(pid, evidence);
   };
   const matchingLiveRows = (): Map<number, WindowsProcessRow> => {
     const current = new Map(windowsProcessTable().map((row) => [row.pid, row]));
@@ -236,7 +258,8 @@ export function windowsProcessSecurityInventory(rootPid: number): WindowsProcess
   return rows.flatMap((row) => {
     const evidence = environments.get(row.pid);
     if (evidence?.environment !== null && evidence?.environment !== undefined) {
-      return [{ ...row, environment: evidence.environment }];
+      if (!evidence.sid) throw new Error(`Could not read live Windows process ${row.pid} owner SID: ${evidence.sidError ?? "missing evidence"}`);
+      return [{ ...row, sid: evidence.sid, environment: evidence.environment }];
     }
     if (!stillLive.has(row.pid)) return [];
     throw new Error(`Could not read live Windows process ${row.pid} environment: ${evidence?.error ?? "missing evidence"}`);
@@ -250,9 +273,8 @@ export function windowsProcessPerformanceTable(): WindowsProcessPerformanceRow[]
     "$performance = @{}",
     "foreach ($item in Get-CimInstance Win32_PerfFormattedData_PerfProc_Process) { $performance[[int]$item.IDProcess] = $item }",
     "$rows = foreach ($process in Get-CimInstance Win32_Process) {",
-    "  $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
     "  $sample = $performance[[int]$process.ProcessId]",
-    "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = [string]$owner.Sid; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath; cpu = [double]$sample.PercentProcessorTime; workingSetBytes = [double]$sample.WorkingSet; privateBytes = [double]$sample.PrivateBytes }",
+    "  [pscustomobject]@{ pid = [int]$process.ProcessId; ppid = [int]$process.ParentProcessId; sid = ''; command = [string]$process.CommandLine; executable = [string]$process.ExecutablePath; cpu = [double]$sample.PercentProcessorTime; workingSetBytes = [double]$sample.WorkingSet; privateBytes = [double]$sample.PrivateBytes }",
     "}",
     "ConvertTo-Json -InputObject @($rows) -Compress -Depth 3",
   ].join("\n"), {}, 60_000);

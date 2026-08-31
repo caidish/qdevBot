@@ -11,6 +11,7 @@ import { type PreparedStamp, verifyPreparedCompiledOutputs } from "./prepared-in
 import { fileURLToPath } from "node:url";
 import {
   windowsCurrentUserSid,
+  windowsProcessOwnerSid,
   windowsProcessSecurityInventory,
   windowsProcessTable,
 } from "../../desktop-release/support/windows-shell.js";
@@ -205,12 +206,16 @@ async function stopPreparedSupervisor(tree: string, home: string): Promise<void>
   const owner = preparedProcessOwner();
   const exactProcessStillExists = (): boolean => {
     const row = preparedProcessRows().find((candidate) => candidate.pid === pid);
-    return Boolean(
-      row
-      && row.owner === owner
-      && row.command.toLowerCase().includes(expectedEntrypoint.toLowerCase())
-      && /--mode\s+desktop-supervisor(?:\s|$)/i.test(row.command),
-    );
+    if (!row || !row.command.toLowerCase().includes(expectedEntrypoint.toLowerCase())
+      || !/--mode\s+desktop-supervisor(?:\s|$)/i.test(row.command)) {
+      return false;
+    }
+    if (process.platform !== "win32") return row.owner === owner;
+    try {
+      return windowsProcessOwnerSid(pid) === owner;
+    } catch {
+      return false;
+    }
   };
   if (!exactProcessStillExists()) throw new Error("Prepared supervisor PID no longer identifies the isolated fixture process");
   process.kill(pid, "SIGTERM");

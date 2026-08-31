@@ -8,6 +8,7 @@ import { verifyDisposableGuiSession } from "../../desktop/release/disposable-ses
 import { packagedExecutable } from "../support/native-app.js";
 import {
   windowsCurrentUserSid,
+  windowsProcessOwnerSid,
   windowsProcessTable,
   windowsShellExecute,
   windowsWindowSnapshot,
@@ -32,12 +33,20 @@ function processTable(): ProcessRow[] {
 function packagedProcesses(executable: string): ProcessRow[] {
   const owner = process.platform === "win32" ? windowsCurrentUserSid() : String(process.getuid!());
   const normalizedExecutable = executable.toLowerCase();
-  return processTable().filter((row) => row.owner === owner && (process.platform === "win32"
+  const candidates = processTable().filter((row) => (process.platform === "win32"
     ? row.command.toLowerCase() === normalizedExecutable
       || row.command.toLowerCase() === `"${normalizedExecutable}"`
       || row.command.toLowerCase().startsWith(`${normalizedExecutable} `)
       || row.command.toLowerCase().startsWith(`"${normalizedExecutable}" `)
     : row.command === executable || row.command.startsWith(`${executable} `)));
+  if (process.platform !== "win32") return candidates.filter((row) => row.owner === owner);
+  return candidates.filter((row) => {
+    try {
+      return windowsProcessOwnerSid(row.pid) === owner;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function applicationRoots(executable: string): ProcessRow[] {

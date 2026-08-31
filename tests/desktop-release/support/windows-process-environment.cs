@@ -8,7 +8,10 @@ using System.Web.Script.Serialization;
 internal static class QDevBotProcessEnvironment
 {
     private const uint ProcessQueryInformation = 0x0400;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint ProcessVmRead = 0x0010;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenUser = 1;
     private const uint MemCommit = 0x1000;
     private const uint PageGuard = 0x100;
     private const uint PageNoAccess = 0x01;
@@ -51,6 +54,18 @@ internal static class QDevBotProcessEnvironment
 
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr handle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr process, uint desiredAccess, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr token, int informationClass, IntPtr information, int informationLength, out int returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
 
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(
@@ -138,6 +153,60 @@ internal static class QDevBotProcessEnvironment
         }
     }
 
+    private static string ReadOwnerSid(int processId)
+    {
+        var process = OpenProcess(ProcessQueryLimitedInformation, false, processId);
+        if (process == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcess failed");
+        try
+        {
+            IntPtr token;
+            if (!OpenProcessToken(process, TokenQuery, out token))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcessToken failed");
+            }
+            try
+            {
+                int required;
+                GetTokenInformation(token, TokenUser, IntPtr.Zero, 0, out required);
+                if (required < IntPtr.Size) throw new InvalidOperationException("GetTokenInformation returned an invalid TokenUser size.");
+                var buffer = Marshal.AllocHGlobal(required);
+                try
+                {
+                    if (!GetTokenInformation(token, TokenUser, buffer, required, out required))
+                    {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "GetTokenInformation failed");
+                    }
+                    var sid = Marshal.ReadIntPtr(buffer);
+                    IntPtr stringSid;
+                    if (!ConvertSidToStringSid(sid, out stringSid))
+                    {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "ConvertSidToStringSid failed");
+                    }
+                    try
+                    {
+                        return Marshal.PtrToStringUni(stringSid);
+                    }
+                    finally
+                    {
+                        LocalFree(stringSid);
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+            finally
+            {
+                CloseHandle(token);
+            }
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
+
     public static int Main(string[] arguments)
     {
         var rows = new List<Dictionary<string, object>>();
@@ -156,6 +225,16 @@ internal static class QDevBotProcessEnvironment
             {
                 row["environment"] = null;
                 row["error"] = error.GetType().Name + ": " + error.Message;
+            }
+            try
+            {
+                row["sid"] = ReadOwnerSid(processId);
+                row["sidError"] = null;
+            }
+            catch (Exception error)
+            {
+                row["sid"] = "";
+                row["sidError"] = error.GetType().Name + ": " + error.Message;
             }
             rows.Add(row);
         }
