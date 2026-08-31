@@ -33,14 +33,14 @@ function Tool([string[]]$Names) {
   throw "Required command is not available: $($Names -join ', ')"
 }
 
-function Run([string]$Exe, [string[]]$Args) {
-  Write-Host "+ $Exe $($Args -join ' ')"
-  & $Exe @Args
-  if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($Args -join ' ')" }
+function Run([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][string[]]$CommandArgs) {
+  Write-Host "+ $Exe $($CommandArgs -join ' ')"
+  & $Exe @CommandArgs
+  if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code ${LASTEXITCODE}: $Exe $($CommandArgs -join ' ')" }
 }
 
-function RunOk([string]$Exe, [string[]]$Args) {
-  & $Exe @Args *> $null
+function RunOk([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][string[]]$CommandArgs) {
+  & $Exe @CommandArgs *> $null
   return $LASTEXITCODE -eq 0
 }
 
