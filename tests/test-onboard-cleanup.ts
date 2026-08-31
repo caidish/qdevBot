@@ -12,7 +12,8 @@ import { syncWorkspaceFromTemplate } from "../src/config.js";
  *
  * The pure helper syncWorkspaceFromTemplate(templateDir, targetDir) must:
  *   1. Mirror the template: anything not in the template gets removed from the target.
- *   2. Preserve user-owned paths (memory/, plans/, index.sqlite, compaction/{safety,device-state,data-file}.md).
+ *   2. Preserve user-owned paths (memory/, plans/, index.sqlite sidecars,
+ *      compaction/{safety,device-state,data-file}.md).
  *   3. Overwrite template-managed files with the current template content.
  */
 describe("syncWorkspaceFromTemplate — mirror sync with user-data preservation", () => {
@@ -85,6 +86,9 @@ describe("syncWorkspaceFromTemplate — mirror sync with user-data preservation"
     writeFileSync(join(targetDir, "plans", "foo.md"), "plan foo\n");
 
     writeFileSync(join(targetDir, "index.sqlite"), "ROOT_SQLITE_BYTES");
+    writeFileSync(join(targetDir, "index.sqlite-wal"), "ROOT_SQLITE_WAL_BYTES");
+    writeFileSync(join(targetDir, "index.sqlite-shm"), "ROOT_SQLITE_SHM_BYTES");
+    writeFileSync(join(targetDir, "index.sqlite-journal"), "ROOT_SQLITE_JOURNAL_BYTES");
 
     writeFileSync(join(targetDir, "compaction", "safety.md"), "safety state\n");
     writeFileSync(join(targetDir, "compaction", "device-state.md"), "device state\n");
@@ -141,6 +145,9 @@ describe("syncWorkspaceFromTemplate — mirror sync with user-data preservation"
     expect(readFileSync(join(targetDir, "plans", "foo.md"), "utf-8")).toBe("plan foo\n");
 
     expect(readFileSync(join(targetDir, "index.sqlite"), "utf-8")).toBe("ROOT_SQLITE_BYTES");
+    expect(readFileSync(join(targetDir, "index.sqlite-wal"), "utf-8")).toBe("ROOT_SQLITE_WAL_BYTES");
+    expect(readFileSync(join(targetDir, "index.sqlite-shm"), "utf-8")).toBe("ROOT_SQLITE_SHM_BYTES");
+    expect(readFileSync(join(targetDir, "index.sqlite-journal"), "utf-8")).toBe("ROOT_SQLITE_JOURNAL_BYTES");
 
     expect(readFileSync(join(targetDir, "compaction", "safety.md"), "utf-8")).toBe("safety state\n");
     expect(readFileSync(join(targetDir, "compaction", "device-state.md"), "utf-8"))

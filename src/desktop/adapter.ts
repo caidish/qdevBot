@@ -17,6 +17,7 @@ import { createQdevBotSession, type QdevBotSession } from "../agent.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import {
   getQdevBotDir,
+  getSessionsDir,
   getWorkspaceDir,
   initializeUserDir,
   isInitialized,
@@ -521,12 +522,50 @@ function sessionViewItems(entries: SessionEntry[], historyLeafId?: string): { it
   };
 }
 
-function readPersistentSessionHistory(sessionRef: string, projectPath: string): {
+function pathWithinOrEqual(candidate: string, root: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === "" || (!!rel && !rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function inferAgentSessionIdFromRef(sessionRef: string): string | null {
+  const match = basename(sessionRef).match(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(.+)\.jsonl$/);
+  return match?.[1] ?? null;
+}
+
+function realpathOrNull(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
+  }
+}
+
+function isTrustedUnmaterializedSessionRef(sessionRef: string, projectPath: string): boolean {
+  if (extname(sessionRef) !== ".jsonl" || !inferAgentSessionIdFromRef(sessionRef)) return false;
+  const parent = realpathOrNull(dirname(sessionRef));
+  if (!parent) return false;
+  const trustedRoots = [realpathOrNull(getSessionsDir()), realpathOrNull(projectPath)]
+    .filter((item): item is string => Boolean(item));
+  return trustedRoots.some((root) => pathWithinOrEqual(parent, root));
+}
+
+function readPersistentSessionHistory(sessionRef: string, projectPath: string, options: {
+  allowUnmaterialized?: boolean;
+  fallbackAgentSessionId?: string;
+} = {}): {
   agentSessionId: string;
   entries: SessionEntry[];
 } {
   const path = resolve(sessionRef);
-  if (!existsSync(path)) throw new Error("The persistent Agent history file is unavailable.");
+  if (!existsSync(path)) {
+    if (options.allowUnmaterialized && isTrustedUnmaterializedSessionRef(path, projectPath)) {
+      return {
+        agentSessionId: inferAgentSessionIdFromRef(path) ?? options.fallbackAgentSessionId ?? randomUUID(),
+        entries: [],
+      };
+    }
+    throw new Error("The persistent Agent history file is unavailable.");
+  }
   const stats = lstatSync(path);
   if (stats.isSymbolicLink() || !stats.isFile()) {
     throw new Error("The persistent Agent history reference is not a regular file.");
@@ -3378,7 +3417,8 @@ export class DesktopAdapter {
     if (!sourceSession) {
       throw new Error("The exact source Desktop Session is not linked to this Experiment.");
     }
-    if (sourceSession.qdevbotSessionRef !== payload.sessionRef) {
+    const sourceSessionRef = sourceSession.qdevbotSessionRef;
+    if (sourceSessionRef !== payload.sessionRef) {
       throw new Error("The source Desktop Session does not match the persistent Agent Session reference.");
     }
     const tutorial = this.tutorialJourney?.statusOrNull();
@@ -3409,8 +3449,11 @@ export class DesktopAdapter {
     } else if (!sourceSession.endedAt) {
       sourceSession = project.updateSession(sourceSession.sessionId, { endedAt: new Date().toISOString() });
     }
-    if (!sourceSession.qdevbotSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
-    const sourceHistory = readPersistentSessionHistory(sourceSession.qdevbotSessionRef, project.projectPath);
+    if (!sourceSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
+    const sourceHistory = readPersistentSessionHistory(sourceSessionRef, project.projectPath, {
+      allowUnmaterialized: true,
+      fallbackAgentSessionId: sourceSession.sessionId,
+    });
     const archiveStore = new DesktopSessionArchiveStore(project.projectPath);
     if (!archiveStore.read(sourceSession.sessionId)) {
       const sourceView = sessionViewItems(sourceHistory.entries);
@@ -3456,7 +3499,7 @@ export class DesktopAdapter {
         cwd: payload.projectPath,
         model: resumeModel,
         thinkingLevel: currentConfig.thinkingLevel,
-        resumeSession: payload.sessionRef,
+        resumeSession: sourceSessionRef,
         profile,
         instrMcpConfig: result.mcpEndpoint ? { url: result.mcpEndpoint.url } : undefined,
         instrMcpAdapter: sourceSession.kernelMode === "control"
@@ -3466,7 +3509,7 @@ export class DesktopAdapter {
       }, payload.experimentId, result.session.sessionId, sourceSession.kernelMode);
       await binding.agent.continueAfterResume(result.stationHealth);
       result.session = project.updateSession(result.session.sessionId, {
-        qdevbotSessionRef: binding.agent.sessionRef ?? payload.sessionRef,
+        qdevbotSessionRef: binding.agent.sessionRef ?? sourceSessionRef,
       });
       const committed = lifecycle.commitExperimentStart(result.session.sessionId);
       result.session = committed.session;

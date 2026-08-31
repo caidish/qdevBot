@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import {
@@ -276,6 +276,7 @@ function setup(options: {
   liveObservability?: DesktopLiveObservabilitySnapshot;
   eventObserver?: (event: DesktopEvent) => void;
   agentStateDirectory?: string;
+  bridgeSessionRef?: string | ((bridgeIndex: number, agentOptions: CreateDesktopAgentBridgeOptions) => string);
 } = {}) {
   const projectPath = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-adapter-")));
   roots.push(projectPath);
@@ -354,9 +355,12 @@ function setup(options: {
   const bridges: FakeBridge[] = [];
   const bridgeOptions: CreateDesktopAgentBridgeOptions[] = [];
   const events: any[] = [];
-  const createAgentBridge = vi.fn(async (options: CreateDesktopAgentBridgeOptions) => {
-    bridgeOptions.push(options);
-    const bridge = new FakeBridge(bridges.length, fakeSessionRef);
+  const createAgentBridge = vi.fn(async (agentOptions: CreateDesktopAgentBridgeOptions) => {
+    bridgeOptions.push(agentOptions);
+    const sessionRef = typeof options.bridgeSessionRef === "function"
+      ? options.bridgeSessionRef(bridges.length, agentOptions)
+      : options.bridgeSessionRef ?? fakeSessionRef;
+    const bridge = new FakeBridge(bridges.length, sessionRef);
     bridges.push(bridge);
     return bridge;
   });
@@ -2049,6 +2053,64 @@ describe("DesktopAdapter", () => {
       && event.payload.entry.summary === "Persistent Agent Session resumed as a new run segment"
     ))).toMatchObject({
       payload: { entry: { details: { callerReceiptIgnored: false } } },
+    });
+  });
+
+  it("resumes a control Session whose Agent file was not materialized before Stop", async () => {
+    const unmaterializedName = "2026-07-29T00-00-00-000Z_unmaterialized-agent.jsonl";
+    const {
+      adapter,
+      createAgentBridge,
+      experiment,
+      projectPath,
+      runtimeDriver,
+    } = setup({
+      bridgeSessionRef: (_bridgeIndex, agentOptions) =>
+        agentOptions.resumeSession ?? join(agentOptions.cwd, unmaterializedName),
+    });
+    const sessionRef = join(projectPath, unmaterializedName);
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    }));
+    expect(first.ok).toBe(true);
+    const sourceSessionId = (first.payload as { session: { sessionId: string; qdevbotSessionRef?: string } })
+      .session.sessionId;
+    expect((first.payload as { session: { qdevbotSessionRef?: string } }).session.qdevbotSessionRef)
+      .toBe(sessionRef);
+    expect(existsSync(sessionRef)).toBe(false);
+
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
+    const response = await adapter.handle(typedRequest("session.resume", {
+      sessionRef,
+      sourceSessionId,
+      projectPath,
+      experimentId: experiment.experimentId,
+      confirmIdentityQueries: true,
+    }));
+
+    expect(response.ok).toBe(true);
+    const resumedSessionId = (response.payload as { session: { sessionId: string } }).session.sessionId;
+    expect(resumedSessionId).not.toBe(sourceSessionId);
+    expect(createAgentBridge).toHaveBeenLastCalledWith(expect.objectContaining({
+      resumeSession: sessionRef,
+      instrumentAccess: "required",
+    }));
+    expect(runtimeDriver.checkStation).toHaveBeenCalledTimes(2);
+    const archivedView = await adapter.handle(request("session.view.get", {
+      projectId,
+      experimentId: experiment.experimentId,
+      sessionId: sourceSessionId,
+    }, sourceSessionId));
+    expect(archivedView).toMatchObject({
+      ok: true,
+      payload: { items: [], harness: { execution: { agentTurnRunning: false, modeRunning: false } } },
     });
   });
 

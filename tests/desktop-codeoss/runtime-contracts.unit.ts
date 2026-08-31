@@ -1,11 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { importPreparedModule, preparedCompiledPath } from "./support/compiled-modules.js";
 import { selectPreparedExtensionHosts } from "./support/prepared-process.js";
+import { authenticateWindowsNamedPipeClient, writeWindowsNamedPipeKey, type WindowsNamedPipeKey } from "../../src/desktop/windows-named-pipe-security.js";
 
 type BridgeHandle = {
   generation: number;
@@ -32,6 +33,16 @@ async function bridgeModule(): Promise<BridgeModule> {
 
 function envelope(correlationId: string, payload: unknown = {}): Record<string, unknown> {
   return { correlationId, method: "session.status", payload };
+}
+
+function installWindowsPipeProxyFixture(stateRoot: string): void {
+  if (process.platform !== "win32") return;
+  const helperName = "qdevbot-windows-sandbox-host.exe";
+  const helperSource = resolve("dist", "desktop", helperName);
+  const helperTargetDirectory = join(stateRoot, "desktop");
+  mkdirSync(helperTargetDirectory, { recursive: true, mode: 0o700 });
+  copyFileSync(helperSource, join(helperTargetDirectory, helperName));
+  copyFileSync(`${helperSource}.attestation.json`, join(helperTargetDirectory, `${helperName}.attestation.json`));
 }
 
 describe("prepared Code OSS process identity", () => {
@@ -503,11 +514,15 @@ describe("prepared Code OSS native safety authority", () => {
     const runtimeDirectory = join(stateRoot, "runtime", "desktop-supervisor");
     mkdirSync(runtimeDirectory, { recursive: true, mode: 0o700 });
     chmodSync(runtimeDirectory, 0o700);
+    const pipeKey: WindowsNamedPipeKey | undefined = process.platform === "win32"
+      ? writeWindowsNamedPipeKey(runtimeDirectory)
+      : undefined;
     const received: Array<Record<string, unknown>> = [];
     let disconnectRequestId = "";
     const server = createServer((socket) => {
       let buffer = "";
-      socket.on("data", (chunk) => {
+      socket.on("error", () => {});
+      const consume = (chunk: Buffer): void => {
         buffer += chunk.toString("utf8");
         for (;;) {
           const newline = buffer.indexOf("\n");
@@ -522,12 +537,17 @@ describe("prepared Code OSS native safety authority", () => {
             socket.write(`${JSON.stringify({ schemaVersion: "1.0.0", requestId: request.requestId, ok: true, payload: { method: request.method } })}\n`);
           }
         }
-      });
+      };
+      void (async () => {
+        if (pipeKey) await authenticateWindowsNamedPipeClient(socket, pipeKey.value);
+        socket.on("data", consume);
+      })().catch(() => socket.destroy());
     });
     const previousHome = process.env.QDEVBOT_HOME;
     process.env.QDEVBOT_HOME = stateRoot;
     const supervisorEntrypoint = join(stateRoot, "supervisor.js");
     writeFileSync(supervisorEntrypoint, "// test fixture: the server is supplied in-process\n", { mode: 0o600 });
+    installWindowsPipeProxyFixture(stateRoot);
     let client: { socketPath: string; request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>; dispose(): void } | undefined;
     try {
       const { QdevbotMainSupervisorClient } = await importPreparedModule<{

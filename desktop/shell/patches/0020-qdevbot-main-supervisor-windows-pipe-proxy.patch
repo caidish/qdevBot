@@ -1,0 +1,178 @@
+--- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -1,9 +1,10 @@
+-import { spawn } from 'node:child_process';
++import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+ import { createHash } from 'node:crypto';
+ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+ import { homedir } from 'node:os';
+ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+ import { createConnection, Socket } from 'node:net';
++import { Duplex } from 'node:stream';
+ 
+ type Pending = {
+ 	resolve(value: Record<string, unknown>): void;
+@@ -63,6 +64,7 @@
+ 	private disposed = false;
+ 	private lastSupervisorLaunch = 0;
+ 	private supervisorLaunch: Promise<void> | undefined;
++	private windowsPipeProxy: ChildProcessWithoutNullStreams | undefined;
+ 	private reconnectTimer: NodeJS.Timeout | undefined;
+ 	private readonly pending = new Map<string, Pending>();
+ 	private readonly eventListeners = new Set<(event: Record<string, unknown>) => void>();
+@@ -129,6 +131,8 @@
+ 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+ 		this.socket?.destroy();
+ 		this.socket = undefined;
++		this.windowsPipeProxy?.kill();
++		this.windowsPipeProxy = undefined;
+ 		for (const pending of this.pending.values()) {
+ 			clearTimeout(pending.timer);
+ 			pending.reject(new Error('QDevBot main supervisor client was disposed.'));
+@@ -158,7 +162,23 @@
+ 		if (this.socket && !this.socket.destroyed) return Promise.resolve();
+ 		if (this.connecting) return this.connecting;
+ 		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
+-			if (process.platform !== 'win32') { try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; } }
++			if (process.platform === 'win32') {
++				this.connectWindowsPipe(250).then(socket => {
++					if (!socket) {
++						rejectPromise(new Error('QDevBot supervisor socket is unavailable.'));
++						return;
++					}
++					try { this.validateSupervisorProcess(); } catch (error) {
++						socket.destroy();
++						rejectPromise(error instanceof Error ? error : new Error('QDevBot supervisor PID attestation failed.'));
++						return;
++					}
++					this.attachProtocolHandlers(socket);
++					resolvePromise();
++				}, rejectPromise);
++				return;
++			}
++			try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; }
+ 			const socket = createConnection(this.socketPath);
+ 			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
+ 			socket.once('error', fail);
+@@ -168,17 +188,116 @@
+ 					return;
+ 				}
+ 				socket.removeListener('error', fail);
+-				this.socket = socket;
+-				this.buffer = '';
+-				socket.on('data', data => this.consume(data.toString('utf8')));
+-				socket.on('error', () => socket.destroy());
+-				socket.on('close', () => this.onClose(socket));
++				this.attachProtocolHandlers(socket);
+ 				resolvePromise();
+ 			});
+ 		}).finally(() => this.connecting = undefined);
+ 		return this.connecting;
+ 	}
+ 
++	private attachProtocolHandlers(socket: Socket): void {
++		this.socket = socket;
++		this.buffer = '';
++		socket.on('data', data => this.consume(data.toString('utf8')));
++		socket.on('error', () => socket.destroy());
++		socket.on('close', () => this.onClose(socket));
++	}
++
++	private windowsPipeHelper(): string {
++		const executable = join(dirname(this.supervisorEntrypoint), 'desktop', 'qdevbot-windows-sandbox-host.exe');
++		const attestationPath = `${executable}.attestation.json`;
++		const executableInfo = lstatSync(executable);
++		const attestationInfo = lstatSync(attestationPath);
++		if (
++			executableInfo.isSymbolicLink() || !executableInfo.isFile()
++			|| attestationInfo.isSymbolicLink() || !attestationInfo.isFile() || attestationInfo.size > 4096
++		) throw new Error('QDevBot supervisor named-pipe proxy is missing or unsafe.');
++		const attestation = JSON.parse(readFileSync(attestationPath, 'utf8')) as {
++			executableSha256?: unknown;
++			providerId?: unknown;
++		};
++		const executableSha256 = createHash('sha256').update(readFileSync(executable)).digest('hex');
++		if (
++			attestation.providerId !== 'qdevbot.windows-appcontainer-job'
++			|| attestation.executableSha256 !== executableSha256
++		) throw new Error('QDevBot supervisor named-pipe proxy identity is invalid.');
++		return executable;
++	}
++
++	private connectWindowsPipe(timeoutMs: number): Promise<Socket | null> {
++		const executable = this.windowsPipeHelper();
++		const child = spawn(executable, [
++			'--proxy-pipe',
++			'--pipe-name', this.socketPath,
++			'--key-path', join(this.runtimeDirectory, 'qdevbot-desktop-pipe.key'),
++			'--connect-timeout-ms', String(timeoutMs),
++		], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
++		return new Promise<Socket | null>((resolvePromise, rejectPromise) => {
++			let diagnostic = '';
++			let settled = false;
++			const timer = setTimeout(() => {
++				if (settled) return;
++				settled = true;
++				child.kill();
++				rejectPromise(new Error('QDevBot supervisor named-pipe proxy timed out before attestation.'));
++			}, timeoutMs + 3_000);
++			const fail = (error: Error): void => {
++				if (settled) return;
++				settled = true;
++				clearTimeout(timer);
++				child.kill();
++				rejectPromise(error);
++			};
++			const onError = (error: Error): void => fail(error);
++			const onExit = (code: number | null): void => {
++				if (settled) return;
++				settled = true;
++				clearTimeout(timer);
++				if (code === 2) resolvePromise(null);
++				else rejectPromise(new Error(`QDevBot supervisor named-pipe proxy failed before attestation${diagnostic ? `: ${diagnostic.trim().slice(0, 500)}` : '.'}`));
++			};
++			child.once('error', onError);
++			child.once('exit', onExit);
++			child.stderr.setEncoding('utf8');
++			child.stderr.on('data', (chunk: string) => {
++				if (settled) return;
++				diagnostic += chunk;
++				if (diagnostic.length > 4096) {
++					fail(new Error('QDevBot supervisor named-pipe proxy returned oversized attestation evidence.'));
++					return;
++				}
++				const newline = diagnostic.indexOf('\n');
++				if (newline < 0) return;
++				let result: { serverPid?: unknown; privateAcl?: unknown };
++				try {
++					result = JSON.parse(diagnostic.slice(0, newline).trim()) as typeof result;
++				} catch {
++					fail(new Error('QDevBot supervisor named-pipe proxy returned invalid attestation evidence.'));
++					return;
++				}
++				if (!Number.isSafeInteger(result.serverPid) || Number(result.serverPid) < 1 || result.privateAcl !== true) {
++					fail(new Error('QDevBot supervisor named-pipe kernel boundary is not attested.'));
++					return;
++				}
++				settled = true;
++				clearTimeout(timer);
++				child.removeListener('error', onError);
++				child.removeListener('exit', onExit);
++				const transport = Duplex.from({ readable: child.stdout, writable: child.stdin }) as unknown as Socket;
++				this.windowsPipeProxy = child;
++				child.once('exit', code => {
++					if (this.windowsPipeProxy === child) this.windowsPipeProxy = undefined;
++					if (!transport.destroyed) {
++						transport.destroy(code === 0 || code === null
++							? undefined
++							: new Error(`QDevBot supervisor named-pipe proxy exited with code ${code}.`));
++					}
++				});
++				resolvePromise(transport);
++			});
++		});
++	}
++
+ 	private ensureSupervisorLaunched(): Promise<void> {
+ 		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
+ 		if (this.supervisorLaunch) return this.supervisorLaunch;

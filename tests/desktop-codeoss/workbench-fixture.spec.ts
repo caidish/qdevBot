@@ -210,13 +210,9 @@ function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function powerShellLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-function windowsPowerShellCommand(script: string): string {
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}`;
+function windowsCmdLiteral(value: string): string {
+  if (/[\r\n"]/.test(value)) throw new Error(`Unsafe Windows command literal: ${value}`);
+  return `"${value}"`;
 }
 
 function hasExactKeys(value: object, expected: readonly string[]): boolean {
@@ -614,7 +610,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     const otherCanonicalDirectory = join(codeossHome, "terminal-other-canonical-directory");
     mkdirSync(otherCanonicalDirectory, { mode: 0o700 });
     await expect(codeossWindow.locator(".monaco-workbench .terminal-instance")).toHaveCount(0);
-    const rejectedDirectory = await codeossWindow.evaluate(async (path) => {
+    await expect.poll(async () => codeossWindow.evaluate(async (path) => {
       try {
         const globals = (globalThis as unknown as { vscode: { ipcRenderer: { invoke(channel: string, input: string): Promise<unknown> } } }).vscode;
         await globals.ipcRenderer.invoke("vscode:qdevbotCanonicalProjectPath", path);
@@ -622,22 +618,19 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       } catch (error) {
         return String((error as Error).message ?? error);
       }
-    }, realpathSync(otherCanonicalDirectory));
-    expect(rejectedDirectory).toContain("not the active Project");
+    }, realpathSync(otherCanonicalDirectory)), {
+      message: "main-process terminal Project canonicalization must reach the live supervisor",
+      timeout: 90_000,
+    }).toContain("not the active Project");
     await expect(codeossWindow.locator(".monaco-workbench .terminal-instance")).toHaveCount(0);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
     await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "terminal");
     const input = codeossWindow.locator(".monaco-workbench .terminal-outer-container .xterm textarea");
     await expect(input).toBeFocused();
+    await input.click();
     const firstEvidence = join(codeossHome, "terminal-first.txt");
     if (process.platform === "win32") {
-      const script = [
-        "$values = @((Get-Location).Path,",
-        "  $(if (Test-Path Env:QDEVBOT_CAPABILITY) { 'set' } else { 'unset' }),",
-        "  $(if (Test-Path Env:PYTHONPATH) { 'set' } else { 'unset' }))",
-        `[IO.File]::WriteAllText(${powerShellLiteral(firstEvidence)}, ($values -join [Environment]::NewLine) + [Environment]::NewLine)`,
-      ].join(" ");
-      await input.pressSequentially(`set "QDB_FIXTURE_PTY=preserved" && ${windowsPowerShellCommand(script)}`);
+      await input.pressSequentially(`set "QDB_FIXTURE_PTY=preserved" && (echo %CD%& if defined QDEVBOT_CAPABILITY (echo set) else (echo unset)& if defined PYTHONPATH (echo set) else (echo unset)) > ${windowsCmdLiteral(firstEvidence)}`);
     } else {
       await input.pressSequentially(`QDB_FIXTURE_PTY=preserved; printf '%s\\n%s\\n%s\\n' "$PWD" "\${QDEVBOT_CAPABILITY-unset}" "\${PYTHONPATH-unset}" > ${JSON.stringify(firstEvidence)}`);
     }
@@ -653,9 +646,12 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await codeossWindow.locator("[data-qdevbot-terminal-back]").click();
     await assertNormalMonacoIsInert(codeossWindow);
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
+    await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "terminal");
+    await expect(input).toBeFocused();
+    await input.click();
     const secondEvidence = join(codeossHome, "terminal-second.txt");
     await input.pressSequentially(process.platform === "win32"
-      ? windowsPowerShellCommand(`[IO.File]::WriteAllText(${powerShellLiteral(secondEvidence)}, $env:QDB_FIXTURE_PTY)`)
+      ? `<nul set /p "=%QDB_FIXTURE_PTY%" > ${windowsCmdLiteral(secondEvidence)}`
       : `printf %s \"$QDB_FIXTURE_PTY\" > ${JSON.stringify(secondEvidence)}`);
     await input.press("Enter");
     await expect.poll(() => {

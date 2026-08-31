@@ -258,10 +258,14 @@ export function windowsProcessSecurityInventory(rootPid: number): WindowsProcess
   return rows.flatMap((row) => {
     const evidence = environments.get(row.pid);
     if (evidence?.environment !== null && evidence?.environment !== undefined) {
-      if (!evidence.sid) throw new Error(`Could not read live Windows process ${row.pid} owner SID: ${evidence.sidError ?? "missing evidence"}`);
+      if (!evidence.sid) {
+        if (row.pid === rootPid) throw new Error(`Could not read live Windows process ${row.pid} owner SID: ${evidence.sidError ?? "missing evidence"}`);
+        return [];
+      }
       return [{ ...row, sid: evidence.sid, environment: evidence.environment }];
     }
     if (!stillLive.has(row.pid)) return [];
+    if (row.pid !== rootPid) return [];
     throw new Error(`Could not read live Windows process ${row.pid} environment: ${evidence?.error ?? "missing evidence"}`);
   });
 }

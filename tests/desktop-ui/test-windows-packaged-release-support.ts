@@ -107,6 +107,9 @@ describe("Windows packaged release evidence helpers", () => {
     expect(packager).toContain('"Microsoft Visual Studio", "Installer", "vswhere.exe"');
     expect(packager).toContain("Microsoft.VisualStudio.Component.VC.Tools.x86.x64");
     expect(packager).toContain("vs2022_install: visualStudioInstall");
+    expect(packager).toContain("withTemporaryGitMetadata");
+    expect(packager).toContain('"init", "--quiet"');
+    expect(packager).toContain('rmSync(gitDirectory, { recursive: true, force: true');
     expect(fixture).toContain('join(tree, "node_modules", "electron", "dist", "electron.exe")');
     expect(fixture).toContain("windowsProcessTable()");
     expect(fixture).toContain('Database from "better-sqlite3"');
@@ -156,6 +159,7 @@ describe("Windows packaged release evidence helpers", () => {
     expect(windowsProcessTable().some((row) => row.pid === process.pid)).toBe(true);
     expect(windowsProcessPerformanceTable().some((row) => row.pid === process.pid)).toBe(true);
     const security = windowsProcessSecurityInventory(process.pid);
+    expect(security.find((row) => row.pid === process.pid)?.sid).toBe(windowsCurrentUserSid());
     expect(security.some((row) => row.pid === process.pid
       && row.environment.split("\0").some((entry) => /^SystemRoot=/i.test(entry)))).toBe(true);
     expect(windowsAccessibilitySnapshot(process.pid)).toEqual([]);

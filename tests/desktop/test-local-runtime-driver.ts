@@ -4698,8 +4698,11 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       stderr: "",
     });
     expect(startup).toContain("__qdb_frontend_attestation_nonce = os.environ.pop('QDEVBOT_FRONTEND_ATTESTATION_NONCE', '')");
+    expect(startup).toContain("def __qdb_emit_frontend_server_status(status):");
+    expect(startup).toContain("__qdb_Comm(target_name='mcp:server_status'");
     expect(startup).toContain("__qdb_original_toolbar_control(comm, open_msg)");
     expect(startup).toContain("__qdb_publish_frontend_attestation(True)");
+    expect(startup).toContain("__qdb_emit_frontend_server_status('server_ready')");
     expect(startup).toContain("with __qdb_extension._toolbar_comms_lock:");
     expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
     expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
@@ -4707,6 +4710,11 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(startup).toContain("__qdb_active_cell_bridge._wrap_snapshot_with_metadata = __qdb_wrap_snapshot_with_metadata");
     expect(startup).toContain("'qdevbot_frontend_ts_ms': wrapped.get('ts_ms'), 'ts_ms': int(received_at * 1000)");
     expect(startup).toContain("snapshot_received_at_ms = result.get('timestamp_ms')");
+    expect(startup).toContain("snapshot_received_at_ms = result.get('ts_ms')");
+    expect(startup).toContain("cell_content = result.get('text')");
+    expect(startup).toContain("is_stale = result.get('stale')");
+    expect(startup).toContain("'cell_content': cell_content");
+    expect(startup).toContain("'is_stale': is_stale");
     expect(startup).toContain("'frontend_snapshot_received_at_ms': snapshot_received_at_ms");
     expect(startup).toContain("def __qdb_fsync_parent(path):\n    if os.name == 'nt':\n        return");
     const classStart = startup.indexOf("class __qdb_virtual_state_values(dict):");

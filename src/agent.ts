@@ -187,7 +187,7 @@ export async function createQdevBotSession(
   if (opts.ephemeral) {
     sessionManager = SessionManager.inMemory(cwd);
   } else if (opts.resumeSession) {
-    sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir());
+    sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir(), cwd);
   } else if (opts.sessionId) {
     const sessionFile = await resolveSessionFileById(opts.sessionId, cwd);
     sessionManager = SessionManager.open(sessionFile, getSessionsDir());

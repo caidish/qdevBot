@@ -37,6 +37,7 @@ const EXPECTED_PATCHES = [
   "0017-qdevbot-zoom-aware-safety-chrome.patch",
   "0018-qdevbot-zoom-viewport-width.patch",
   "0019-qdevbot-ultracompact-safety-labels.patch",
+  "0020-qdevbot-main-supervisor-windows-pipe-proxy.patch",
 ] as const;
 
 const AUDITED_PRE_0005 = {
@@ -92,7 +93,7 @@ export function realPreparedTree(): string {
   const seriesPath = join(shell, "patches", "series");
   const patches = readFileSync(seriesPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   if (JSON.stringify(patches) !== JSON.stringify(EXPECTED_PATCHES) || JSON.stringify(stamp.patches) !== JSON.stringify(EXPECTED_PATCHES)) {
-    throw new Error("Prepared Code OSS patch queue must be the exact ordered nineteen-patch release queue");
+    throw new Error("Prepared Code OSS patch queue must be the exact ordered twenty-patch release queue");
   }
   const patchHash = sha256Text(patches.map((patch) => `${patch}:${sha256File(join(dirname(seriesPath), patch))}`).join("\n"));
   if (patchHash !== stamp.patchesHash) throw new Error("Prepared Code OSS patch bytes do not match PREPARED.json");
@@ -154,6 +155,45 @@ function processExists(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+async function stopPreparedHomeProcesses(home: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  const homeMarker = home.toLowerCase();
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const rows = preparedProcessRows()
+      .filter((row) => row.pid !== process.pid && row.command.toLowerCase().includes(homeMarker));
+    if (rows.length === 0) return;
+    for (const row of rows) {
+      try {
+        process.kill(row.pid, attempt < 2 ? "SIGTERM" : "SIGKILL");
+      } catch {
+        // The process can exit between enumeration and termination.
+      }
+    }
+    await sleep(100);
+  }
+}
+
+async function removePreparedHome(home: string): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    await stopPreparedHomeProcesses(home);
+    try {
+      rmSync(home, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || !["EBUSY", "ENOTEMPTY", "EPERM"].includes(String(code))) throw error;
+      lastError = error;
+      await sleep(100 * (attempt + 1));
+    }
+  }
+  throw lastError;
 }
 
 export function killPreparedExtensionHost(app: ElectronApplication): number {
@@ -324,7 +364,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     try {
       await use(home);
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removePreparedHome(home);
     }
   }, { scope: "worker" }],
   codeossApp: [async ({ preparedTree, codeossHome }, use) => {

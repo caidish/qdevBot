@@ -64,7 +64,7 @@ internal static class QDevBotProcessEnvironment
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool GetTokenInformation(IntPtr token, int informationClass, IntPtr information, int informationLength, out int returnLength);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "ConvertSidToStringSidW")]
     private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
 
     [DllImport("ntdll.dll")]

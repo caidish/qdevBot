@@ -170,6 +170,21 @@ function windowsVisualStudioInstallPath(environment = process.env) {
   return installationPath && existsSync(installationPath) ? installationPath : null;
 }
 
+function withTemporaryGitMetadata(tree, action) {
+  const gitDirectory = join(tree, ".git");
+  if (existsSync(gitDirectory)) return action();
+  execFileSync("git", ["init", "--quiet"], {
+    cwd: tree,
+    stdio: "ignore",
+    timeout: 60_000,
+  });
+  try {
+    return action();
+  } finally {
+    rmSync(gitDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
 export function ensurePreparedDependencies(tree, allowInstall) {
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
@@ -200,20 +215,22 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   }
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
-  execFileSync(process.execPath, [npmCli, "ci"], {
-    cwd: tree,
-    env: {
-      ...npmEnvironment,
-      // Code OSS 1.96.2 predates VS 2026 and only recognizes this legacy
-      // variable. The pinned node-gyp still discovers and validates the real
-      // installation independently during every native build.
-      ...(visualStudioInstall ? { vs2022_install: visualStudioInstall } : {}),
-      ...(process.platform === "darwin"
-        ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
-        : {}),
-    },
-    stdio: "inherit",
-    timeout: 30 * 60 * 1000,
+  withTemporaryGitMetadata(tree, () => {
+    execFileSync(process.execPath, [npmCli, "ci"], {
+      cwd: tree,
+      env: {
+        ...npmEnvironment,
+        // Code OSS 1.96.2 predates VS 2026 and only recognizes this legacy
+        // variable. The pinned node-gyp still discovers and validates the real
+        // installation independently during every native build.
+        ...(visualStudioInstall ? { vs2022_install: visualStudioInstall } : {}),
+        ...(process.platform === "darwin"
+          ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
+          : {}),
+      },
+      stdio: "inherit",
+      timeout: 30 * 60 * 1000,
+    });
   });
   if (existsSync(directGulpPath)) return directGulpPath;
   if (!existsSync(shimGulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${directGulpPath}.`);

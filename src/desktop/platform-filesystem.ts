@@ -242,7 +242,7 @@ export function renameReplaceSync(source: string, target: string): void {
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= 9 || !code || !transient.has(code)) throw error;
+      if (attempt >= 24 || !code || !transient.has(code)) throw error;
       // Synchronous backoff: these call sites are inside synchronous atomic
       // write helpers, so there is no event loop to yield to.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(10 * 2 ** attempt, 200));
