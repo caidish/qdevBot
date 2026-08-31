@@ -189,8 +189,12 @@ function runNotificationMode(mode: string, card?: WindowsNotificationCard): stri
 }
 
 export function windowsNotificationCenterIsOpen(): boolean {
-  const value = JSON.parse(runNotificationMode("state")) as { open?: unknown };
-  return value.open === true;
+  try {
+    const value = JSON.parse(runNotificationMode("state")) as { open?: unknown };
+    return value.open === true;
+  } catch {
+    return false;
+  }
 }
 
 export function openWindowsNotificationCenter(): void {
