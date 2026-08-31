@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { suitePython } from "./suite-python.js";
-import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, makePrivateModeAccessibleToOthers, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 const pythonPath = suitePython();
@@ -284,21 +284,25 @@ describe("DesktopStationDriverAssistantService", () => {
     const outside = join(root, "outside-candidate.json");
     writeFileSync(outside, "outside-sentinel\n", "utf8");
     rmSync(candidatePath);
-    symlinkSync(outside, candidatePath);
-    expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unavailable|unsafe/i);
-    expect(() => candidateService.saveProfileCandidate({
-      draftId: created.draftId,
-      expectedDraftRevision: reviewed.revision,
-      expectedCandidateRevision: winner.candidateRevision,
-      model,
-      controlDescriptor,
-    })).toThrow(/unavailable|unsafe/i);
-    expect(readFileSync(outside, "utf8")).toBe("outside-sentinel\n");
-    expect(service.getDraft(created.draftId).revision).toBe(reviewed.revision);
+    if (!symlinksAllowed(join(root, "stations", ".candidates"))) {
+      expectSymlinkPlantingRefused(outside, candidatePath);
+    } else {
+      symlinkSync(outside, candidatePath);
+      expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unavailable|unsafe/i);
+      expect(() => candidateService.saveProfileCandidate({
+        draftId: created.draftId,
+        expectedDraftRevision: reviewed.revision,
+        expectedCandidateRevision: winner.candidateRevision,
+        model,
+        controlDescriptor,
+      })).toThrow(/unavailable|unsafe/i);
+      expect(readFileSync(outside, "utf8")).toBe("outside-sentinel\n");
+      expect(service.getDraft(created.draftId).revision).toBe(reviewed.revision);
+      rmSync(candidatePath);
+    }
 
-    rmSync(candidatePath);
     writeFileSync(candidatePath, committedBytes, { mode: 0o600 });
-    chmodSync(candidatePath, 0o644);
+    makePrivateModeAccessibleToOthers(candidatePath, 0o644);
     expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/unsafe|corrupt/i);
 
     rmSync(candidatePath);
@@ -329,6 +333,10 @@ describe("DesktopStationDriverAssistantService", () => {
     mkdirSync(outsideCandidatesPath, { mode: 0o700 });
     writeFileSync(join(outsideCandidatesPath, "sentinel"), "outside-directory\n", { mode: 0o600 });
     renameSync(candidatesPath, heldCandidatesPath);
+    if (!symlinksAllowed(root)) {
+      expectSymlinkPlantingRefused(outsideCandidatesPath, candidatesPath);
+      return;
+    }
     symlinkSync(outsideCandidatesPath, candidatesPath);
     expect(() => candidateService.getProfileCandidate(created.draftId)).toThrow(/directory.*unsafe|directory.*unavailable/i);
     expect(() => candidateService.saveProfileCandidate({

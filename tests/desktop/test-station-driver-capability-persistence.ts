@@ -232,13 +232,16 @@ describe.sequential("persistent reviewed Station driver capability observations"
     writeFileSync(reviewPath, originalReviewRecord, { encoding: "utf8", mode: 0o600 });
     const reviewTarget = join(storagePath, "review-target.json");
     renameSync(reviewPath, reviewTarget);
-    symlinkSync(reviewTarget, reviewPath);
-    expect(() => new DesktopStationDriverCapabilityService({ storagePath })
-      .findReviewedParameterCapability(reviewQuery(input))).toThrow(/unsafe|corrupt/i);
-    expect(() => new DesktopStationDriverCapabilityService({ storagePath })
-      .listReviewedParameterCapabilities()).toThrow(/unsafe/i);
-
-    unlinkSync(reviewPath);
+    if (!symlinksAllowed(storagePath)) {
+      expectSymlinkPlantingRefused(reviewTarget, reviewPath);
+    } else {
+      symlinkSync(reviewTarget, reviewPath);
+      expect(() => new DesktopStationDriverCapabilityService({ storagePath })
+        .findReviewedParameterCapability(reviewQuery(input))).toThrow(/unsafe|corrupt/i);
+      expect(() => new DesktopStationDriverCapabilityService({ storagePath })
+        .listReviewedParameterCapabilities()).toThrow(/unsafe/i);
+      unlinkSync(reviewPath);
+    }
     renameSync(reviewTarget, reviewPath);
     const wrongReviewPath = join(storagePath, "reviews", `${"0".repeat(64)}.json`);
     renameSync(reviewPath, wrongReviewPath);
@@ -260,6 +263,10 @@ describe.sequential("persistent reviewed Station driver capability observations"
     writeFileSync(inventoryPath, originalInventoryRecord, { encoding: "utf8", mode: 0o600 });
     const inventoryTarget = join(storagePath, "inventory-target.json");
     renameSync(inventoryPath, inventoryTarget);
+    if (!symlinksAllowed(storagePath)) {
+      expectSymlinkPlantingRefused(inventoryTarget, inventoryPath);
+      return;
+    }
     symlinkSync(inventoryTarget, inventoryPath);
     expect(() => new DesktopStationDriverCapabilityService({ storagePath }).confirmObservedParameterReview({
       expectedInventoryId: inventory.inventoryId,

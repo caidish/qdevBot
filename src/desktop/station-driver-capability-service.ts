@@ -24,7 +24,7 @@ import type {
   DesktopInstalledPackageDriverAuthority,
   DesktopRuntimeFingerprint,
 } from "./contract.js";
-import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
+import { resolveSelectedPythonLayout, windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
 import type {
   DesktopStationValueV1,
   DesktopStructuredStationV1,
@@ -411,7 +411,7 @@ const CAPABILITY_SANDBOX_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
-export const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib, importlib.util, json, math, os, pathlib, re, stat, sys
+export const CAPABILITY_WORKER = String.raw`import contextlib, hashlib, importlib, importlib.util, json, math, os, pathlib, platform, re, stat, sys
 
 try:
     import fcntl
@@ -684,7 +684,7 @@ def audit(event, args):
     elif event.startswith('socket.'):
         record('network', event)
     elif event == 'subprocess.Popen' or event == 'os.system' or event.startswith('os.exec') or event.startswith('os.spawn') or event in ('os.posix_spawn', 'os.posix_spawnp', 'os.fork', 'pty.spawn'):
-        record('subprocess', event)
+        record('subprocess', diagnostic_operation(event, args[0] if args else None), args[0] if args else None)
     elif event == 'compile':
         filename = args[1] if len(args) > 1 else None
         if phase == 'constructor' and (not isinstance(filename, str) or filename.startswith('<')):
@@ -698,6 +698,11 @@ def audit(event, args):
         target = args[0] if args else None
         if target is not None and not within_allowed(target) and not windows_system_library(target) and not str(target).startswith(('/System/', '/usr/lib/')):
             record('external-io', diagnostic_library(event, target), target)
+
+if os.name == 'nt':
+    # pandas imports platform.machine(), which shells out to cmd /c ver on
+    # Windows when uncached. Pre-warm it before the deny-by-default audit hook.
+    platform.machine(); platform.win32_ver(); platform.uname()
 
 sys.addaudithook(audit)
 
@@ -1859,7 +1864,8 @@ export class DesktopStationDriverCapabilityService {
       }
       constructorArguments[entry.name] = stationValueToPlain(entry.value);
     }
-    const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
+    const layout = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath);
+    const pythonRealPath = windowsVenvBaseInterpreter(input.runtimeFingerprint.environment.pythonPath) ?? layout.executableRealPath;
     const sandboxAttestation = attestSandboxExecutable(this.sandboxExecutablePath);
     prepareWindowsSandboxRuntime(
       this.sandboxExecutablePath,
@@ -1971,7 +1977,8 @@ export class DesktopStationDriverCapabilityService {
       moduleStatus.size !== authority.moduleSourceSize || realpathSync(moduleSourcePath) !== moduleSourcePath ||
       sha256(readFileSync(moduleSourcePath)) !== authority.moduleSourceSha256
     ) throw new Error("Installed package module no longer matches its reviewed authority.");
-    const pythonRealPath = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath).executableRealPath;
+    const layout = resolveSelectedPythonLayout(input.runtimeFingerprint.environment.pythonPath);
+    const pythonRealPath = windowsVenvBaseInterpreter(input.runtimeFingerprint.environment.pythonPath) ?? layout.executableRealPath;
     const sandboxAttestation = attestSandboxExecutable(this.sandboxExecutablePath);
     prepareWindowsSandboxRuntime(
       this.sandboxExecutablePath,

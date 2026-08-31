@@ -2,9 +2,9 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
+import { resolveSelectedPythonLayout, windowsVenvBaseInterpreter } from "../../src/desktop/runtime-environment-service.js";
 import { CAPABILITY_WORKER } from "../../src/desktop/station-driver-capability-service.js";
 import { suitePython } from "./suite-python.js";
 
@@ -20,16 +20,20 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
     roots.push(runRoot);
     const pythonPath = suitePython();
     const layout = resolveSelectedPythonLayout(pythonPath);
+    const childPython = windowsVenvBaseInterpreter(pythonPath) ?? layout.executableRealPath;
+    const baseRuntimeRoot = layout.managedBasePrefixRealPath ?? (
+      childPython === layout.executableRealPath ? layout.prefixRealPath : dirname(childPython)
+    );
     const sitePackages = [
       join(layout.prefixRealPath, "Lib", "site-packages"),
-      join(layout.managedBasePrefixRealPath ?? layout.prefixRealPath, "Lib", "site-packages"),
+      join(baseRuntimeRoot, "Lib", "site-packages"),
     ];
     const hostPath = resolve("dist/desktop/qdevbot-windows-sandbox-host.exe");
     const preparation = spawnSync(hostPath, [
       "--prepare-runtime",
       "--runtime-root", layout.prefixRealPath,
-      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
-      "--executable", layout.executableRealPath,
+      "--base-runtime-root", baseRuntimeRoot,
+      "--executable", childPython,
     ], {
       encoding: "utf8",
       timeout: 180_000,
@@ -71,7 +75,7 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
       className: "SandboxProbe",
       qcodesVersion: "0.56.0",
       sitePackages,
-      allowedReadRoots: [runRoot, layout.prefixRealPath, layout.managedBasePrefixRealPath ?? layout.prefixRealPath],
+      allowedReadRoots: [runRoot, layout.prefixRealPath, baseRuntimeRoot],
       constructorArguments: { name: "probe" },
       maxDepth: 8,
       maxItems: 2_048,
@@ -81,10 +85,10 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
     const result = spawnSync(hostPath, [
       "--run-root", runRoot,
       "--runtime-root", layout.prefixRealPath,
-      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
+      "--base-runtime-root", baseRuntimeRoot,
       "--timeout-ms", "30000",
       "--",
-      layout.executableRealPath,
+      childPython,
       "-I", "-S", "-B", workerPath, requestPath,
     ], {
       cwd: runRoot,
@@ -137,22 +141,27 @@ describe.skipIf(process.platform !== "win32")("Windows capability sandbox host",
   it("kills the attested Python job before returning from a wall-clock timeout", () => {
     const runRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-windows-sandbox-timeout-")));
     roots.push(runRoot);
-    const layout = resolveSelectedPythonLayout(suitePython());
+    const pythonPath = suitePython();
+    const layout = resolveSelectedPythonLayout(pythonPath);
+    const childPython = windowsVenvBaseInterpreter(pythonPath) ?? layout.executableRealPath;
+    const baseRuntimeRoot = layout.managedBasePrefixRealPath ?? (
+      childPython === layout.executableRealPath ? layout.prefixRealPath : dirname(childPython)
+    );
     const hostPath = resolve("dist/desktop/qdevbot-windows-sandbox-host.exe");
     const preparation = spawnSync(hostPath, [
       "--prepare-runtime",
       "--runtime-root", layout.prefixRealPath,
-      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
-      "--executable", layout.executableRealPath,
+      "--base-runtime-root", baseRuntimeRoot,
+      "--executable", childPython,
     ], { encoding: "utf8", timeout: 180_000, windowsHide: true });
     expect(preparation.status).toBe(0);
     const result = spawnSync(hostPath, [
       "--run-root", runRoot,
       "--runtime-root", layout.prefixRealPath,
-      "--base-runtime-root", layout.managedBasePrefixRealPath ?? layout.prefixRealPath,
+      "--base-runtime-root", baseRuntimeRoot,
       "--timeout-ms", "2000",
       "--",
-      layout.executableRealPath,
+      childPython,
       "-I", "-S", "-B", "-c",
       "import os, time\nprint(os.getpid(), flush=True)\nwhile True: time.sleep(1)",
     ], {

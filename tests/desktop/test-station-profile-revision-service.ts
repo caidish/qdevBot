@@ -26,7 +26,7 @@ import { DesktopStationDriverAssistantService } from "../../src/desktop/station-
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import { suitePython } from "./suite-python.js";
-import { expectPrivateMode } from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 const pythonPath = suitePython();
@@ -713,6 +713,10 @@ describe("DesktopStationProfileRevisionService", () => {
     const outside = join(tokenFixture.root, "outside.json");
     writeFileSync(outside, "{}\n", "utf8");
     unlinkSync(tokenPath);
+    if (!symlinksAllowed(join(tokenFixture.storagePath, ".preview-tokens"))) {
+      expectSymlinkPlantingRefused(outside, tokenPath);
+      return;
+    }
     symlinkSync(outside, tokenPath);
     await expect(tokenFixture.service.commit({
       draftId: tokenFixture.draft.draftId,

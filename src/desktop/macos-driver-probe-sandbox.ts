@@ -24,7 +24,7 @@ import type {
   DesktopStationPackageDriverProbeResult,
   DesktopStationSourceDriverProbeResult,
 } from "./contract.js";
-import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
+import { resolveSelectedPythonLayout, windowsVenvBaseInterpreter } from "./runtime-environment-service.js";
 import {
   attestSandboxExecutable,
   defaultSandboxExecutable,
@@ -950,7 +950,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         prepareWindowsSandboxRuntime(
           this.sandboxExecutablePath,
           sandbox,
-          runtime.python.executableRealPath,
+          windowsVenvBaseInterpreter(runtime.environment.pythonPath) ?? runtime.python.executableRealPath,
           runtime.python.prefixRealPath,
           runtime.python.basePrefixRealPath,
         );
@@ -1076,7 +1076,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
   ): Promise<string> {
     const args = this.platform === "win32"
       ? this.windowsSandboxArguments(runtime, runHome, [
-          runtime.python.executableRealPath,
+          windowsVenvBaseInterpreter(runtime.environment.pythonPath) ?? runtime.python.executableRealPath,
           "-I", "-S", "-B", workerPath, requestPath,
         ])
       : [
