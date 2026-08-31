@@ -20,6 +20,10 @@ import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment, re
 
 const DESKTOP_RUNTIME_DISTRIBUTIONS = desktopRuntimeDistributions();
 
+export function runtimeMetadataProbeTimeoutMs(platform: NodeJS.Platform = process.platform): number {
+  return platform === "win32" ? 30_000 : 10_000;
+}
+
 export function runtimeFingerprintProbeTimeoutMs(platform: NodeJS.Platform = process.platform): number {
   return platform === "win32" ? 120_000 : 30_000;
 }
@@ -753,7 +757,7 @@ export class DesktopRuntimeEnvironmentService {
       "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages}))",
     ].join("\n");
     const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath], {
-      timeout: 10_000,
+      timeout: runtimeMetadataProbeTimeoutMs(),
       maxBuffer: 128 * 1024,
     });
     return JSON.parse(output.trim()) as RuntimeProbeResult;
@@ -983,7 +987,7 @@ export class DesktopRuntimeEnvironmentService {
       "print(json.dumps(normalized))",
     ].join("\n");
     const output = this.runIsolatedPython(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath, JSON.stringify(dependencies)], {
-      timeout: 10_000,
+      timeout: runtimeMetadataProbeTimeoutMs(),
       maxBuffer: 128 * 1024,
     });
     return JSON.parse(output.trim()) as NormalizedRuntimeDependency[];

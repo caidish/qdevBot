@@ -10,6 +10,7 @@ import {
   pythonForEnvironment,
   resolveSelectedPythonLayout,
   runtimeFingerprintProbeTimeoutMs,
+  runtimeMetadataProbeTimeoutMs,
 } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode } from "./posix-support.js";
@@ -287,7 +288,10 @@ describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService m
 });
 
 describe("DesktopRuntimeEnvironmentService", () => {
-  it("keeps runtime fingerprint workers bounded while allowing Windows antivirus-filtered scans", () => {
+  it("keeps runtime workers bounded while allowing Windows antivirus-filtered scans", () => {
+    expect(runtimeMetadataProbeTimeoutMs("win32")).toBe(30_000);
+    expect(runtimeMetadataProbeTimeoutMs("linux")).toBe(10_000);
+    expect(runtimeMetadataProbeTimeoutMs("darwin")).toBe(10_000);
     expect(runtimeFingerprintProbeTimeoutMs("win32")).toBe(120_000);
     expect(runtimeFingerprintProbeTimeoutMs("linux")).toBe(30_000);
     expect(runtimeFingerprintProbeTimeoutMs("darwin")).toBe(30_000);
