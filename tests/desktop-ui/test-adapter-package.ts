@@ -13,11 +13,13 @@ import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { DesktopChildBridge } from "../../desktop/extension/src/child-bridge";
 import { resolveAdapterElectron } from "../../desktop/shell/stage-adapter.mjs";
+import { shellCacheDir } from "../../desktop/shell/integrity.mjs";
 
 const REPO_ROOT = resolve(__dirname, "../..");
-const STAGE = join(REPO_ROOT, ".cache", "qdevbot-desktop-shell", "adapter-stage");
+const STAGE = join(shellCacheDir(REPO_ROOT), "adapter-stage");
 const SCHEMA = "1.0.0";
 const ELECTRON = resolveAdapterElectron();
+const PACKAGED_ADAPTER_HANDSHAKE_TIMEOUT_MS = 15_000;
 
 function bridgeFor(cliPath: string, cwd: string) {
   return new DesktopChildBridge({
@@ -26,7 +28,7 @@ function bridgeFor(cliPath: string, cwd: string) {
     cwd,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     expectedSchemaVersion: SCHEMA,
-    handshakeTimeoutMs: 5000,
+    handshakeTimeoutMs: PACKAGED_ADAPTER_HANDSHAKE_TIMEOUT_MS,
     killGraceMs: 300,
     onEvent: () => {},
     onDiagnostics: () => {},

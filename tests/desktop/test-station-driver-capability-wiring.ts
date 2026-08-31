@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { DesktopAdapter } from "../../src/desktop/adapter.js";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
@@ -18,6 +18,7 @@ import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-envi
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
+import { expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 let selectedEnvironment: { kind: DesktopEnvironmentKind; path: string };
@@ -494,6 +495,10 @@ describe.sequential("Station capability observation adapter and profile wiring",
     writeFileSync(sourcePath, originalSource, { encoding: "utf8", mode: 0o600 });
     const sourceTarget = `${sourcePath}.target`;
     renameSync(sourcePath, sourceTarget);
+    if (!symlinksAllowed(dirname(sourcePath))) {
+      expectSymlinkPlantingRefused(sourceTarget, sourcePath);
+      return;
+    }
     symlinkSync(sourceTarget, sourcePath);
     expect(await rpc(fixture.adapter, "station.assistant.driver.capability.inspect", {
       draftId: staged.draft.draftId,

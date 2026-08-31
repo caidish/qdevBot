@@ -46,7 +46,7 @@ import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support
 import { GoalStore } from "../../src/goal/store.js";
 import { TodoStore } from "../../src/planning/store.js";
 import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
-import { expectPrivateMode } from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { desktopRuntimeDistributions } from "../../src/desktop/runtime-packages.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
@@ -4847,7 +4847,8 @@ describe("DesktopAdapter", () => {
     const libraryRecord = stationRegistry.get(importedStation.stationId);
     const persistedStationYaml = readFileSync(libraryRecord.profilePath, "utf8");
 
-    expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
+    const afterStageMigration = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }));
+    expect(afterStageMigration, JSON.stringify(afterStageMigration)).toMatchObject({
       ok: true,
       payload: {
         migration: {
@@ -4866,27 +4867,37 @@ describe("DesktopAdapter", () => {
     mkdirSync(escapedStationRoot);
     writeFileSync(join(escapedStationRoot, "station.yaml"), stationYaml, "utf8");
     writeFileSync(join(escapedStationRoot, "station.control.json"), `${JSON.stringify(descriptor)}\n`, "utf8");
-    const originalRegistryGet = stationRegistry.get.bind(stationRegistry);
-    let stationDirectorySwapped = false;
-    const registryGetSpy = vi.spyOn(stationRegistry, "get").mockImplementation((stationId) => {
-      const record = originalRegistryGet(stationId);
-      if (stationId === importedStation.stationId && !stationDirectorySwapped) {
-        renameSync(stationRoot, stationRootBackup);
-        symlinkSync(escapedStationRoot, stationRoot, "dir");
-        stationDirectorySwapped = true;
-      }
-      return record;
-    });
-    try {
-      expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
-        ok: false,
-        error: { message: expect.stringMatching(/escape|canonical|unsafe|parent/i) },
+    if (!symlinksAllowed(dirname(stationRoot), "dir")) {
+      expectSymlinkPlantingRefused(escapedStationRoot, `${stationRoot}.symlink-refusal`, "dir");
+    } else {
+      const originalRegistryGet = stationRegistry.get.bind(stationRegistry);
+      let stationDirectoryMoved = false;
+      let stationDirectorySwapped = false;
+      const registryGetSpy = vi.spyOn(stationRegistry, "get").mockImplementation((stationId) => {
+        const record = originalRegistryGet(stationId);
+        if (stationId === importedStation.stationId && !stationDirectorySwapped) {
+          renameSync(stationRoot, stationRootBackup);
+          stationDirectoryMoved = true;
+          try {
+            symlinkSync(escapedStationRoot, stationRoot, "dir");
+            stationDirectorySwapped = true;
+          } catch (error) {
+            renameSync(stationRootBackup, stationRoot);
+            stationDirectoryMoved = false;
+            throw error;
+          }
+        }
+        return record;
       });
-    } finally {
-      registryGetSpy.mockRestore();
-      if (stationDirectorySwapped) {
-        rmSync(stationRoot);
-        renameSync(stationRootBackup, stationRoot);
+      try {
+        expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
+          ok: false,
+          error: { message: expect.stringMatching(/escape|canonical|unsafe|parent/i) },
+        });
+      } finally {
+        registryGetSpy.mockRestore();
+        if (stationDirectorySwapped) rmSync(stationRoot, { recursive: true, force: true });
+        if (stationDirectoryMoved) renameSync(stationRootBackup, stationRoot);
       }
     }
 
@@ -4914,7 +4925,8 @@ describe("DesktopAdapter", () => {
     }));
     expect(stagedResponse).toMatchObject({ ok: true, payload: { draft: { revision: opened.revision + 1 } } });
     const staged = stagedResponse.payload as any;
-    expect(await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }))).toMatchObject({
+    const afterDriverStageMigration = await adapter.handle(rawRequest("station.assistant.import.migration.get", { draftId: opened.draftId }));
+    expect(afterDriverStageMigration, JSON.stringify(afterDriverStageMigration)).toMatchObject({
       ok: true,
       payload: { migration: { status: "waiting-for-drivers", instruments: [{ name: "source", bindingStatus: "review-required" }] } },
     });

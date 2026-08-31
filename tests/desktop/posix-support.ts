@@ -31,10 +31,12 @@ export const describePosixOnly = describe.runIf(process.platform !== "win32");
  * be created the guarantee still holds for the same reason — an attacker cannot
  * plant one either — so the caller should return rather than assert nothing.
  */
-export function symlinksAllowed(directory: string): boolean {
+type SymlinkType = Parameters<typeof symlinkSync>[2];
+
+export function symlinksAllowed(directory: string, type?: SymlinkType): boolean {
   const probe = join(directory, `.qdevbot-symlink-probe-${randomUUID()}`);
   try {
-    symlinkSync(join(directory, "probe-target"), probe);
+    symlinkSync(type === "dir" ? directory : join(directory, "probe-target"), probe, type);
     return true;
   } catch {
     return false;
@@ -50,8 +52,8 @@ export function symlinksAllowed(directory: string): boolean {
  * host refuses to create one, that guarantee holds because the attack cannot be
  * staged — but only if the refusal is real. Checking it keeps the Windows branch
  * of these tests meaningful rather than vacuous. */
-export function expectSymlinkPlantingRefused(target: string, path: string): void {
-  expect(() => symlinkSync(target, path), `${path} must not be plantable on a host without symlink privilege`).toThrow();
+export function expectSymlinkPlantingRefused(target: string, path: string, type?: SymlinkType): void {
+  expect(() => symlinkSync(target, path, type), `${path} must not be plantable on a host without symlink privilege`).toThrow();
 }
 
 /** Assert a path is private using the native permission model on each host. */
