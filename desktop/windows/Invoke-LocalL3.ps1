@@ -41,7 +41,7 @@ function FlatArgs([object[]]$Items) {
       foreach ($inner in $item) { if ($null -ne $inner) { $flat += [string]$inner } }
     } else { $flat += [string]$item }
   }
-  return [string[]]$flat
+  return ,([string[]]$flat)
 }
 
 function Run([string]$Exe, [Parameter(ValueFromRemainingArguments = $true)][object[]]$CommandArgs) {
