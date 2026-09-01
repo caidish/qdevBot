@@ -123,6 +123,7 @@ jobs:
           QDEVBOT_AUTHENTICODE_PFX_PASSWORD: ${{ secrets.QDEVBOT_WINDOWS_SIGNING_PFX_PASSWORD }}
           QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: ${{ secrets.QDEVBOT_AUTHENTICODE_TIMESTAMP_URL }}
         run: |
+          npm run desktop:windows:authenticode:verify
           npm run desktop:prepare
           npm run desktop:runtime:build
           npm run desktop:package:windows:installer

@@ -172,11 +172,17 @@ describe("Windows packaged release evidence helpers", () => {
 
   it("preflights Windows Authenticode before the expensive package build", () => {
     const source = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
+    const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const preflight = source.indexOf("preflightWindowsAuthenticode({ platform, environment: authenticodeEnvironment })");
     const runtime = source.indexOf("const runtimeBundlePath = resolve(");
+    const workflowPreflight = packaged.indexOf("npm run desktop:windows:authenticode:verify");
+    const workflowPrepare = packaged.indexOf("npm run desktop:prepare");
     expect(preflight).toBeGreaterThan(0);
     expect(runtime).toBeGreaterThan(0);
+    expect(workflowPreflight).toBeGreaterThan(0);
+    expect(workflowPrepare).toBeGreaterThan(0);
     expect(preflight).toBeLessThan(runtime);
+    expect(workflowPreflight).toBeLessThan(workflowPrepare);
   });
 
   it("reuses an attested Windows sandbox host when the C# source is unchanged", () => {
