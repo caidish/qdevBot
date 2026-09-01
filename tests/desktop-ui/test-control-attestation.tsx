@@ -94,8 +94,9 @@ async function bootHeldAttestationReload() {
 describe("ATT: control attestation honesty", () => {
   it("ATT-1 before attestation the workspace waits honestly — no control-ready claim anywhere", async () => {
     const latency = 100;
-    const { store } = await renderWorkspace(latency);
+    const { store, transport } = await renderWorkspace(latency);
     await drainBootEvents(latency);
+    transport.holdControlAttestation = true;
 
     fireEvent.click(screen.getByTestId("exp-start-control"));
     const dialog = await screen.findByTestId("switch-control-confirm");
