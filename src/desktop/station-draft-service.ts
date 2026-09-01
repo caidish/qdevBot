@@ -51,7 +51,9 @@ const AUDITED_QCODES_VERSION = "0.56.0";
 const AUDITED_QCODES_SCHEMA_SHA256 = "0fc50cbed417a036c0759ec5c698b80257a18aec6a4aa3bebbc60e0505296364";
 const MAX_PINNED_PYTHON_BYTES = 256 * 1024 * 1024;
 // A cold isolated QCoDeS import is materially slower on Windows under parallel test and desktop load.
-const QCODES_SCHEMA_VALIDATION_TIMEOUT_MS = process.platform === "win32" ? 30_000 : 15_000;
+// Windows hosted runners can spend tens of seconds importing QCoDeS from a
+// freshly provisioned Python tree while antivirus filters the package scan.
+const QCODES_SCHEMA_VALIDATION_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 15_000;
 const AUDITED_QCODES_EXAMPLE_DRIVER_TYPES = new Set([
   "qcodes.instrument_drivers.mock_instruments.MockDAC",
   "qcodes.instrument_drivers.mock_instruments.MockParabola",
