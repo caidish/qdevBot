@@ -48,8 +48,13 @@ Use it in a new PowerShell session before signed packaging:
 
 ```powershell
 . D:\qdevbot-cache\qdevbot-release-env.ps1
+npm run desktop:windows:authenticode:verify
 npm run desktop:package:windows:signed
 ```
+
+`desktop:windows:authenticode:verify` is a cheap preflight. It checks the
+configured certificate, Windows SDK SignTool, and timestamp URL before the
+expensive package build starts.
 
 This local certificate is only for local development and release-path testing.
 Public releases still require a CA-issued Authenticode certificate supplied

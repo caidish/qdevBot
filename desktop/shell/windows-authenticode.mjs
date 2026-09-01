@@ -396,10 +396,19 @@ export function signWindowsExecutable(path, options = {}) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
     const args = process.argv.slice(2);
-    if (args.length !== 2 || args[0] !== "--app") throw new Error("Usage: windows-authenticode.mjs --app <packaged-app-directory>");
-    const result = signWindowsApplication(args[1]);
-    console.log(`[windows-authenticode] verified ${result.signedFileCount} PE signature(s)`);
-    console.log(`[windows-authenticode] certificate: ${result.certificate.thumbprint}`);
+    if (args.length === 1 && args[0] === "--preflight") {
+      const result = preflightWindowsAuthenticode();
+      console.log("[windows-authenticode] preflight ok");
+      console.log(`[windows-authenticode] certificate: ${result.certificate.thumbprint}`);
+      console.log(`[windows-authenticode] timestamp:   ${result.timestampUrl}`);
+      console.log(`[windows-authenticode] signtool:    ${result.signtoolSha256}`);
+    } else if (args.length === 2 && args[0] === "--app") {
+      const result = signWindowsApplication(args[1]);
+      console.log(`[windows-authenticode] verified ${result.signedFileCount} PE signature(s)`);
+      console.log(`[windows-authenticode] certificate: ${result.certificate.thumbprint}`);
+    } else {
+      throw new Error("Usage: windows-authenticode.mjs --preflight | --app <packaged-app-directory>");
+    }
   } catch (error) {
     console.error(`[windows-authenticode] FAILED: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

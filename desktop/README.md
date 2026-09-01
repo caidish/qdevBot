@@ -61,6 +61,7 @@ npm run desktop:prepare    # Code OSS 基座可复现准备（sha256 校验 + pa
 npm run desktop:package:macos    # 在原生 macOS 主机生成现有 macOS package
 npm run desktop:package:windows  # 在原生 Windows x64 主机生成对应 Windows package
 npm run desktop:windows:authenticode:local # 配置本机自签 Authenticode 环境，仅用于本地测试
+npm run desktop:windows:authenticode:verify # 快速预检证书、SignTool 与 timestamp 配置
 npm run desktop:package:windows:installer # 生成经 Authenticode 验证的用户级安装器（必须配置真实证书）
 npm run desktop:install:windows  # 运行已生成并签名的安装器
 npm run desktop:uninstall:windows # 运行安装目录内已签名的卸载器

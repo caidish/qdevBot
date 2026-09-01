@@ -153,15 +153,20 @@ describe("Windows packaged release evidence helpers", () => {
       scripts: Record<string, string>;
     };
     const source = readFileSync(new URL("../../desktop/windows/Initialize-LocalAuthenticode.ps1", import.meta.url), "utf8");
+    const authenticode = readFileSync(new URL("../../desktop/shell/windows-authenticode.mjs", import.meta.url), "utf8");
     const readme = readFileSync(new URL("../../desktop/windows/README.md", import.meta.url), "utf8");
     expect(manifest.scripts["desktop:windows:authenticode:local"]).toContain("Initialize-LocalAuthenticode.ps1");
+    expect(manifest.scripts["desktop:windows:authenticode:verify"]).toContain("windows-authenticode.mjs --preflight");
     expect(source).toContain("New-SelfSignedCertificate");
     expect(source).toContain("Cert:\\CurrentUser\\My");
     expect(source).toContain("QDEVBOT_AUTHENTICODE_THUMBPRINT");
     expect(source).toContain("QDEVBOT_AUTHENTICODE_PFX_PASSWORD");
     expect(source).toContain("qdevbot-release-env.ps1");
     expect(source).not.toContain("Read-Host");
+    expect(authenticode).toContain("--preflight");
+    expect(authenticode).toContain("preflightWindowsAuthenticode()");
     expect(readme).toContain("npm run desktop:windows:authenticode:local");
+    expect(readme).toContain("npm run desktop:windows:authenticode:verify");
     expect(readme).toContain("Public releases still require a CA-issued Authenticode certificate");
   });
 
