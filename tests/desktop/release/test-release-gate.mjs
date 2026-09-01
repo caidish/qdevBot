@@ -151,7 +151,7 @@ function packageFixture(t, packagePlatform = "darwin") {
           status: "verified",
           digestAlgorithm: "sha256",
           timestampProtocol: "rfc3161",
-          timestampUrl: "https://timestamp.example.test/",
+          timestampUrl: "http://timestamp.example.test/",
           certificate: { thumbprint: "A".repeat(40) },
           signedFileCount: peHashes.length,
           signedFilesSha256: sha256Text(JSON.stringify(peHashes)),

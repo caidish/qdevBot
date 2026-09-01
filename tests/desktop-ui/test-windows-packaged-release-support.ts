@@ -148,6 +148,23 @@ describe("Windows packaged release evidence helpers", () => {
     expect(source).not.toContain("Repo pins Node $pinned; observed");
   });
 
+  it("keeps local Authenticode setup script-based and password-free", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
+      scripts: Record<string, string>;
+    };
+    const source = readFileSync(new URL("../../desktop/windows/Initialize-LocalAuthenticode.ps1", import.meta.url), "utf8");
+    const readme = readFileSync(new URL("../../desktop/windows/README.md", import.meta.url), "utf8");
+    expect(manifest.scripts["desktop:windows:authenticode:local"]).toContain("Initialize-LocalAuthenticode.ps1");
+    expect(source).toContain("New-SelfSignedCertificate");
+    expect(source).toContain("Cert:\\CurrentUser\\My");
+    expect(source).toContain("QDEVBOT_AUTHENTICODE_THUMBPRINT");
+    expect(source).toContain("QDEVBOT_AUTHENTICODE_PFX_PASSWORD");
+    expect(source).toContain("qdevbot-release-env.ps1");
+    expect(source).not.toContain("Read-Host");
+    expect(readme).toContain("npm run desktop:windows:authenticode:local");
+    expect(readme).toContain("Public releases still require a CA-issued Authenticode certificate");
+  });
+
   it("preflights Windows Authenticode before the expensive package build", () => {
     const source = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
     const preflight = source.indexOf("preflightWindowsAuthenticode({ platform, environment: authenticodeEnvironment })");

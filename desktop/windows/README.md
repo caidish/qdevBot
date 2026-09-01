@@ -28,6 +28,33 @@ Or through npm:
 npm run desktop:windows:l3:local
 ```
 
+## Local Authenticode bootstrap
+
+For local signed-package smoke tests, create or reuse a CurrentUser code-signing
+certificate and write the required user-level environment variables:
+
+```powershell
+npm run desktop:windows:authenticode:local
+```
+
+The script uses `QDEVBOT_AUTHENTICODE_THUMBPRINT` mode and clears the user-level
+PFX variables. It also writes this activation helper:
+
+```powershell
+D:\qdevbot-cache\qdevbot-release-env.ps1
+```
+
+Use it in a new PowerShell session before signed packaging:
+
+```powershell
+. D:\qdevbot-cache\qdevbot-release-env.ps1
+npm run desktop:package:windows:signed
+```
+
+This local certificate is only for local development and release-path testing.
+Public releases still require a CA-issued Authenticode certificate supplied
+through the release runner secrets.
+
 Useful options:
 
 ```powershell

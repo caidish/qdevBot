@@ -48,7 +48,8 @@
     "test:desktop:release:preflight": "node tests/desktop/release/run-release-gate.mjs --level release --preflight",
     "test:desktop:verifier:self": "node --test tests/desktop/release/test-release-gate.mjs",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "desktop:windows:l3:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./desktop/windows/Invoke-LocalL3.ps1"
+    "desktop:windows:l3:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./desktop/windows/Invoke-LocalL3.ps1",
+    "desktop:windows:authenticode:local": "powershell -NoProfile -ExecutionPolicy Bypass -File ./desktop/windows/Initialize-LocalAuthenticode.ps1"
   },
   "keywords": [
     "quantum",

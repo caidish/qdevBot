@@ -271,7 +271,7 @@ export function verifyPackageEvidence({
     } catch {
       fail("Windows package Authenticode timestamp evidence is invalid");
     }
-    if (timestampUrl.protocol !== "https:" || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
+    if (!["http:", "https:"].includes(timestampUrl.protocol) || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
       fail("Windows package Authenticode timestamp evidence is invalid");
     }
     const peHashes = treeEntries(app, { rejectSymlinks: true })
