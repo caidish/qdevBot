@@ -157,7 +157,7 @@ export function createWindowsInstallerManifest(options = {}) {
   } catch {
     throw new Error("Windows package Authenticode timestamp evidence is invalid.");
   }
-  if (timestampUrl.protocol !== "https:" || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
+  if (!["http:", "https:"].includes(timestampUrl.protocol) || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
     throw new Error("Windows package Authenticode timestamp evidence is invalid.");
   }
 

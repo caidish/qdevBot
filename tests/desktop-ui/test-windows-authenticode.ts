@@ -59,7 +59,7 @@ function installerFixture() {
       status: "verified",
       digestAlgorithm: "sha256",
       timestampProtocol: "rfc3161",
-      timestampUrl: "https://timestamp.example.test/",
+      timestampUrl: "http://timestamp.example.test/",
       certificate: { thumbprint: "A".repeat(40) },
       signedFileCount: peHashes.length,
       signedFilesSha256: sha256Text(JSON.stringify(peHashes)),
@@ -77,11 +77,11 @@ describe("Windows Authenticode release signing", () => {
   it("accepts one exact store certificate and a credential-free RFC3161 endpoint", () => {
     const request = readAuthenticodeRequest({
       QDEVBOT_AUTHENTICODE_THUMBPRINT: ` ${"a".repeat(20)} ${"b".repeat(20)} `,
-      QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: "https://timestamp.example.test/rfc3161",
+      QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: "http://timestamp.example.test/rfc3161",
     });
 
     expect(request).toEqual({
-      timestampUrl: "https://timestamp.example.test/rfc3161",
+      timestampUrl: "http://timestamp.example.test/rfc3161",
       thumbprint: `${"A".repeat(20)}${"B".repeat(20)}`,
       pfxPath: null,
       pfxPassword: null,
@@ -100,7 +100,7 @@ describe("Windows Authenticode release signing", () => {
       QDEVBOT_AUTHENTICODE_PFX: pfx,
       QDEVBOT_AUTHENTICODE_PFX_PASSWORD: "fixture-only-password",
     })).toMatchObject({
-      timestampUrl: "https://timestamp.digicert.com/",
+      timestampUrl: "http://timestamp.digicert.com/",
       pfxPath: pfx,
       pfxPassword: "fixture-only-password",
       thumbprint: null,
@@ -119,12 +119,12 @@ describe("Windows Authenticode release signing", () => {
       .toThrow(/exact SHA-1/);
     expect(() => readAuthenticodeRequest({
       QDEVBOT_AUTHENTICODE_THUMBPRINT: "A".repeat(40),
-      QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: "http://timestamp.example.test",
-    })).toThrow(/credential-free HTTPS/);
+      QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: "ftp://timestamp.example.test",
+    })).toThrow(/credential-free HTTP\(S\)/);
     expect(() => readAuthenticodeRequest({
       QDEVBOT_AUTHENTICODE_THUMBPRINT: "A".repeat(40),
       QDEVBOT_AUTHENTICODE_TIMESTAMP_URL: "https://user:pass@timestamp.example.test/#unsafe",
-    })).toThrow(/credential-free HTTPS/);
+    })).toThrow(/credential-free HTTP\(S\)/);
     expect(() => signWindowsApplication("C:\\QDevBot", { platform: "darwin" }))
       .toThrow(/requires Windows/);
     expect(() => signWindowsExecutable("C:\\QDevBot Installer.exe", { platform: "darwin" }))

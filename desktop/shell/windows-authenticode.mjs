@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const SHA1 = /^[A-F0-9]{40}$/;
 const PE_EXTENSION = /\.(?:exe|dll|node)$/i;
-const DEFAULT_TIMESTAMP_URL = "https://timestamp.digicert.com";
+const DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com";
 
 function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -76,10 +76,10 @@ export function readAuthenticodeRequest(environment = process.env) {
   try {
     parsedTimestamp = new URL(timestampUrl);
   } catch {
-    throw new Error("QDEVBOT_AUTHENTICODE_TIMESTAMP_URL must be a valid HTTPS URL.");
+    throw new Error("QDEVBOT_AUTHENTICODE_TIMESTAMP_URL must be a valid HTTP(S) URL.");
   }
-  if (parsedTimestamp.protocol !== "https:" || parsedTimestamp.username || parsedTimestamp.password || parsedTimestamp.hash) {
-    throw new Error("QDEVBOT_AUTHENTICODE_TIMESTAMP_URL must be a credential-free HTTPS URL without a fragment.");
+  if (!["http:", "https:"].includes(parsedTimestamp.protocol) || parsedTimestamp.username || parsedTimestamp.password || parsedTimestamp.hash) {
+    throw new Error("QDEVBOT_AUTHENTICODE_TIMESTAMP_URL must be a credential-free HTTP(S) URL without a fragment.");
   }
   if (pfxValue && !environment.QDEVBOT_AUTHENTICODE_PFX_PASSWORD) {
     throw new Error("QDEVBOT_AUTHENTICODE_PFX_PASSWORD is required with QDEVBOT_AUTHENTICODE_PFX.");
