@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Tree, shellCacheDir } from "./integrity.mjs";
@@ -17,6 +17,7 @@ const STAGE_DIR = join(shellCacheDir(REPO_ROOT), "adapter-stage");
 const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
 const UPSTREAM = JSON.parse(readFileSync(join(HERE, "UPSTREAM.json"), "utf8"));
 const PINNED_ELECTRON = UPSTREAM.electron;
+const STAGE_SCHEMA_VERSION = 5;
 
 function lockHash() {
   return createHash("sha256").update(readFileSync(join(REPO_ROOT, "package-lock.json"))).digest("hex");
@@ -28,6 +29,31 @@ export function excludeAdapterDependency(path) {
 
 export function adapterDependenciesSha256(stageDir) {
   return sha256Tree(join(stageDir, "node_modules"), { exclude: excludeAdapterDependency });
+}
+
+function nativeVariant(platform, arch) {
+  if (arch === "arm") return `${platform}_armhf`;
+  return `${platform}_${arch}`;
+}
+
+export function pruneAdapterNativeDependencies(stageDir, {
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const removed = [];
+  const koffiRoot = join(stageDir, "node_modules", "koffi", "build", "koffi");
+  if (existsSync(koffiRoot)) {
+    const expected = nativeVariant(platform, arch);
+    if (!existsSync(join(koffiRoot, expected))) {
+      throw new Error(`koffi native binding for ${expected} is missing from adapter dependencies.`);
+    }
+    for (const entry of readdirSync(koffiRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === expected) continue;
+      rmSync(join(koffiRoot, entry.name), { recursive: true, force: true });
+      removed.push(`koffi/build/koffi/${entry.name}`);
+    }
+  }
+  return removed.sort();
 }
 
 function preparedElectron(cacheDir) {
@@ -95,6 +121,8 @@ function electronRuntime(executable) {
 export function verifyAdapterNativeRuntime(stageDir, executable) {
   execFileSync(executable, ["-e", [
     "const Database = require('better-sqlite3');",
+    "const koffi = require('koffi');",
+    "if (!Number.isInteger(koffi.sizeof('void *'))) throw new Error('koffi native binding failed');",
     "const db = new Database(':memory:');",
     "const row = db.prepare('select 1 as value').get();",
     "db.close();",
@@ -117,7 +145,7 @@ export function stageAdapterDeps({
   const runtime = electronRuntime(electronExecutable);
   const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
   const baseMarker = {
-    schemaVersion: 4,
+    schemaVersion: STAGE_SCHEMA_VERSION,
     platform: process.platform,
     arch: process.arch,
     packageLockSha256: hash,
@@ -131,12 +159,7 @@ export function stageAdapterDeps({
         && previous.arch === baseMarker.arch
         && previous.packageLockSha256 === baseMarker.packageLockSha256
         && JSON.stringify(previous.runtime) === JSON.stringify(baseMarker.runtime);
-      if (sameInputs && previous.schemaVersion === 4 && typeof previous.adapterDependenciesSha256 === "string") {
-        verifyAdapterNativeRuntime(stageDir, electronExecutable);
-        console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
-        return stageDir;
-      }
-      if (sameInputs && previous.schemaVersion === 3) {
+      if (sameInputs && previous.schemaVersion === STAGE_SCHEMA_VERSION && typeof previous.adapterDependenciesSha256 === "string") {
         verifyAdapterNativeRuntime(stageDir, electronExecutable);
         console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
         return stageDir;
@@ -193,6 +216,10 @@ export function stageAdapterDeps({
     stdio: "inherit",
     timeout: 15 * 60 * 1000,
   });
+  const pruned = pruneAdapterNativeDependencies(stageDir);
+  if (pruned.length > 0) {
+    console.log(`[stage-adapter] pruned ${pruned.length} foreign native dependency variant(s)`);
+  }
   verifyAdapterNativeRuntime(stageDir, electronExecutable);
   const marker = { ...baseMarker, adapterDependenciesSha256: adapterDependenciesSha256(stageDir) };
   writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, "utf8");

@@ -23,6 +23,7 @@ import {
   findForbiddenExtensionArgument,
   loadExtensionPolicy,
 } from "../../desktop/shell/extension-policy.mjs";
+import { pruneAdapterNativeDependencies } from "../../desktop/shell/stage-adapter.mjs";
 import { fileURLToPath } from "node:url";
 import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 
@@ -89,6 +90,23 @@ function fixture() {
 }
 
 describe("SHELL: atomic built-in extension staging", () => {
+  it("prunes foreign koffi native variants from packaged adapter dependencies", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-adapter-native-prune-"));
+    temporaryRoots.push(root);
+    for (const variant of ["darwin_arm64", "linux_x64", "win32_arm64", "win32_x64"]) {
+      mkdirSync(join(root, "node_modules", "koffi", "build", "koffi", variant), { recursive: true });
+      writeFileSync(join(root, "node_modules", "koffi", "build", "koffi", variant, "koffi.node"), variant);
+    }
+
+    expect(pruneAdapterNativeDependencies(root, { platform: "win32", arch: "x64" })).toEqual([
+      "koffi/build/koffi/darwin_arm64",
+      "koffi/build/koffi/linux_x64",
+      "koffi/build/koffi/win32_arm64",
+    ]);
+    expect(existsSync(join(root, "node_modules", "koffi", "build", "koffi", "win32_x64", "koffi.node"))).toBe(true);
+    expect(existsSync(join(root, "node_modules", "koffi", "build", "koffi", "darwin_arm64"))).toBe(false);
+  });
+
   it("records source hashes, detects stale bytes, and replaces them atomically", () => {
     const item = fixture();
     const first = install(item.options);

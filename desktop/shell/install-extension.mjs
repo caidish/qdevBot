@@ -70,7 +70,7 @@ function adapterDependenciesSha256(nodeModules, packageLockSha256, cachedSha256)
     try {
       const marker = JSON.parse(readFileSync(markerPath, "utf8"));
       if (
-        marker.schemaVersion === 4
+        marker.schemaVersion === 5
         && marker.platform === process.platform
         && marker.arch === process.arch
         && marker.packageLockSha256 === packageLockSha256
