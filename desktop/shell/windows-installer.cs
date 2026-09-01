@@ -244,6 +244,8 @@ namespace QDevBotInstaller
         private const string ResourceName = "QDevBot.Installer.Manifest.json";
         private const string StateFile = "INSTALL-STATE.json";
         private const string UninstallerFile = "Uninstall QDevBot Desktop.exe";
+        private const string LongPathPrefix = @"\\?\";
+        private const string LongUncPathPrefix = @"\\?\UNC\";
         private const int MaxFiles = 100000;
         private const long MaxBytes = 8L * 1024L * 1024L * 1024L;
         private static readonly Regex Hash = new Regex("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
@@ -259,7 +261,9 @@ namespace QDevBotInstaller
         [STAThread]
         private static int Main(string[] args)
         {
+            EnableLongPathSupport();
             bool cleanup = args.Length > 0 && args[0] == "--cleanup";
+            bool verifyOnly = args.Length == 1 && args[0] == "--verify";
             bool verifyInstalled = args.Length == 1 && args[0] == "--verify-installed";
             try
             {
@@ -309,7 +313,8 @@ namespace QDevBotInstaller
             }
             catch (Exception error)
             {
-                if (!cleanup && !verifyInstalled) MessageBoxW(IntPtr.Zero, error.Message, "QDevBot Desktop installer failed", 0x10);
+                Console.Error.WriteLine(error.ToString());
+                if (!cleanup && !verifyOnly && !verifyInstalled) MessageBoxW(IntPtr.Zero, error.Message, "QDevBot Desktop installer failed", 0x10);
                 return 1;
             }
         }
@@ -388,30 +393,30 @@ namespace QDevBotInstaller
             VerifyPayload(source, manifest, false, true);
             string target = InstallRoot(manifest);
             string parent = Path.GetDirectoryName(target);
-            Directory.CreateDirectory(parent);
+            CreateDirectory(parent);
             RejectReparsePoint(parent, "Installation parent");
             string stage = Path.Combine(parent, ".QDevBot Desktop.installing");
             string backup = Path.Combine(parent, ".QDevBot Desktop.backup");
             RecoverInterruptedInstall(target, stage, backup, manifest);
-            bool hadPrevious = Directory.Exists(target);
+            bool hadPrevious = DirectoryExists(target);
             if (hadPrevious) ReadOwnedState(target, manifest);
 
             DeleteControlledDirectory(stage, parent, ".QDevBot Desktop.installing", false);
-            Directory.CreateDirectory(stage);
+            CreateDirectory(stage);
             try
             {
                 CopyDirectory(source, stage);
                 string uninstaller = Path.Combine(stage, UninstallerFile);
-                File.Copy(self, uninstaller, false);
+                CopyFile(self, uninstaller, false);
                 if (HashFile(uninstaller) != HashFile(self)) throw new InvalidDataException("The staged uninstaller does not match the running signed installer.");
                 NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
                 WriteState(stage, target, manifest, manifestHash);
                 VerifyPayload(stage, manifest, true, true);
 
-                if (hadPrevious) Directory.Move(target, backup);
+                if (hadPrevious) MoveDirectory(target, backup);
                 try
                 {
-                    Directory.Move(stage, target);
+                    MoveDirectory(stage, target);
                     RegisterProtocol(target, manifest);
                     RegisterShortcut(target, manifest);
                     VerifyPayload(target, manifest, true, true);
@@ -421,7 +426,7 @@ namespace QDevBotInstaller
                 catch
                 {
                     BestEffortDeleteDirectory(target, parent);
-                    if (Directory.Exists(backup)) Directory.Move(backup, target);
+                    if (DirectoryExists(backup)) MoveDirectory(backup, target);
                     if (!hadPrevious) BestEffortRemoveRegistration(target, manifest);
                     throw;
                 }
@@ -433,16 +438,16 @@ namespace QDevBotInstaller
         {
             string parent = Path.GetDirectoryName(target);
             DeleteControlledDirectory(stage, parent, ".QDevBot Desktop.installing", false);
-            if (!Directory.Exists(backup)) return;
+            if (!DirectoryExists(backup)) return;
             ReadOwnedState(backup, manifest);
-            if (!Directory.Exists(target))
+            if (!DirectoryExists(target))
             {
-                Directory.Move(backup, target);
+                MoveDirectory(backup, target);
                 return;
             }
             ReadOwnedState(target, manifest);
             BestEffortDeleteDirectory(target, parent);
-            Directory.Move(backup, target);
+            MoveDirectory(backup, target);
         }
 
         private static void WriteState(string stage, string target, InstallerManifest manifest, string manifestHash)
@@ -462,15 +467,15 @@ namespace QDevBotInstaller
             };
             string path = Path.Combine(stage, StateFile);
             string temporary = path + ".tmp";
-            File.WriteAllText(temporary, Json.Serialize(state), new UTF8Encoding(false));
-            File.Move(temporary, path);
+            WriteTextFile(temporary, Json.Serialize(state), new UTF8Encoding(false));
+            MoveFile(temporary, path);
         }
 
         private static InstallState ReadState(string root, InstallerManifest manifest, string requiredManifestHash)
         {
             string canonicalRoot = CanonicalDirectory(root, "Installed application root");
             string path = CanonicalFile(Path.Combine(canonicalRoot, StateFile), "Installation state");
-            InstallState state = Json.Deserialize<InstallState>(File.ReadAllText(path, Encoding.UTF8));
+            InstallState state = Json.Deserialize<InstallState>(ReadTextFile(path, Encoding.UTF8));
             if (state == null || state.schemaVersion != 1 || state.productId != manifest.productId || !SamePath(state.installRoot, InstallRoot(manifest)) ||
                 state.applicationExecutable != manifest.applicationExecutable || state.packageManifestFile != manifest.packageManifestFile ||
                 state.packageManifestSha256 != manifest.packageManifestSha256 || state.signerThumbprint != manifest.signerThumbprint ||
@@ -485,7 +490,7 @@ namespace QDevBotInstaller
         {
             string canonicalRoot = CanonicalDirectory(root, "Existing installation root");
             string statePath = CanonicalFile(Path.Combine(canonicalRoot, StateFile), "Existing installation state");
-            InstallState state = Json.Deserialize<InstallState>(File.ReadAllText(statePath, Encoding.UTF8));
+            InstallState state = Json.Deserialize<InstallState>(ReadTextFile(statePath, Encoding.UTF8));
             if (state == null || state.schemaVersion != 1 || state.productId != manifest.productId ||
                 !SamePath(state.installRoot, InstallRoot(manifest)) || state.urlProtocol != manifest.urlProtocol ||
                 state.appUserModelId != manifest.appUserModelId || state.signerThumbprint != manifest.signerThumbprint ||
@@ -515,11 +520,11 @@ namespace QDevBotInstaller
                 PayloadFile evidence;
                 if (!expected.TryGetValue(relative, out evidence) || !observed.Add(relative))
                     throw new InvalidDataException("The installer payload contains an unmanifested file: " + relative);
-                FileInfo info = new FileInfo(filePath);
-                if (info.Length != evidence.size || HashFile(filePath) != evidence.sha256)
+                long size = FileLength(filePath);
+                if (size != evidence.size || HashFile(filePath) != evidence.sha256)
                     throw new InvalidDataException("The installer payload file does not match its signed hash: " + relative);
                 if (verifySignatures && evidence.pe) NativeSignature.Verify(filePath, manifest.signerThumbprint);
-                checked { total += info.Length; }
+                checked { total += size; }
             }
             if (observed.Count != expected.Count || total != manifest.totalBytes)
                 throw new InvalidDataException("The installer payload inventory is incomplete.");
@@ -543,15 +548,15 @@ namespace QDevBotInstaller
             {
                 string directory = pending.Pop();
                 RejectReparsePoint(directory, "Payload directory");
-                string[] directories = Directory.GetDirectories(directory);
+                string[] directories = GetDirectories(directory);
                 Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
                 for (int index = directories.Length - 1; index >= 0; index--) pending.Push(directories[index]);
-                string[] files = Directory.GetFiles(directory);
+                string[] files = GetFiles(directory);
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
                 foreach (string file in files)
                 {
                     RejectReparsePoint(file, "Payload file");
-                    yield return CanonicalFile(file, "Payload file");
+                    yield return FullPath(file);
                 }
             }
         }
@@ -564,7 +569,7 @@ namespace QDevBotInstaller
             {
                 string current = pending.Pop();
                 RejectReparsePoint(current, "Payload source directory");
-                string[] directories = Directory.GetDirectories(current);
+                string[] directories = GetDirectories(current);
                 Array.Sort(directories, StringComparer.OrdinalIgnoreCase);
                 for (int index = directories.Length - 1; index >= 0; index--)
                 {
@@ -572,14 +577,14 @@ namespace QDevBotInstaller
                     RejectReparsePoint(directory, "Payload source directory");
                     pending.Push(directory);
                 }
-                string[] files = Directory.GetFiles(current);
+                string[] files = GetFiles(current);
                 Array.Sort(files, StringComparer.OrdinalIgnoreCase);
                 foreach (string file in files)
                 {
                     RejectReparsePoint(file, "Payload source file");
                     string target = Path.Combine(destination, RelativePath(source, file).Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(target));
-                    File.Copy(file, target, false);
+                    CreateDirectory(Path.GetDirectoryName(target));
+                    CopyFile(file, target, false);
                 }
             }
         }
@@ -624,8 +629,8 @@ namespace QDevBotInstaller
         {
             string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
             string link = ProgramsShortcut(manifest);
-            Directory.CreateDirectory(Path.GetDirectoryName(link));
-            if (File.Exists(link)) Shortcut.Validate(link, executable, manifest.appUserModelId, String.Empty);
+            CreateDirectory(Path.GetDirectoryName(link));
+            if (FileExists(link)) Shortcut.Validate(link, executable, manifest.appUserModelId, String.Empty);
             Shortcut.Create(link, executable, Path.GetDirectoryName(executable), manifest.shellName, manifest.appUserModelId, String.Empty);
         }
 
@@ -652,12 +657,12 @@ namespace QDevBotInstaller
             string expectedUninstaller = Path.Combine(target, UninstallerFile);
             if (!SamePath(self, expectedUninstaller)) throw new InvalidOperationException("Uninstall must run from the installed signed uninstaller.");
             string temporary = Path.Combine(Path.GetTempPath(), "qdevbot-uninstaller-" + Guid.NewGuid().ToString("N") + ".exe");
-            File.Copy(self, temporary, false);
+            CopyFile(self, temporary, false);
             if (HashFile(temporary) != HashFile(self)) throw new InvalidDataException("The temporary uninstaller copy is not exact.");
             NativeSignature.Verify(temporary, manifest.signerThumbprint);
             string parent = Path.GetDirectoryName(target);
             string tombstone = Path.Combine(parent, ".QDevBot Desktop.uninstalling-" + Guid.NewGuid().ToString("N"));
-            Directory.Move(target, tombstone);
+            MoveDirectory(target, tombstone);
             try
             {
                 RemoveRegistration(target, manifest);
@@ -670,8 +675,8 @@ namespace QDevBotInstaller
             }
             catch
             {
-                Directory.Move(tombstone, target);
-                try { File.Delete(temporary); } catch { }
+                MoveDirectory(tombstone, target);
+                try { DeleteFile(temporary); } catch { }
                 throw;
             }
         }
@@ -684,21 +689,21 @@ namespace QDevBotInstaller
                 throw new ArgumentException("Invalid uninstall parent process identity.");
             string installRoot = InstallRoot(manifest);
             string parent = Path.GetDirectoryName(installRoot);
-            string tombstone = Path.GetFullPath(args[1]);
+            string tombstone = FullPath(args[1]);
             string name = Path.GetFileName(tombstone);
             if (!SamePath(Path.GetDirectoryName(tombstone), parent) || !Regex.IsMatch(name, "^\\.QDevBot Desktop\\.uninstalling-[a-f0-9]{32}$", RegexOptions.CultureInvariant))
                 throw new InvalidDataException("Uninstall cleanup target is outside the controlled installation parent.");
             ReadState(tombstone, manifest, manifestHash);
             VerifyPayload(tombstone, manifest, true, true);
             try { Process.GetProcessById(parentPid).WaitForExit(30000); } catch (ArgumentException) { }
-            for (int attempt = 0; attempt < 20 && Directory.Exists(tombstone); attempt++)
+            for (int attempt = 0; attempt < 20 && DirectoryExists(tombstone); attempt++)
             {
-                try { Directory.Delete(tombstone, true); }
+                try { DeleteDirectory(tombstone, true); }
                 catch (IOException) { Thread.Sleep(250); }
                 catch (UnauthorizedAccessException) { Thread.Sleep(250); }
             }
-            if (Directory.Exists(tombstone)) throw new IOException("The controlled installation directory could not be removed.");
-            MoveFileEx(self, null, 0x4);
+            if (DirectoryExists(tombstone)) throw new IOException("The controlled installation directory could not be removed.");
+            MoveFileEx(ExtendedPath(self), null, 0x4);
             return 0;
         }
 
@@ -720,9 +725,9 @@ namespace QDevBotInstaller
 
         private static void RemoveShortcut(string link, string executable, InstallerManifest manifest, string arguments)
         {
-            if (!File.Exists(link)) return;
+            if (!FileExists(link)) return;
             Shortcut.Validate(link, executable, manifest.appUserModelId, arguments);
-            File.Delete(link);
+            DeleteFile(link);
         }
 
         private static void BestEffortRemoveRegistration(string target, InstallerManifest manifest)
@@ -732,26 +737,26 @@ namespace QDevBotInstaller
 
         private static void DeleteControlledDirectory(string path, string parent, string exactName, bool required)
         {
-            if (!SamePath(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(parent)) || Path.GetFileName(path) != exactName)
+            if (!SamePath(Path.GetDirectoryName(FullPath(path)), FullPath(parent)) || Path.GetFileName(path) != exactName)
                 throw new InvalidOperationException("Refusing to remove a directory outside the controlled installer path.");
-            if (Directory.Exists(path))
+            if (DirectoryExists(path))
             {
                 RejectReparsePoint(path, "Controlled installer directory");
                 EnsureTreeHasNoReparsePoints(path);
-                Directory.Delete(path, true);
+                DeleteDirectory(path, true);
             }
             else if (required) throw new DirectoryNotFoundException(path);
         }
 
         private static void BestEffortDeleteDirectory(string path, string parent)
         {
-            if (!SamePath(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetFullPath(parent)))
+            if (!SamePath(Path.GetDirectoryName(FullPath(path)), FullPath(parent)))
                 throw new InvalidOperationException("Refusing to remove an uncontrolled installation path.");
-            if (Directory.Exists(path))
+            if (DirectoryExists(path))
             {
                 RejectReparsePoint(path, "Controlled installation directory");
                 EnsureTreeHasNoReparsePoints(path);
-                Directory.Delete(path, true);
+                DeleteDirectory(path, true);
             }
         }
 
@@ -762,30 +767,30 @@ namespace QDevBotInstaller
 
         private static string CanonicalFile(string path, string label)
         {
-            string full = Path.GetFullPath(path);
-            if (!File.Exists(full)) throw new FileNotFoundException(label + " is missing.", full);
+            string full = FullPath(path);
+            if (!FileExists(full)) throw new FileNotFoundException(label + " is missing.", full);
             RejectReparsePoint(full, label);
             return full;
         }
 
         private static string CanonicalDirectory(string path, string label)
         {
-            string full = Path.GetFullPath(path);
-            if (!Directory.Exists(full)) throw new DirectoryNotFoundException(label + " is missing: " + full);
+            string full = FullPath(path);
+            if (!DirectoryExists(full)) throw new DirectoryNotFoundException(label + " is missing: " + full);
             RejectReparsePoint(full, label);
             return full.TrimEnd(Path.DirectorySeparatorChar);
         }
 
         private static void RejectReparsePoint(string path, string label)
         {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            if ((File.GetAttributes(ExtendedPath(path)) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException(label + " must not be a symbolic link or reparse point: " + path);
         }
 
         private static string RelativePath(string root, string path)
         {
-            string prefix = root.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            string full = Path.GetFullPath(path);
+            string prefix = FullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string full = FullPath(path);
             if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Payload path escapes its root.");
             return full.Substring(prefix.Length).Replace(Path.DirectorySeparatorChar, '/');
         }
@@ -793,14 +798,117 @@ namespace QDevBotInstaller
         public static bool SamePath(string left, string right)
         {
             if (String.IsNullOrEmpty(left) || String.IsNullOrEmpty(right)) return false;
-            return String.Equals(Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
+            return String.Equals(FullPath(left).TrimEnd(Path.DirectorySeparatorChar), FullPath(right).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
         }
 
         private static string HashFile(string path)
         {
             using (SHA256 algorithm = SHA256.Create())
-            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (FileStream stream = new FileStream(ExtendedPath(path), FileMode.Open, FileAccess.Read, FileShare.Read))
                 return Hex(algorithm.ComputeHash(stream));
+        }
+
+        private static void EnableLongPathSupport()
+        {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+        }
+
+        private static string FullPath(string path)
+        {
+            string normal = NormalPath(path);
+            if (IsFullyQualifiedPath(normal)) return normal.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+            return Path.GetFullPath(normal);
+        }
+
+        private static bool IsFullyQualifiedPath(string path)
+        {
+            return path.Length >= 3 && Char.IsLetter(path[0]) && path[1] == ':' && IsSlash(path[2])
+                || path.StartsWith(@"\\", StringComparison.Ordinal);
+        }
+
+        private static bool IsSlash(char value)
+        {
+            return value == Path.DirectorySeparatorChar || value == Path.AltDirectorySeparatorChar;
+        }
+
+        private static string ExtendedPath(string path)
+        {
+            string full = FullPath(path);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return LongUncPathPrefix + full.Substring(2);
+            return LongPathPrefix + full;
+        }
+
+        private static string NormalPath(string path)
+        {
+            if (path.StartsWith(LongUncPathPrefix, StringComparison.OrdinalIgnoreCase)) return @"\\" + path.Substring(LongUncPathPrefix.Length);
+            if (path.StartsWith(LongPathPrefix, StringComparison.OrdinalIgnoreCase)) return path.Substring(LongPathPrefix.Length);
+            return path;
+        }
+
+        private static bool FileExists(string path)
+        {
+            return File.Exists(ExtendedPath(path));
+        }
+
+        private static bool DirectoryExists(string path)
+        {
+            return Directory.Exists(ExtendedPath(path));
+        }
+
+        private static void CreateDirectory(string path)
+        {
+            Directory.CreateDirectory(ExtendedPath(path));
+        }
+
+        private static void DeleteDirectory(string path, bool recursive)
+        {
+            Directory.Delete(ExtendedPath(path), recursive);
+        }
+
+        private static void MoveDirectory(string source, string destination)
+        {
+            Directory.Move(ExtendedPath(source), ExtendedPath(destination));
+        }
+
+        private static void CopyFile(string source, string destination, bool overwrite)
+        {
+            File.Copy(ExtendedPath(source), ExtendedPath(destination), overwrite);
+        }
+
+        private static void MoveFile(string source, string destination)
+        {
+            File.Move(ExtendedPath(source), ExtendedPath(destination));
+        }
+
+        private static void DeleteFile(string path)
+        {
+            File.Delete(ExtendedPath(path));
+        }
+
+        private static string ReadTextFile(string path, Encoding encoding)
+        {
+            return File.ReadAllText(ExtendedPath(path), encoding);
+        }
+
+        private static void WriteTextFile(string path, string contents, Encoding encoding)
+        {
+            File.WriteAllText(ExtendedPath(path), contents, encoding);
+        }
+
+        private static long FileLength(string path)
+        {
+            return new FileInfo(ExtendedPath(path)).Length;
+        }
+
+        private static string[] GetDirectories(string path)
+        {
+            return Directory.GetDirectories(ExtendedPath(path)).Select(NormalPath).ToArray();
+        }
+
+        private static string[] GetFiles(string path)
+        {
+            return Directory.GetFiles(ExtendedPath(path)).Select(NormalPath).ToArray();
         }
 
         private static string HashBytes(byte[] bytes)

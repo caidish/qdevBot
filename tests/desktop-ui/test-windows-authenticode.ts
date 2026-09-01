@@ -200,14 +200,22 @@ describe("Windows Authenticode release signing", () => {
 
     expect(source).toContain('Environment.SpecialFolder.LocalApplicationData');
     expect(source).toContain('Path.Combine(local, "Programs", manifest.installDirectoryName)');
-    expect(source).toContain('Directory.Move(target, backup)');
-    expect(source).toContain('Directory.Move(stage, target)');
-    expect(source).toContain('Directory.Move(backup, target)');
+    expect(source).toContain("MoveDirectory(target, backup)");
+    expect(source).toContain("MoveDirectory(stage, target)");
+    expect(source).toContain("MoveDirectory(backup, target)");
+    expect(source).toContain("Directory.Move(ExtendedPath(source), ExtendedPath(destination))");
     expect(source).toContain('"INSTALL-STATE.json"');
     expect(source).toContain('"Software\\\\Classes\\\\" + manifest.urlProtocol');
     expect(source).toContain('AppUserModelIdKey');
     expect(source).toContain(String.raw`--open-url -- \"%1\"`);
     expect(source).toContain('"Uninstall QDevBot Desktop.exe"');
+    expect(source).toContain('private const string LongPathPrefix = @"\\\\?\\";');
+    expect(source).toContain('AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false)');
+    expect(source).toContain('AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false)');
+    expect(source).toContain("File.GetAttributes(ExtendedPath(path))");
+    expect(source).toContain("Directory.GetFiles(ExtendedPath(path)).Select(NormalPath).ToArray()");
+    expect(source).toContain("Console.Error.WriteLine(error.ToString())");
+    expect(source).toContain('bool verifyOnly = args.Length == 1 && args[0] == "--verify";');
     expect(source).not.toMatch(/\.qdevbot(?:-desktop)?["']/i);
     expect(source).not.toContain('Environment.SpecialFolder.UserProfile');
   });
