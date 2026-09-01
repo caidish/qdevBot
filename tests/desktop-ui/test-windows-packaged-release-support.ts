@@ -52,8 +52,15 @@ afterEach(() => {
 describe("Windows packaged release evidence helpers", () => {
   it("runs packaged gates against the installer-owned application and manifest", () => {
     const source = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
+    const runner = readFileSync(new URL("../../desktop/shell/run-windows-installer.mjs", import.meta.url), "utf8");
+    const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { scripts: Record<string, string> };
     expect(source).toContain("$app = Join-Path $installRoot 'VSCode-win32-x64'");
     expect(source).toContain("$manifest = Join-Path $installRoot 'PACKAGE-windows-x64.json'");
+    expect(source).toContain("npm run desktop:verify-installed:windows");
+    expect(manifest.scripts["desktop:package:windows:installer"]).toContain("run-windows-installer.mjs --verify");
+    expect(manifest.scripts["desktop:verify-installed:windows"]).toBe("node desktop/shell/run-windows-installer.mjs --verify-installed");
+    expect(runner).toContain('const installedModes = new Set(["--verify-installed", "--uninstall"])');
+    expect(runner).toContain("Usage: run-windows-installer.mjs --install|--verify|--verify-installed|--uninstall");
     expect(source).not.toContain("QDEVBOT_DESKTOP_PACKAGE_MANIFEST=$PWD");
   });
 

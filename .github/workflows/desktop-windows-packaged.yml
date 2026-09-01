@@ -132,7 +132,7 @@ jobs:
         shell: pwsh
         run: |
           npm run desktop:install:windows
-          node desktop/shell/run-windows-installer.mjs --verify
+          npm run desktop:verify-installed:windows
           $installRoot = Join-Path $env:LOCALAPPDATA 'Programs\QDevBot Desktop'
           $app = Join-Path $installRoot 'VSCode-win32-x64'
           $manifest = Join-Path $installRoot 'PACKAGE-windows-x64.json'

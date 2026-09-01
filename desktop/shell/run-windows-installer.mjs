@@ -16,9 +16,10 @@ function exactExecutable(path, label) {
 
 export function runWindowsInstaller(mode, options = {}) {
   if (process.platform !== "win32") throw new Error(`Windows installation requires Windows (this host: ${process.platform}).`);
-  if (!new Set(["--install", "--verify", "--uninstall"]).has(mode)) throw new Error(`Unknown Windows installer mode: ${mode}`);
+  const installedModes = new Set(["--verify-installed", "--uninstall"]);
+  if (!new Set(["--install", "--verify", ...installedModes]).has(mode)) throw new Error(`Unknown Windows installer mode: ${mode}`);
   let executable;
-  if (mode === "--uninstall") {
+  if (installedModes.has(mode)) {
     const localAppData = options.localAppData ?? process.env.LOCALAPPDATA;
     if (!localAppData) throw new Error("LOCALAPPDATA is required to locate the installed uninstaller.");
     executable = options.executable ?? join(
@@ -45,7 +46,7 @@ export function runWindowsInstaller(mode, options = {}) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
     const args = process.argv.slice(2);
-    if (args.length !== 1) throw new Error("Usage: run-windows-installer.mjs --install|--verify|--uninstall");
+    if (args.length !== 1) throw new Error("Usage: run-windows-installer.mjs --install|--verify|--verify-installed|--uninstall");
     runWindowsInstaller(args[0]);
   } catch (error) {
     console.error(`[run-windows-installer] FAILED: ${error instanceof Error ? error.message : String(error)}`);
