@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   attestWindowsAuthenticodeHost,
   authenticodeIsConfigured,
+  preflightWindowsAuthenticode,
   readAuthenticodeRequest,
   signWindowsApplication,
   signWindowsExecutable,
@@ -128,6 +129,8 @@ describe("Windows Authenticode release signing", () => {
       .toThrow(/requires Windows/);
     expect(() => signWindowsExecutable("C:\\QDevBot Installer.exe", { platform: "darwin" }))
       .toThrow(/regular non-symlink file|requires Windows/);
+    expect(() => preflightWindowsAuthenticode({ platform: "darwin" }))
+      .toThrow(/preflight requires Windows/);
   });
 
   it("binds the signed package, exact payload inventory, product identity, and install surfaces into one installer manifest", () => {

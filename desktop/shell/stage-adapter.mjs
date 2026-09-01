@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { shellCacheDir } from "./integrity.mjs";
+import { sha256Tree, shellCacheDir } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -20,6 +20,14 @@ const PINNED_ELECTRON = UPSTREAM.electron;
 
 function lockHash() {
   return createHash("sha256").update(readFileSync(join(REPO_ROOT, "package-lock.json"))).digest("hex");
+}
+
+export function excludeAdapterDependency(path) {
+  return path.endsWith(".map") || path.split("/").includes(".bin");
+}
+
+export function adapterDependenciesSha256(stageDir) {
+  return sha256Tree(join(stageDir, "node_modules"), { exclude: excludeAdapterDependency });
 }
 
 function preparedElectron(cacheDir) {
@@ -108,17 +116,34 @@ export function stageAdapterDeps({
   const hash = lockHash();
   const runtime = electronRuntime(electronExecutable);
   const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
-  const marker = `${JSON.stringify({
-    schemaVersion: 3,
+  const baseMarker = {
+    schemaVersion: 4,
     platform: process.platform,
     arch: process.arch,
     packageLockSha256: hash,
     runtime,
-  })}\n`;
-  if (!force && existsSync(markerPath) && readFileSync(markerPath, "utf8") === marker && existsSync(join(stageDir, "node_modules"))) {
-    verifyAdapterNativeRuntime(stageDir, electronExecutable);
-    console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
-    return stageDir;
+  };
+  const nodeModules = join(stageDir, "node_modules");
+  if (!force && existsSync(markerPath) && existsSync(nodeModules)) {
+    try {
+      const previous = JSON.parse(readFileSync(markerPath, "utf8"));
+      const sameInputs = previous.platform === baseMarker.platform
+        && previous.arch === baseMarker.arch
+        && previous.packageLockSha256 === baseMarker.packageLockSha256
+        && JSON.stringify(previous.runtime) === JSON.stringify(baseMarker.runtime);
+      if (sameInputs && previous.schemaVersion === 4 && typeof previous.adapterDependenciesSha256 === "string") {
+        verifyAdapterNativeRuntime(stageDir, electronExecutable);
+        console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
+        return stageDir;
+      }
+      if (sameInputs && previous.schemaVersion === 3) {
+        verifyAdapterNativeRuntime(stageDir, electronExecutable);
+        console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
+        return stageDir;
+      }
+    } catch {
+      // Rebuild below when the marker is missing, malformed, or stale.
+    }
   }
   rmSync(stageDir, { recursive: true, force: true });
   mkdirSync(stageDir, { recursive: true });
@@ -169,7 +194,8 @@ export function stageAdapterDeps({
     timeout: 15 * 60 * 1000,
   });
   verifyAdapterNativeRuntime(stageDir, electronExecutable);
-  writeFileSync(markerPath, marker, "utf8");
+  const marker = { ...baseMarker, adapterDependenciesSha256: adapterDependenciesSha256(stageDir) };
+  writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, "utf8");
   console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
   return stageDir;
 }

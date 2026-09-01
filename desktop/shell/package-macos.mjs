@@ -28,6 +28,7 @@ import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mj
 import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
 import {
   authenticodeIsConfigured,
+  preflightWindowsAuthenticode,
   readAuthenticodeRequest,
   signWindowsApplication,
 } from "./windows-authenticode.mjs";
@@ -339,6 +340,9 @@ function packageDesktop(options, targetPlatform) {
     requireAuthenticode = requireAuthenticodeValue === "1";
     configuredAuthenticode = authenticodeIsConfigured(authenticodeEnvironment);
     if (requireAuthenticode || configuredAuthenticode) readAuthenticodeRequest(authenticodeEnvironment);
+    if (options.runBuild === undefined && (requireAuthenticode || configuredAuthenticode)) {
+      preflightWindowsAuthenticode({ platform, environment: authenticodeEnvironment });
+    }
   }
 
   const runtimeBundlePath = resolve(

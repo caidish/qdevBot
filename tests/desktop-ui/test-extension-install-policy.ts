@@ -99,6 +99,21 @@ describe("SHELL: atomic built-in extension staging", () => {
     expect(existsSync(join(first.target, "adapter", "node_modules", "nested", "node_modules", ".bin"))).toBe(false);
     expect(fileHash(join(first.target, "workspace", "AGENTS.md"))).toBe(fileHash(join(item.workspaceTemplate, "AGENTS.md")));
 
+    const staleStaging = join(item.tree, "extensions", ".qdevbot-desktop.staging-00000000-0000-4000-8000-000000000000");
+    mkdirSync(staleStaging, { recursive: true });
+    writeFileSync(join(staleStaging, "partial.txt"), "interrupted install\n");
+    const messages: string[] = [];
+    const originalLog = console.log;
+    try {
+      console.log = (message?: unknown) => { messages.push(String(message)); };
+      const reused = install(item.options);
+      expect(reused.manifest).toEqual(first.manifest);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(messages.some((message) => message.includes("[install-extension] reused"))).toBe(true);
+    expect(existsSync(staleStaging)).toBe(false);
+
     writeFileSync(join(item.extensionSrc, "dist", "extension.js"), "export const build = 2;\n");
     writeFileSync(join(item.workspaceTemplate, "AGENTS.md"), "# Updated packaged workspace\n");
     expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).toThrow(/stale/i);

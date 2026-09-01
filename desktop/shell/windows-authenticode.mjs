@@ -230,6 +230,39 @@ try {
   };
 }
 
+export function preflightWindowsAuthenticode(options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Authenticode preflight requires Windows (this host: ${platform}).`);
+  const environment = options.environment ?? process.env;
+  const request = readAuthenticodeRequest(environment);
+  const powershell = powershellExecutable(environment);
+  const signtool = signtoolExecutable(environment, options.signtoolPath ?? environment.QDEVBOT_SIGNTOOL);
+  const signingEnvironment = { ...environment };
+  delete signingEnvironment.QDEVBOT_AUTHENTICODE_PFX_PASSWORD;
+  let imported = false;
+  let thumbprint = request.thumbprint;
+  try {
+    if (request.pfxPath) {
+      const result = importPfx(request, environment);
+      thumbprint = result.thumbprint;
+      imported = result.imported;
+    }
+    if (!thumbprint) throw new Error("Authenticode certificate identity is unavailable after preflight.");
+    const certificate = certificateEvidence(thumbprint, signingEnvironment);
+    return {
+      schemaVersion: 1,
+      status: "available",
+      certificateStore: "CurrentUser/My",
+      timestampUrl: request.timestampUrl,
+      certificate,
+      powershellSha256: sha256File(powershell),
+      signtoolSha256: sha256File(signtool),
+    };
+  } finally {
+    if (imported && thumbprint) removeImportedCertificate(thumbprint, signingEnvironment);
+  }
+}
+
 function peFiles(appPath) {
   const root = realpathSync(resolve(appPath));
   if (!statSync(root).isDirectory()) throw new Error(`Windows application path must be a directory: ${root}`);

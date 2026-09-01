@@ -9,6 +9,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -17,11 +18,12 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Entries, sha256File, sha256Text, sha256Tree, shellCacheDir, treeEntries } from "./integrity.mjs";
-import { stageAdapterDeps } from "./stage-adapter.mjs";
+import { excludeAdapterDependency, stageAdapterDeps } from "./stage-adapter.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 const ADAPTER_MODULE_PACKAGE = `${JSON.stringify({ private: true, type: "module" }, null, 2)}\n`;
+const ADAPTER_DEPENDENCIES_PREFIX = "adapter/node_modules";
 
 function paths(options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
@@ -61,6 +63,28 @@ function adapterNodeModules(options) {
   return join(stage, "node_modules");
 }
 
+function adapterDependenciesSha256(nodeModules, packageLockSha256, cachedSha256) {
+  if (/^[a-f0-9]{64}$/.test(cachedSha256 ?? "")) return cachedSha256;
+  const markerPath = join(nodeModules, "..", ".stage-marker");
+  if (existsSync(markerPath)) {
+    try {
+      const marker = JSON.parse(readFileSync(markerPath, "utf8"));
+      if (
+        marker.schemaVersion === 4
+        && marker.platform === process.platform
+        && marker.arch === process.arch
+        && marker.packageLockSha256 === packageLockSha256
+        && /^[a-f0-9]{64}$/.test(marker.adapterDependenciesSha256 ?? "")
+      ) {
+        return marker.adapterDependenciesSha256;
+      }
+    } catch {
+      // Fall back to hashing explicitly for ad-hoc or stale dependency stages.
+    }
+  }
+  return sha256Tree(nodeModules, { exclude: excludeAdapterDependency });
+}
+
 /** Hash every input that contributes packaged extension bytes. */
 export function computeInstallSourceInputs(options = {}) {
   const resolved = paths(options);
@@ -68,7 +92,7 @@ export function computeInstallSourceInputs(options = {}) {
   const nodeModules = adapterNodeModules(options);
   if (!existsSync(nodeModules)) throw new Error(`Adapter production dependencies are missing: ${nodeModules}`);
   const excludeSourceMap = (path) => path.endsWith(".map");
-  const excludeAdapterDependency = (path) => excludeSourceMap(path) || path.split("/").includes(".bin");
+  const packageLockSha256 = existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null;
   return {
     extensionPackageSha256: sha256File(join(resolved.extensionSrc, "package.json")),
     extensionDistSha256: sha256Tree(join(resolved.extensionSrc, "dist"), { rejectSymlinks: true }),
@@ -77,8 +101,10 @@ export function computeInstallSourceInputs(options = {}) {
     adapterDistSha256: sha256Tree(resolved.adapterDist, { rejectSymlinks: true, exclude: excludeSourceMap }),
     workspaceTemplateSha256: sha256Tree(resolved.workspaceTemplate, { rejectSymlinks: true }),
     adapterModulePackageSha256: sha256Text(ADAPTER_MODULE_PACKAGE),
-    adapterDependenciesSha256: sha256Tree(nodeModules, { exclude: excludeAdapterDependency }),
-    packageLockSha256: existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null,
+    adapterDependenciesSha256: packageLockSha256
+      ? adapterDependenciesSha256(nodeModules, packageLockSha256, options.adapterDependenciesSha256)
+      : sha256Tree(nodeModules, { exclude: excludeAdapterDependency }),
+    packageLockSha256,
   };
 }
 
@@ -87,13 +113,18 @@ function same(left, right) {
 }
 
 /** Verify the staged payload byte-for-byte and bind it to current sources. */
-export function verifyInstalledExtension(target, expectedSourceInputs) {
+function readInstallManifest(target) {
   const manifestPath = join(target, "INSTALL-MANIFEST.json");
   if (!existsSync(manifestPath)) throw new Error(`Installed extension manifest is missing: ${manifestPath}`);
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.files) || typeof manifest.payloadSha256 !== "string") {
     throw new Error("Installed extension manifest is invalid.");
   }
+  return manifest;
+}
+
+export function verifyInstalledExtension(target, expectedSourceInputs) {
+  const manifest = readInstallManifest(target);
   if (!same(manifest.sourceInputs, expectedSourceInputs)) {
     throw new Error("Installed extension is stale relative to its source inputs.");
   }
@@ -102,6 +133,37 @@ export function verifyInstalledExtension(target, expectedSourceInputs) {
     throw new Error("Installed extension payload does not match INSTALL-MANIFEST.json.");
   }
   return manifest;
+}
+
+function reusableInstallManifest(target, expectedSourceInputs) {
+  try {
+    const manifest = readInstallManifest(target);
+    return same(manifest.sourceInputs, expectedSourceInputs) ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+function adapterDependencyManifestFiles(manifest) {
+  if (!Array.isArray(manifest?.files)) return null;
+  const files = manifest.files.filter((entry) => typeof entry?.path === "string" && entry.path.startsWith(`${ADAPTER_DEPENDENCIES_PREFIX}/`));
+  return files.length > 0 ? files : null;
+}
+
+function manifestFilesForStaging(staging, previousAdapterDependencyFiles) {
+  if (!previousAdapterDependencyFiles) return treeEntries(staging);
+  const files = [
+    ...treeEntries(staging, {
+      exclude: (path) => path === ADAPTER_DEPENDENCIES_PREFIX || path.startsWith(`${ADAPTER_DEPENDENCIES_PREFIX}/`),
+    }),
+    ...previousAdapterDependencyFiles,
+  ].sort((left, right) => left.path.localeCompare(right.path));
+  return files;
+}
+
+function assertNoSourceMaps(files) {
+  const leaked = files.find((entry) => entry.path.endsWith(".map"));
+  if (leaked) throw new Error(`source map leaked into the packaged extension: ${leaked.path}`);
 }
 
 function copyPayload(staging, resolved, nodeModules) {
@@ -126,8 +188,17 @@ function copyPayload(staging, resolved, nodeModules) {
     verbatimSymlinks: true,
     filter: includeAdapterDependency,
   });
-  for (const entry of treeEntries(staging)) {
-    if (entry.path.endsWith(".map")) throw new Error(`source map leaked into the packaged extension: ${entry.path}`);
+}
+
+function cleanupInterruptedInstallArtifacts(extensionsRoot) {
+  for (const name of readdirSync(extensionsRoot)) {
+    if (!/^\.qdevbot-desktop\.(?:staging|backup)-[0-9a-f-]+$/i.test(name)) continue;
+    try {
+      rmSync(join(extensionsRoot, name), { recursive: true, force: true });
+    } catch {
+      // A concurrent antivirus scan can leave stale staging briefly locked.
+      // The next random staging name does not depend on cleanup succeeding.
+    }
   }
 }
 
@@ -148,18 +219,46 @@ export function install(options = {}) {
   if (!existsSync(tree)) throw new Error(`Prepared tree missing: ${tree}`);
 
   // Validate and hash all sources before changing the last valid target.
-  const sourceInputs = computeInstallSourceInputs(options);
   const nodeModules = adapterNodeModules(options);
   const extensionsRoot = join(tree, "extensions");
   mkdirSync(extensionsRoot, { recursive: true });
+  cleanupInterruptedInstallArtifacts(extensionsRoot);
   const target = installedExtensionPath(tree);
+  let previousManifest = null;
+  try {
+    previousManifest = readInstallManifest(target);
+  } catch {
+    previousManifest = null;
+  }
+  const packageLockSha256 = existsSync(resolved.packageLockPath) ? sha256File(resolved.packageLockPath) : null;
+  const previousAdapterDependenciesSha256 = packageLockSha256
+    && previousManifest?.sourceInputs?.packageLockSha256 === packageLockSha256
+    && /^[a-f0-9]{64}$/.test(previousManifest.sourceInputs.adapterDependenciesSha256 ?? "")
+      ? previousManifest.sourceInputs.adapterDependenciesSha256
+      : null;
+  const previousAdapterDependencyFiles = previousAdapterDependenciesSha256
+    ? adapterDependencyManifestFiles(previousManifest)
+    : null;
+  const sourceInputs = computeInstallSourceInputs({
+    ...options,
+    adapterNodeModulesPath: nodeModules,
+    ...(previousAdapterDependenciesSha256 ? { adapterDependenciesSha256: previousAdapterDependenciesSha256 } : {}),
+  });
+  if (existsSync(target)) {
+    const manifest = reusableInstallManifest(target, sourceInputs);
+    if (manifest) {
+      console.log(`[install-extension] reused ${manifest.files.length} files at ${target}`);
+      return { target, files: manifest.files.length, manifest };
+    }
+  }
   const staging = join(extensionsRoot, `.qdevbot-desktop.staging-${randomUUID()}`);
   const backup = join(extensionsRoot, `.qdevbot-desktop.backup-${randomUUID()}`);
   let movedOldTarget = false;
   try {
     mkdirSync(staging, { recursive: true });
     copyPayload(staging, resolved, nodeModules);
-    const files = treeEntries(staging);
+    const files = manifestFilesForStaging(staging, previousAdapterDependencyFiles);
+    assertNoSourceMaps(files);
     const manifest = {
       schemaVersion: 1,
       sourceInputs,
@@ -167,7 +266,8 @@ export function install(options = {}) {
       files,
     };
     writeFileSync(join(staging, "INSTALL-MANIFEST.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-    verifyInstalledExtension(staging, sourceInputs);
+    if (previousAdapterDependencyFiles) readInstallManifest(staging);
+    else verifyInstalledExtension(staging, sourceInputs);
 
     if (existsSync(target)) {
       renameSync(target, backup);

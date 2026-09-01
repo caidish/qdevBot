@@ -87,12 +87,71 @@ function SetEnv([string]$Name, [string]$Value) {
   Set-Item -Path "Env:$Name" -Value $Value
 }
 
+function EnsurePinnedNode([string]$Version, [string]$Root) {
+  if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "The repo .nvmrc must contain an exact Node.js version; observed: $Version" }
+  $nodeName = "node-v$Version-win-x64"
+  $nodeRoot = Join-Path (Join-Path $Root "node") $nodeName
+  $nodeExe = Join-Path $nodeRoot "node.exe"
+  if (Test-Path -LiteralPath $nodeExe) {
+    $observed = (& $nodeExe -p "process.versions.node").Trim()
+    if ($LASTEXITCODE -eq 0 -and $observed -eq $Version) { return $nodeRoot }
+    Remove-Item -LiteralPath $nodeRoot -Recurse -Force
+  }
+
+  $work = Join-Path (Join-Path $Root "tmp") ("node-$Version-" + [System.Guid]::NewGuid().ToString("N"))
+  $extractRoot = Join-Path $work "extract"
+  New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+  $zipName = "$nodeName.zip"
+  $zipPath = Join-Path $work $zipName
+  $sumsPath = Join-Path $work "SHASUMS256.txt"
+  $distUrl = "https://nodejs.org/dist/v$Version"
+  try {
+    Write-Host "Downloading pinned Node.js $Version into $nodeRoot."
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri "$distUrl/SHASUMS256.txt" -OutFile $sumsPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$distUrl/$zipName" -OutFile $zipPath
+    $escapedZipName = [System.Text.RegularExpressions.Regex]::Escape($zipName)
+    $line = Get-Content -LiteralPath $sumsPath | Where-Object { $_ -match "^\s*([a-fA-F0-9]{64})\s+\*?$escapedZipName\s*$" } | Select-Object -First 1
+    if (-not $line -or $line -notmatch "^\s*([a-fA-F0-9]{64})\s+\*?$escapedZipName\s*$") {
+      throw "Node.js checksum manifest does not contain $zipName."
+    }
+    $expectedHash = $Matches[1].ToLowerInvariant()
+    $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+    if ($actualHash -ne $expectedHash) { throw "Node.js zip checksum mismatch: expected $expectedHash, observed $actualHash." }
+
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractRoot -Force
+    $extractedRoot = Join-Path $extractRoot $nodeName
+    if (-not (Test-Path -LiteralPath (Join-Path $extractedRoot "node.exe"))) {
+      throw "Node.js archive did not contain $nodeName\node.exe."
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nodeRoot) | Out-Null
+    if (Test-Path -LiteralPath $nodeRoot) { Remove-Item -LiteralPath $nodeRoot -Recurse -Force }
+    Move-Item -LiteralPath $extractedRoot -Destination $nodeRoot
+  } finally {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+  }
+
+  $observed = (& $nodeExe -p "process.versions.node").Trim()
+  if ($LASTEXITCODE -ne 0 -or $observed -ne $Version) { throw "Pinned Node.js cache is unusable: expected $Version, observed $observed." }
+  return $nodeRoot
+}
+
 function TestL3Python([string]$PythonPath) {
   $probe = "from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; import qcodes; from qcodes.instrument_drivers.mock_instruments import MockDAC; print(FastMCP.__module__, JupyterMCPServer.__module__, qcodes.__version__, MockDAC.__name__)"
   $previous = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
   try {
     & $PythonPath -I -W ignore -c $probe > $null 2> $null
+    return $LASTEXITCODE -eq 0
+  } finally { $ErrorActionPreference = $previous }
+}
+
+function TestRootNativeModules([string]$NodeExe) {
+  $probe = "require('better-sqlite3'); require('koffi');"
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $NodeExe -e $probe > $null 2> $null
     return $LASTEXITCODE -eq 0
   } finally { $ErrorActionPreference = $previous }
 }
@@ -126,7 +185,7 @@ Step "Initialize D: cache root" {
   $driveRoot = [System.IO.Path]::GetPathRoot($CacheRoot)
   if (-not $driveRoot -or -not (Test-Path -LiteralPath $driveRoot)) { throw "Cache drive does not exist: $driveRoot" }
   if ($driveRoot.ToUpperInvariant() -ne "D:\") { Write-Warning "CacheRoot is not on D:. Current root: $CacheRoot" }
-  foreach ($child in @("npm", "pip", "playwright", "shell", "python-qcodes", "tmp", "uv", "markers")) {
+  foreach ($child in @("node", "npm", "pip", "playwright", "shell", "python-qcodes", "tmp", "uv", "markers")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $CacheRoot $child) | Out-Null
   }
   SetEnv "npm_config_cache" (Join-Path $CacheRoot "npm")
@@ -141,6 +200,13 @@ Step "Initialize D: cache root" {
   SetEnv "UV_CACHE_DIR" (Join-Path $CacheRoot "uv")
 }
 
+$pinnedNode = (Get-Content -LiteralPath (Join-Path $RepoRoot ".nvmrc") -Raw).Trim()
+Step "Install or reuse pinned Node.js" {
+  $nodeRoot = EnsurePinnedNode $pinnedNode $CacheRoot
+  SetEnv "PATH" "$nodeRoot;$env:PATH"
+  Write-Host "Using pinned Node.js $pinnedNode from $nodeRoot"
+}
+
 $node = Tool @("node.exe", "node")
 $npm = Tool @("npm.cmd", "npm")
 $npx = Tool @("npx.cmd", "npx")
@@ -148,22 +214,29 @@ $npx = Tool @("npx.cmd", "npx")
 Step "Verify Node.js" {
   $observed = (& $node -p "process.versions.node").Trim()
   if ($LASTEXITCODE -ne 0) { throw "Unable to read Node.js version." }
-  $parts = $observed.Split(".") | ForEach-Object { [int]$_ }
-  if ($parts[0] -lt 20 -or ($parts[0] -eq 20 -and $parts[1] -lt 19)) { throw "Node.js 20.19.0 or newer is required; observed $observed." }
-  $pinned = (Get-Content -LiteralPath (Join-Path $RepoRoot ".nvmrc") -Raw).Trim()
-  if ($observed -ne $pinned) { Write-Warning "Repo pins Node $pinned; observed $observed. Continue only if intentional." }
+  if ($observed -ne $pinnedNode) { throw "Local Windows L3 must run with repo-pinned Node.js $pinnedNode; observed $observed at $node." }
 }
 
 Step "Install or reuse npm dependencies" {
   $lockHash = HashFile (Join-Path $RepoRoot "package-lock.json")
+  $observedNode = (& $node -p "process.versions.node").Trim()
+  $nodeAbi = (& $node -p "process.versions.modules").Trim()
+  $dependencyKey = HashText "package-lock:$lockHash`nnode:$observedNode`nabi:$nodeAbi`nplatform:win32`narch:x64"
   $nodeModules = Join-Path $RepoRoot "node_modules"
   $marker = Join-Path $nodeModules ".qdevbot-package-lock.sha256"
-  if (-not $RefreshNodeModules -and (Test-Path -LiteralPath $nodeModules) -and ((Marker $marker) -eq $lockHash)) {
+  $currentMarker = Marker $marker
+  if (-not $RefreshNodeModules -and (Test-Path -LiteralPath $nodeModules) -and ($currentMarker -eq $dependencyKey) -and (TestRootNativeModules $node)) {
     Write-Host "Node dependencies are already installed for package-lock $($lockHash.Substring(0, 12))."
   } else {
     if (-not $env:GITHUB_TOKEN) { Write-Host "GITHUB_TOKEN is not set; npm may use anonymous GitHub API limits." }
-    Run $npm @("ci", "--prefer-offline", "--no-audit", "--fund=false")
-    PutMarker $marker $lockHash
+    if (-not $RefreshNodeModules -and (Test-Path -LiteralPath $nodeModules) -and ($currentMarker -eq $lockHash)) {
+      Write-Host "Node dependencies match package-lock but not Node ABI $nodeAbi; rebuilding native modules."
+      Run $npm @("rebuild", "--prefer-offline", "--loglevel=error")
+    } else {
+      Run $npm @("ci", "--prefer-offline", "--no-audit", "--fund=false")
+    }
+    if (-not (TestRootNativeModules $node)) { throw "Root native Node modules are not usable with Node.js $observedNode ABI $nodeAbi." }
+    PutMarker $marker $dependencyKey
   }
 }
 

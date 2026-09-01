@@ -6,6 +6,7 @@ Recommended layout:
 
 ```text
 D:\qdevbot\qdevBot\
+D:\qdevbot-cache\node\
 D:\qdevbot-cache\npm\
 D:\qdevbot-cache\pip\
 D:\qdevbot-cache\playwright\
@@ -49,17 +50,15 @@ The script sets these variables for the current process and its child commands:
 - `PLAYWRIGHT_BROWSERS_PATH`
 - `QDEVBOT_SHELL_CACHE`
 - `UV_CACHE_DIR`
-- `TEMP`
-- `TMP`
 - `QDEVBOT_TEST_PYTHON`
 - `QDEVBOT_DESKTOP_PYTHON`
 
 Prerequisites that are still machine-level:
 
-- Node.js 20.19.0 or newer. The repo pin is `.nvmrc`.
+- Network access on the first run to download the repo-pinned Node.js zip from `nodejs.org`; the verified toolchain is then reused from `D:\qdevbot-cache\node`.
 - Python 3.12, preferably available through the Windows `py.exe` launcher.
 - Git for Windows with `git` and `tar` on `PATH`.
 - Visual Studio C++ Build Tools for the first Code OSS native dependency build.
 - Network access for the first npm, pip, Playwright, and Code OSS dependency fills.
 
-The first run can still take a long time because it fills the cache. Later runs should skip npm, Python, Playwright, and Code OSS work when the lock files and prepared source stamp are unchanged.
+The first run can still take a long time because it fills the cache. Later runs should reuse the pinned Node.js runtime and skip npm, Python, Playwright, and Code OSS work when the lock files and prepared source stamp are unchanged.

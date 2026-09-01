@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sandbox-host.mjs";
+import { sha256File } from "../../desktop/shell/integrity.mjs";
 import {
   windowsAccessibilitySnapshot,
   windowsCurrentUserSid,
@@ -15,6 +17,11 @@ import {
 import { windowsNotificationCenterIsOpen } from "../desktop-release/support/windows-notification-center.js";
 
 const roots: string[] = [];
+
+function write(path: string, value: string): void {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, value);
+}
 
 function compile(source: string, references: string[]): string {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
@@ -124,6 +131,95 @@ describe("Windows packaged release evidence helpers", () => {
     expect(prepareSource).not.toContain('spawnSync("patch"');
     expect(terminalFixture).toContain("windowsPowerShellCommand(");
     expect(terminalFixture).toContain('set "QDB_PTY_MARKER=qdevbot-pty-preserved"');
+  });
+
+  it("keeps the local Windows L3 harness on the persistent cache root", () => {
+    const source = readFileSync(new URL("../../desktop/windows/Invoke-LocalL3.ps1", import.meta.url), "utf8");
+    expect(source).toContain('foreach ($child in @("node", "npm", "pip", "playwright", "shell", "python-qcodes", "tmp", "uv", "markers"))');
+    expect(source).not.toContain('SetEnv "TEMP"');
+    expect(source).not.toContain('SetEnv "TMP"');
+    expect(source).toContain("function EnsurePinnedNode");
+    expect(source).toContain('"https://nodejs.org/dist/v$Version"');
+    expect(source).toContain("SHASUMS256.txt");
+    expect(source).toContain("Local Windows L3 must run with repo-pinned Node.js");
+    expect(source).toContain("function TestRootNativeModules");
+    expect(source).toContain("process.versions.modules");
+    expect(source).toContain("Node dependencies match package-lock but not Node ABI");
+    expect(source).not.toContain("Repo pins Node $pinned; observed");
+  });
+
+  it("preflights Windows Authenticode before the expensive package build", () => {
+    const source = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
+    const preflight = source.indexOf("preflightWindowsAuthenticode({ platform, environment: authenticodeEnvironment })");
+    const runtime = source.indexOf("const runtimeBundlePath = resolve(");
+    expect(preflight).toBeGreaterThan(0);
+    expect(runtime).toBeGreaterThan(0);
+    expect(preflight).toBeLessThan(runtime);
+  });
+
+  it("reuses an attested Windows sandbox host when the C# source is unchanged", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-sandbox-host-build-test-"));
+    roots.push(root);
+    const source = join(root, "windows-sandbox-host.cs");
+    const output = join(root, "dist", "qdevbot-windows-sandbox-host.exe");
+    const attestation = `${output}.attestation.json`;
+    writeFileSync(source, "source v1\n");
+    write(output, "compiled v1\n");
+    write(attestation, `${JSON.stringify({
+      schemaVersion: 1,
+      providerId: "qdevbot.windows-appcontainer-job",
+      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      sourceSha256: sha256File(source),
+      executableSha256: sha256File(output),
+    })}\n`);
+
+    let compilerCalled = false;
+    const reused = buildWindowsSandboxHost({
+      platform: "win32",
+      source,
+      output,
+      attestation,
+      compilerCandidates: [join(root, "missing-csc.exe")],
+      execFileSync: () => { compilerCalled = true; },
+    });
+    expect(reused?.reused).toBe(true);
+    expect(compilerCalled).toBe(false);
+
+    const compiler = join(root, "csc.exe");
+    writeFileSync(compiler, "fixture compiler\n");
+    writeFileSync(attestation, "{not-json\n");
+    compilerCalled = false;
+    const rebuiltCorruptAttestation = buildWindowsSandboxHost({
+      platform: "win32",
+      source,
+      output,
+      attestation,
+      compilerCandidates: [compiler],
+      execFileSync: () => {
+        compilerCalled = true;
+        writeFileSync(output, "compiled after corrupt attestation\n");
+      },
+    });
+    expect(rebuiltCorruptAttestation?.reused).toBe(false);
+    expect(compilerCalled).toBe(true);
+    expect(JSON.parse(readFileSync(attestation, "utf8")).executableSha256).toBe(sha256File(output));
+
+    writeFileSync(source, "source v2\n");
+    compilerCalled = false;
+    const rebuilt = buildWindowsSandboxHost({
+      platform: "win32",
+      source,
+      output,
+      attestation,
+      compilerCandidates: [compiler],
+      execFileSync: () => {
+        compilerCalled = true;
+        writeFileSync(output, "compiled v2\n");
+      },
+    });
+    expect(rebuilt?.reused).toBe(false);
+    expect(compilerCalled).toBe(true);
+    expect(JSON.parse(readFileSync(attestation, "utf8")).sourceSha256).toBe(sha256File(source));
   });
 
   it("compiles both native x64 evidence readers with only in-box framework assemblies", () => {
