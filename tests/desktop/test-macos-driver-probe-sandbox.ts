@@ -32,6 +32,7 @@ import {
 } from "../../src/desktop/simulated-station-provider.js";
 
 const roots: string[] = [];
+const isMacOS = process.platform === "darwin";
 let runtime: Omit<DesktopRuntimeFingerprint, "createdAt">;
 
 afterEach(() => {
@@ -39,6 +40,7 @@ afterEach(() => {
 });
 
 beforeAll(() => {
+  if (!isMacOS) return;
   const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
   expect(existsSync(pythonPath)).toBe(true);
   const configDirectory = tempRoot("qdevbot-driver-probe-runtime-");
@@ -109,7 +111,7 @@ function expectSandboxCode(error: unknown, code: DesktopDriverProbeSandboxError[
   return true;
 }
 
-describe.sequential("DesktopMacOSDriverProbeSandbox", () => {
+describe.skipIf(!isMacOS).sequential("DesktopMacOSDriverProbeSandbox", () => {
   it("refreshes private bundled probe assets after an application upgrade", () => {
     const storagePath = tempRoot("qdevbot-driver-probe-upgrade-");
     const profilePath = join(storagePath, "seatbelt-profile.sb");
