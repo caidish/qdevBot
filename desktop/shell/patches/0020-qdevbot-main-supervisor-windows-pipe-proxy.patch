@@ -107,6 +107,7 @@
 +			'--key-path', join(this.runtimeDirectory, 'qdevbot-desktop-pipe.key'),
 +			'--connect-timeout-ms', String(timeoutMs),
 +		], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
++		const attestationTimeoutMs = Math.max(timeoutMs + 3_000, 30_000);
 +		return new Promise<Socket | null>((resolvePromise, rejectPromise) => {
 +			let diagnostic = '';
 +			let settled = false;
@@ -115,7 +116,7 @@
 +				settled = true;
 +				child.kill();
 +				rejectPromise(new Error('QDevBot supervisor named-pipe proxy timed out before attestation.'));
-+			}, timeoutMs + 3_000);
++			}, attestationTimeoutMs);
 +			const fail = (error: Error): void => {
 +				if (settled) return;
 +				settled = true;

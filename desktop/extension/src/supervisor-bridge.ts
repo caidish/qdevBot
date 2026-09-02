@@ -343,6 +343,10 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       "--key-path", this.pipeKeyPath,
       "--connect-timeout-ms", String(timeoutMs),
     ], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    // Windows hosted runners can spend several seconds just launching and
+    // attesting the signed helper under Defender load; keep the pipe-connect
+    // budget strict, but do not kill the proxy before it can report evidence.
+    const attestationTimeoutMs = Math.max(timeoutMs + 3_000, 30_000);
     return new Promise<boolean>((resolvePromise, rejectPromise) => {
       let diagnostic = "";
       let settled = false;
@@ -351,7 +355,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
         settled = true;
         child.kill();
         rejectPromise(new Error("Desktop supervisor named-pipe proxy timed out before attestation."));
-      }, timeoutMs + 3_000);
+      }, attestationTimeoutMs);
       const fail = (error: Error): void => {
         if (settled) return;
         settled = true;
