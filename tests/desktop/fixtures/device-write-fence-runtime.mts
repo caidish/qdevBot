@@ -149,7 +149,18 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
 
   return async () => {
     // Keep the changed cell active until the kernel receives its Comm snapshot.
+    // JupyterLab can move focus while the product attests the frontend; reselect
+    // the marker cell before using the command-mode delete shortcut.
+    await insertedCell.click({ timeout: 15_000 });
     await page.keyboard.press("Escape");
+    await page.waitForFunction(
+      (index) => {
+        const cell = document.querySelectorAll(".jp-Notebook .jp-Cell")[index];
+        return Boolean(cell?.classList.contains("jp-mod-active") || cell?.classList.contains("jp-mod-selected"));
+      },
+      originalCellCount,
+      { timeout: 15_000 },
+    );
     await page.keyboard.press("d");
     await page.keyboard.press("d");
     await page.waitForFunction(
