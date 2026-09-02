@@ -54,7 +54,7 @@
  			const socket = createConnection(this.socketPath);
  			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
  			socket.once('error', fail);
-@@ -168,17 +188,116 @@
+@@ -168,17 +188,117 @@
  					return;
  				}
  				socket.removeListener('error', fail);
