@@ -36,10 +36,12 @@ export function runWindowsInstaller(mode, options = {}) {
       "QDevBot Desktop Installer.exe",
     );
   }
+  console.log(`[run-windows-installer] running ${mode}: ${executable}`);
   const result = execFileSync(exactExecutable(executable, "Signed QDevBot Desktop installer"), [mode], {
     stdio: "inherit",
     timeout: 30 * 60_000,
   });
+  console.log(`[run-windows-installer] completed ${mode}: ${executable}`);
   return { executable: realpathSync(executable), result };
 }
 

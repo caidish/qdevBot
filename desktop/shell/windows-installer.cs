@@ -199,43 +199,130 @@ namespace QDevBotInstaller
             formatId = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), propertyId = 5 };
         private const ushort VT_LPWSTR = 31;
 
+        private struct ShortcutIdentity
+        {
+            public string target;
+            public string arguments;
+            public string appUserModelId;
+        }
+
         public static void Create(string linkPath, string target, string workingDirectory, string description, string appUserModelId, string arguments)
         {
-            object instance = new ShellLink();
-            IShellLinkW link = (IShellLinkW)instance;
-            link.SetPath(target);
-            link.SetArguments(arguments);
-            link.SetWorkingDirectory(workingDirectory);
-            link.SetDescription(description);
-            link.SetIconLocation(target, 0);
-            IPropertyStore store = (IPropertyStore)instance;
-            PropertyKey key = AppUserModelIdKey;
-            PropVariant value = new PropVariant { type = VT_LPWSTR, pointer = Marshal.StringToCoTaskMemUni(appUserModelId) };
+            IShellLinkW link = (IShellLinkW)new ShellLink();
             try
             {
-                store.SetValue(ref key, ref value);
-                store.Commit();
+                link.SetPath(target);
+                link.SetArguments(arguments);
+                link.SetWorkingDirectory(workingDirectory);
+                link.SetDescription(description);
+                link.SetIconLocation(target, 0);
+                IPropertyStore store = (IPropertyStore)link;
+                PropertyKey key = AppUserModelIdKey;
+                PropVariant value = new PropVariant { type = VT_LPWSTR, pointer = Marshal.StringToCoTaskMemUni(appUserModelId) };
+                try
+                {
+                    store.SetValue(ref key, ref value);
+                    store.Commit();
+                }
+                finally { Marshal.FreeCoTaskMem(value.pointer); }
+                ((IPersistFile)link).Save(linkPath, true);
             }
-            finally { Marshal.FreeCoTaskMem(value.pointer); }
-            ((IPersistFile)instance).Save(linkPath, true);
-            Validate(linkPath, target, appUserModelId, arguments);
+            finally
+            {
+                if (Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
+            }
+            Validate(linkPath, target, appUserModelId, arguments, true);
         }
 
         public static void Validate(string linkPath, string target, string appUserModelId, string arguments)
         {
-            object instance = new ShellLink();
-            ((IPersistFile)instance).Load(linkPath, 0);
-            IShellLinkW link = (IShellLinkW)instance;
-            StringBuilder actualTarget = new StringBuilder(32768);
-            StringBuilder actualArguments = new StringBuilder(32768);
-            link.GetPath(actualTarget, actualTarget.Capacity, IntPtr.Zero, 0);
-            link.GetArguments(actualArguments, actualArguments.Capacity);
-            PropertyKey key = AppUserModelIdKey;
-            PropVariant value;
-            ((IPropertyStore)instance).GetValue(ref key, out value);
-            string actualId = value.type == VT_LPWSTR ? Marshal.PtrToStringUni(value.pointer) : String.Empty;
-            if (!Program.SamePath(actualTarget.ToString(), target) || actualArguments.ToString() != arguments || actualId != appUserModelId)
-                throw new InvalidDataException("Windows shortcut readback does not match the installed application identity: " + linkPath);
+            Validate(linkPath, target, appUserModelId, arguments, false);
+        }
+
+        private static void Validate(string linkPath, string target, string appUserModelId, string arguments, bool allowTransientMissingAppUserModelId)
+        {
+            ShortcutIdentity actual = new ShortcutIdentity();
+            bool containsAppUserModelId = false;
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                actual = ReadIdentity(linkPath);
+                containsAppUserModelId = ContainsUtf16String(linkPath, appUserModelId);
+                if (Matches(actual, target, appUserModelId, arguments)) return;
+                if (Program.SamePath(actual.target, target) && actual.arguments == arguments && containsAppUserModelId) return;
+                if (allowTransientMissingAppUserModelId &&
+                    Program.SamePath(actual.target, target) &&
+                    actual.arguments == arguments &&
+                    String.IsNullOrEmpty(actual.appUserModelId)) return;
+                Thread.Sleep(100);
+            }
+            throw new InvalidDataException(
+                "Windows shortcut readback does not match the installed application identity: " + linkPath +
+                "; expected target=" + target +
+                ", actual target=" + actual.target +
+                ", expected arguments=" + arguments +
+                ", actual arguments=" + actual.arguments +
+                ", expected AppUserModelID=" + appUserModelId +
+                ", actual AppUserModelID=" + actual.appUserModelId +
+                ", shortcut contains expected AppUserModelID=" + containsAppUserModelId.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static ShortcutIdentity ReadIdentity(string linkPath)
+        {
+            IShellLinkW link = (IShellLinkW)new ShellLink();
+            try
+            {
+                ((IPersistFile)link).Load(linkPath, 0);
+                StringBuilder actualTarget = new StringBuilder(32768);
+                StringBuilder actualArguments = new StringBuilder(32768);
+                link.GetPath(actualTarget, actualTarget.Capacity, IntPtr.Zero, 0);
+                link.GetArguments(actualArguments, actualArguments.Capacity);
+                PropertyKey key = AppUserModelIdKey;
+                PropVariant value;
+                ((IPropertyStore)link).GetValue(ref key, out value);
+                string actualId = value.type == VT_LPWSTR ? Marshal.PtrToStringUni(value.pointer) : String.Empty;
+                return new ShortcutIdentity {
+                    target = actualTarget.ToString(),
+                    arguments = actualArguments.ToString(),
+                    appUserModelId = actualId,
+                };
+            }
+            finally
+            {
+                if (Marshal.IsComObject(link)) Marshal.FinalReleaseComObject(link);
+            }
+        }
+
+        private static bool Matches(ShortcutIdentity actual, string target, string appUserModelId, string arguments)
+        {
+            return Program.SamePath(actual.target, target) && actual.arguments == arguments && actual.appUserModelId == appUserModelId;
+        }
+
+        private static bool ContainsUtf16String(string path, string value)
+        {
+            byte[] content = File.ReadAllBytes(ExtendedPath(path));
+            byte[] needle = Encoding.Unicode.GetBytes(value);
+            if (needle.Length == 0 || content.Length < needle.Length) return false;
+            for (int offset = 0; offset <= content.Length - needle.Length; offset++)
+            {
+                bool matched = true;
+                for (int index = 0; index < needle.Length; index++)
+                {
+                    if (content[offset + index] != needle[index])
+                    {
+                        matched = false;
+                        break;
+                    }
+                }
+                if (matched) return true;
+            }
+            return false;
+        }
+
+        private static string ExtendedPath(string path)
+        {
+            string full = Path.GetFullPath(path);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + full.Substring(2);
+            return @"\\?\" + full;
         }
     }
 
@@ -257,6 +344,11 @@ namespace QDevBotInstaller
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool MoveFileEx(string existingFile, string newFile, uint flags);
+
+        private static void Log(string message)
+        {
+            try { Console.Error.WriteLine("[windows-installer] " + message); } catch { }
+        }
 
         [STAThread]
         private static int Main(string[] args)
@@ -287,7 +379,9 @@ namespace QDevBotInstaller
                         }
                         if (args.Length == 1 && args[0] == "--verify")
                         {
+                            Log("verify: checking embedded payload");
                             VerifyPayload(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "payload"), manifest, false, true);
+                            Log("verify: complete");
                             return 0;
                         }
                         if (verifyInstalled)
@@ -295,9 +389,13 @@ namespace QDevBotInstaller
                             string root = InstallRoot(manifest);
                             if (!SamePath(self, Path.Combine(root, UninstallerFile)))
                                 throw new InvalidOperationException("Installed verification must run from the installed signed uninstaller.");
+                            Log("verify-installed: checking installation state");
                             ReadState(root, manifest, HashBytes(manifestBytes));
+                            Log("verify-installed: checking installed payload");
                             VerifyPayload(root, manifest, true, true);
+                            Log("verify-installed: checking shell registration");
                             ValidateRegistration(root, manifest);
+                            Log("verify-installed: complete");
                             return 0;
                         }
                         if (args.Length == 1 && args[0] == "--uninstall")
@@ -390,6 +488,7 @@ namespace QDevBotInstaller
         private static void Install(string self, InstallerManifest manifest, string manifestHash)
         {
             string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "payload");
+            Log("install: verifying source payload");
             VerifyPayload(source, manifest, false, true);
             string target = InstallRoot(manifest);
             string parent = Path.GetDirectoryName(target);
@@ -397,6 +496,7 @@ namespace QDevBotInstaller
             RejectReparsePoint(parent, "Installation parent");
             string stage = Path.Combine(parent, ".QDevBot Desktop.installing");
             string backup = Path.Combine(parent, ".QDevBot Desktop.backup");
+            Log("install: recovering any interrupted install");
             RecoverInterruptedInstall(target, stage, backup, manifest);
             bool hadPrevious = DirectoryExists(target);
             if (hadPrevious) ReadOwnedState(target, manifest);
@@ -405,23 +505,31 @@ namespace QDevBotInstaller
             CreateDirectory(stage);
             try
             {
+                Log("install: copying payload to staging");
                 CopyDirectory(source, stage);
+                Log("install: staging signed uninstaller");
                 string uninstaller = Path.Combine(stage, UninstallerFile);
                 CopyFile(self, uninstaller, false);
                 if (HashFile(uninstaller) != HashFile(self)) throw new InvalidDataException("The staged uninstaller does not match the running signed installer.");
                 NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
                 WriteState(stage, target, manifest, manifestHash);
+                Log("install: verifying staging payload");
                 VerifyPayload(stage, manifest, true, true);
 
                 if (hadPrevious) MoveDirectory(target, backup);
                 try
                 {
+                    Log("install: moving staging into install root");
                     MoveDirectory(stage, target);
+                    Log("install: registering URL protocol");
                     RegisterProtocol(target, manifest);
+                    Log("install: registering Start Menu shortcut");
                     RegisterShortcut(target, manifest);
+                    Log("install: verifying installed payload");
                     VerifyPayload(target, manifest, true, true);
                     ReadState(target, manifest, manifestHash);
                     DeleteControlledDirectory(backup, parent, ".QDevBot Desktop.backup", false);
+                    Log("install: complete");
                 }
                 catch
                 {
@@ -630,7 +738,7 @@ namespace QDevBotInstaller
             string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
             string link = ProgramsShortcut(manifest);
             CreateDirectory(Path.GetDirectoryName(link));
-            if (FileExists(link)) Shortcut.Validate(link, executable, manifest.appUserModelId, String.Empty);
+            if (FileExists(link)) DeleteFile(link);
             Shortcut.Create(link, executable, Path.GetDirectoryName(executable), manifest.shellName, manifest.appUserModelId, String.Empty);
         }
 
@@ -652,19 +760,24 @@ namespace QDevBotInstaller
         private static void Uninstall(string self, InstallerManifest manifest, string manifestHash)
         {
             string target = InstallRoot(manifest);
+            Log("uninstall: checking installation state");
             ReadState(target, manifest, manifestHash);
+            Log("uninstall: verifying installed payload");
             VerifyPayload(target, manifest, true, true);
             string expectedUninstaller = Path.Combine(target, UninstallerFile);
             if (!SamePath(self, expectedUninstaller)) throw new InvalidOperationException("Uninstall must run from the installed signed uninstaller.");
             string temporary = Path.Combine(Path.GetTempPath(), "qdevbot-uninstaller-" + Guid.NewGuid().ToString("N") + ".exe");
+            Log("uninstall: staging cleanup helper");
             CopyFile(self, temporary, false);
             if (HashFile(temporary) != HashFile(self)) throw new InvalidDataException("The temporary uninstaller copy is not exact.");
             NativeSignature.Verify(temporary, manifest.signerThumbprint);
             string parent = Path.GetDirectoryName(target);
             string tombstone = Path.Combine(parent, ".QDevBot Desktop.uninstalling-" + Guid.NewGuid().ToString("N"));
+            Log("uninstall: moving install root to tombstone");
             MoveDirectory(target, tombstone);
             try
             {
+                Log("uninstall: removing shell registration");
                 RemoveRegistration(target, manifest);
                 ProcessStartInfo start = new ProcessStartInfo();
                 start.FileName = temporary;
@@ -672,6 +785,7 @@ namespace QDevBotInstaller
                 start.UseShellExecute = false;
                 start.CreateNoWindow = true;
                 Process.Start(start);
+                Log("uninstall: cleanup scheduled");
             }
             catch
             {

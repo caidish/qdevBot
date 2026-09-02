@@ -33,6 +33,10 @@ const PE_EXTENSION = /\.(?:exe|dll|node)$/i;
 const MAX_PAYLOAD_FILES = 100_000;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024 * 1024;
 
+function log(message) {
+  console.log(`[build-windows-installer] ${message}`);
+}
+
 function json(path, label) {
   let bytes;
   try {
@@ -279,7 +283,10 @@ export function buildWindowsInstaller(options = {}) {
   const outputPath = resolve(options.outputPath ?? join(cacheDir, "QDevBot-Desktop-windows-x64-installer"));
   if (!inside(cacheDir, outputPath)) throw new Error("Windows installer output must stay inside the controlled shell cache.");
 
+  log(`creating manifest from ${appPath}`);
   const manifest = createWindowsInstallerManifest({ appPath, packageManifestPath });
+  log(`manifest covers ${manifest.fileCount} files and ${manifest.totalBytes} bytes`);
+  log("verifying live Authenticode signatures");
   const verifiedApplicationSignatures = verifyWindowsApplicationSignatures(
     appPath,
     manifest.signerThumbprint,
@@ -297,14 +304,18 @@ export function buildWindowsInstaller(options = {}) {
   const stagePath = join(cacheDir, `.windows-installer-stage-${randomUUID()}`);
   const payloadRoot = join(stagePath, "payload");
   try {
+    log(`staging payload in ${stagePath}`);
     mkdirSync(payloadRoot, { recursive: true });
+    log("copying application payload");
     cpSync(appPath, join(payloadRoot, manifest.applicationDirectory), { recursive: true, verbatimSymlinks: true });
     cpSync(packageManifestPath, join(payloadRoot, manifest.packageManifestFile));
+    log("verifying staged payload hashes");
     verifyWindowsInstallerPayload(payloadRoot, manifest);
 
     const manifestPath = join(stagePath, INSTALLER_MANIFEST_FILE);
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     const installerPath = join(stagePath, INSTALLER_FILE);
+    log("compiling native installer");
     execFileSync(compilerPath(), [
       "/nologo",
       "/optimize+",
@@ -316,15 +327,18 @@ export function buildWindowsInstaller(options = {}) {
       INSTALLER_SOURCE,
     ], { stdio: ["ignore", "pipe", "pipe"], timeout: 2 * 60_000 });
 
+    log("signing native installer");
     const signing = signWindowsExecutable(installerPath, {
       environment: options.authenticodeEnvironment ?? process.env,
     });
     if (signing.certificate.thumbprint !== manifest.signerThumbprint) {
       throw new Error("Windows installer signer does not match the packaged application signer.");
     }
+    log("verifying native installer signature");
     const signatureVerification = verifyWindowsExecutableSignature(installerPath, manifest.signerThumbprint, {
       environment: options.authenticodeEnvironment ?? process.env,
     });
+    log("writing distribution manifest");
     const distribution = {
       schemaVersion: 1,
       kind: "qdevbot-windows-user-installer-distribution",
@@ -338,6 +352,7 @@ export function buildWindowsInstaller(options = {}) {
       signatureVerification,
     };
     writeFileSync(join(stagePath, DISTRIBUTION_MANIFEST_FILE), `${JSON.stringify(distribution, null, 2)}\n`, "utf8");
+    log(`publishing installer directory ${outputPath}`);
     replaceDirectoryAtomically(stagePath, outputPath);
     return {
       outputPath,

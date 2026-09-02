@@ -216,6 +216,10 @@ describe("Windows Authenticode release signing", () => {
     expect(source).toContain("Directory.GetFiles(ExtendedPath(path)).Select(NormalPath).ToArray()");
     expect(source).toContain("Console.Error.WriteLine(error.ToString())");
     expect(source).toContain('bool verifyOnly = args.Length == 1 && args[0] == "--verify";');
+    expect(source).toContain("IPropertyStore store = (IPropertyStore)link");
+    expect(source).toContain("ContainsUtf16String(linkPath, appUserModelId)");
+    expect(source).toContain("if (FileExists(link)) DeleteFile(link);");
+    expect(source).toContain('Console.Error.WriteLine("[windows-installer] " + message)');
     expect(source).not.toMatch(/\.qdevbot(?:-desktop)?["']/i);
     expect(source).not.toContain('Environment.SpecialFolder.UserProfile');
   });
