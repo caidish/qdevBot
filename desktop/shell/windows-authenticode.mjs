@@ -117,6 +117,57 @@ function runPowerShell(script, environment, additions = {}) {
   }
 }
 
+function sleepSync(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+function retryCount(environment) {
+  const configured = environment.QDEVBOT_AUTHENTICODE_SIGN_RETRIES ?? "4";
+  if (!/^[1-9]\d*$/.test(configured)) {
+    throw new Error("QDEVBOT_AUTHENTICODE_SIGN_RETRIES must be a positive integer.");
+  }
+  return Number(configured);
+}
+
+function execFileSyncWithRetry(command, args, options, label, attempts) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return execFileSync(command, args, options);
+    } catch (error) {
+      lastError = error;
+      if (attempt === attempts) break;
+      const delay = Math.min(15_000, 1_000 * (2 ** (attempt - 1)));
+      console.warn(`[windows-authenticode] ${label} failed on attempt ${attempt}/${attempts}; retrying in ${delay} ms`);
+      sleepSync(delay);
+    }
+  }
+  throw lastError;
+}
+
+function existingSignatureEvidence(path, expectedThumbprint, environment, signtool) {
+  try {
+    execFileSync(signtool, ["verify", "/pa", "/all", "/v", path], {
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 60_000,
+      env: environment,
+    });
+    const output = runPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+$signature = Get-AuthenticodeSignature -LiteralPath $env:QDEVBOT_VERIFY_PE_PATH
+[pscustomobject]@{
+  status = $signature.Status.ToString()
+  signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.Thumbprint.ToUpperInvariant() } else { '' }
+  timestamped = ($null -ne $signature.TimeStamperCertificate)
+} | ConvertTo-Json -Compress
+`, environment, { QDEVBOT_VERIFY_PE_PATH: path });
+    const evidence = JSON.parse(output.split(/\r?\n/).at(-1));
+    return evidence.status === "Valid" && evidence.signer === expectedThumbprint && evidence.timestamped === true;
+  } catch {
+    return false;
+  }
+}
+
 function importPfx(request, environment) {
   const output = runPowerShell(String.raw`
 $ErrorActionPreference = 'Stop'
@@ -347,6 +398,7 @@ function signWindowsFiles(application, options = {}) {
   const signtool = signtoolExecutable(environment, options.signtoolPath ?? environment.QDEVBOT_SIGNTOOL);
   const signingEnvironment = { ...environment };
   delete signingEnvironment.QDEVBOT_AUTHENTICODE_PFX_PASSWORD;
+  const attempts = retryCount(environment);
   let imported = false;
   let thumbprint = request.thumbprint;
   try {
@@ -358,15 +410,19 @@ function signWindowsFiles(application, options = {}) {
     if (!thumbprint) throw new Error("Authenticode certificate identity is unavailable after preflight.");
     const certificate = certificateEvidence(thumbprint, signingEnvironment);
     for (const path of application.files) {
-      execFileSync(signtool, [
+      if (existingSignatureEvidence(path, thumbprint, signingEnvironment, signtool)) {
+        console.log(`[windows-authenticode] already signed: ${relative(application.root, path).split(sep).join("/")}`);
+        continue;
+      }
+      execFileSyncWithRetry(signtool, [
         "sign", "/fd", "SHA256", "/td", "SHA256", "/tr", request.timestampUrl,
         "/sha1", thumbprint, "/s", "My", path,
-      ], { stdio: "inherit", timeout: 5 * 60_000, env: signingEnvironment });
-      execFileSync(signtool, ["verify", "/pa", "/all", "/v", path], {
+      ], { stdio: "inherit", timeout: 5 * 60_000, env: signingEnvironment }, `sign ${path}`, attempts);
+      execFileSyncWithRetry(signtool, ["verify", "/pa", "/all", "/v", path], {
         stdio: "inherit",
         timeout: 60_000,
         env: signingEnvironment,
-      });
+      }, `verify ${path}`, attempts);
     }
     const hashes = application.files.map((path) => [relative(application.root, path).split(sep).join("/"), sha256File(path)]);
     return {
