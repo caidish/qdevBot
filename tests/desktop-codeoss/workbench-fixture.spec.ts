@@ -37,6 +37,11 @@ type RunnerBridgeEvidence = {
   random32Candidates: Random32Candidate[];
 };
 
+const RUNNER_BRIDGE_BINDING_NAME = "__qdevbotRunnerBridgeRecord";
+const RUNNER_RANDOM_BINDING_NAME = "__qdevbotRunnerRandom32";
+const installedRunnerBridgeRecorders = new WeakSet<Page>();
+const runnerBridgeEvidence = new WeakMap<Page, RunnerBridgeEvidence>();
+
 type DesktopProbeRequest = {
   schemaVersion: "1.0.0";
   requestId: string;
@@ -90,16 +95,13 @@ function verifyProviderRequest(requestId: string): DesktopProbeRequest {
   };
 }
 
-async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvidence> {
-  const bindingName = "__qdevbotRunnerBridgeRecord";
-  const randomBindingName = "__qdevbotRunnerRandom32";
-  const records: BridgeRecord[] = [];
-  const random32Candidates: Random32Candidate[] = [];
-  await page.exposeBinding(bindingName, ({ frame }, record: Omit<BridgeRecord, "frameUrl">) => {
-    records.push({ ...record, frameUrl: frame.url() });
+async function ensureRunnerBridgeRecorderInstalled(page: Page): Promise<void> {
+  if (installedRunnerBridgeRecorders.has(page)) return;
+  await page.exposeBinding(RUNNER_BRIDGE_BINDING_NAME, ({ frame }, record: Omit<BridgeRecord, "frameUrl">) => {
+    runnerBridgeEvidence.get(page)?.records.push({ ...record, frameUrl: frame.url() });
   });
-  await page.exposeBinding(randomBindingName, ({ frame }, bytes: number[]) => {
-    random32Candidates.push({ bytes: Uint8Array.from(bytes), frameUrl: frame.url(), outer: frame === page.mainFrame() });
+  await page.exposeBinding(RUNNER_RANDOM_BINDING_NAME, ({ frame }, bytes: number[]) => {
+    runnerBridgeEvidence.get(page)?.random32Candidates.push({ bytes: Uint8Array.from(bytes), frameUrl: frame.url(), outer: frame === page.mainFrame() });
   });
   await page.addInitScript(({ bindingName: name, randomBindingName: randomName }) => {
     const scope = globalThis as typeof globalThis & {
@@ -162,8 +164,19 @@ async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvid
       get: () => acquire,
       set: (value: unknown) => { acquire = typeof value === "function" ? wrapAcquire(value as NonNullable<typeof scope.acquireVsCodeApi>) : undefined; },
     });
-  }, { bindingName, randomBindingName });
-  return { records, random32Candidates };
+  }, { bindingName: RUNNER_BRIDGE_BINDING_NAME, randomBindingName: RUNNER_RANDOM_BINDING_NAME });
+  installedRunnerBridgeRecorders.add(page);
+}
+
+async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvidence> {
+  await ensureRunnerBridgeRecorderInstalled(page);
+  const evidence: RunnerBridgeEvidence = { records: [], random32Candidates: [] };
+  runnerBridgeEvidence.set(page, evidence);
+  return evidence;
+}
+
+function uninstallRunnerBridgeRecorder(page: Page): void {
+  runnerBridgeEvidence.delete(page);
 }
 
 async function bridgeDocument(frame: Frame): Promise<{ documentId: string; acquired: number }> {
@@ -376,6 +389,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     expect(prepared.commit).toBe("fabdb6a30b49f79a7aba0f2ad9df9b399473380f");
     expect(product).toMatchObject({ applicationName: "qdevbot-desktop", nameLong: "QDevBot Desktop" });
     await expect(codeossWindow).toHaveTitle(/QDevBot Desktop/, { timeout: 90_000 });
+    await ensureRunnerBridgeRecorderInstalled(codeossWindow);
   });
 
   test("WB-FIX-MOUNT-01 proves upstream mountTo overwrites only the inner slot ID", async ({ codeossWindow }) => {
@@ -597,6 +611,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       }))));
       expectCapabilityAbsent(capabilities, { records, browserCorpus, renderedCorpus, audit: auditAfter });
     } finally {
+      uninstallRunnerBridgeRecorder(codeossWindow);
       await endpoint.close();
     }
   });
