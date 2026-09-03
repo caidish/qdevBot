@@ -219,6 +219,9 @@ describe("Windows Authenticode release signing", () => {
     expect(source).toContain("IPropertyStore store = (IPropertyStore)link");
     expect(source).toContain("ContainsUtf16String(linkPath, appUserModelId)");
     expect(source).toContain("if (FileExists(link)) DeleteFile(link);");
+    expect(source).toContain("string desktop = DesktopShortcut(manifest);");
+    expect(source).toContain('Shortcut.Create(desktop, executable, Path.GetDirectoryName(executable), manifest.shellName, manifest.appUserModelId, "--reuse-window");');
+    expect(source).toContain('Shortcut.Validate(desktop, executable, manifest.appUserModelId, "--reuse-window");');
     expect(source).toContain('Console.Error.WriteLine("[windows-installer] " + message)');
     expect(source).not.toMatch(/\.qdevbot(?:-desktop)?["']/i);
     expect(source).not.toContain('Environment.SpecialFolder.UserProfile');

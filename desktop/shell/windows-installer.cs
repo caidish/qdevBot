@@ -523,7 +523,7 @@ namespace QDevBotInstaller
                     MoveDirectory(stage, target);
                     Log("install: registering URL protocol");
                     RegisterProtocol(target, manifest);
-                    Log("install: registering Start Menu shortcut");
+                    Log("install: registering shell shortcuts");
                     RegisterShortcut(target, manifest);
                     Log("install: verifying installed payload");
                     VerifyPayload(target, manifest, true, true);
@@ -740,6 +740,13 @@ namespace QDevBotInstaller
             CreateDirectory(Path.GetDirectoryName(link));
             if (FileExists(link)) DeleteFile(link);
             Shortcut.Create(link, executable, Path.GetDirectoryName(executable), manifest.shellName, manifest.appUserModelId, String.Empty);
+            string desktop = DesktopShortcut(manifest);
+            if (desktop != null)
+            {
+                CreateDirectory(Path.GetDirectoryName(desktop));
+                if (FileExists(desktop)) DeleteFile(desktop);
+                Shortcut.Create(desktop, executable, Path.GetDirectoryName(executable), manifest.shellName, manifest.appUserModelId, "--reuse-window");
+            }
         }
 
         private static void ValidateRegistration(string root, InstallerManifest manifest)
@@ -755,6 +762,8 @@ namespace QDevBotInstaller
                     throw new InvalidDataException("The installed URL protocol registration is missing or stale.");
             }
             Shortcut.Validate(ProgramsShortcut(manifest), executable, manifest.appUserModelId, String.Empty);
+            string desktop = DesktopShortcut(manifest);
+            if (desktop != null) Shortcut.Validate(desktop, executable, manifest.appUserModelId, "--reuse-window");
         }
 
         private static void Uninstall(string self, InstallerManifest manifest, string manifestHash)
