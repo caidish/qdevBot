@@ -12,12 +12,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SHA1 = /^[A-F0-9]{40}$/;
+const SHA256 = /^[a-f0-9]{64}$/;
 const PE_EXTENSION = /\.(?:exe|dll|node)$/i;
 const DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com";
+const WINDOWS_SANDBOX_HOST = "qdevbot-windows-sandbox-host.exe";
+const WINDOWS_SANDBOX_HOST_PROVIDER = "qdevbot.windows-appcontainer-job";
+const WINDOWS_SANDBOX_HOST_POLICY = "qdevbot.windows-appcontainer-job/3";
 
 function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -390,6 +394,54 @@ export function signWindowsApplication(appPath, options = {}) {
   return signWindowsFiles(application, options);
 }
 
+export function refreshWindowsSandboxHostAttestation(executablePath) {
+  return validateWindowsSandboxHostAttestation(executablePath, true);
+}
+
+export function verifyWindowsSandboxHostAttestation(executablePath) {
+  return validateWindowsSandboxHostAttestation(executablePath, false);
+}
+
+function validateWindowsSandboxHostAttestation(executablePath, refresh) {
+  const executable = regularFile(executablePath, "Windows sandbox host executable");
+  if (basename(executable).toLowerCase() !== WINDOWS_SANDBOX_HOST) return null;
+  const attestationPath = regularFile(`${executable}.attestation.json`, "Windows sandbox host attestation", 4096);
+  let attestation;
+  try {
+    attestation = JSON.parse(readFileSync(attestationPath, "utf8"));
+  } catch (error) {
+    throw new Error(`Windows sandbox host attestation is invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (
+    attestation?.schemaVersion !== 1
+    || attestation.providerId !== WINDOWS_SANDBOX_HOST_PROVIDER
+    || attestation.policyRevision !== WINDOWS_SANDBOX_HOST_POLICY
+    || !SHA256.test(attestation.sourceSha256 ?? "")
+    || !SHA256.test(attestation.executableSha256 ?? "")
+  ) throw new Error("Windows sandbox host attestation identity is invalid.");
+
+  const executableSha256 = sha256File(executable);
+  const stale = attestation.executableSha256 !== executableSha256;
+  if (stale && !refresh) {
+    throw new Error("Windows sandbox host attestation does not match the signed executable.");
+  }
+  if (stale) {
+    writeFileSync(attestationPath, `${JSON.stringify({ ...attestation, executableSha256 }, null, 2)}\n`, "utf8");
+  }
+  return {
+    executable,
+    attestationPath,
+    executableSha256,
+    refreshed: stale,
+  };
+}
+
+function refreshWindowsSandboxHostAttestations(application) {
+  return application.files
+    .filter((path) => basename(path).toLowerCase() === WINDOWS_SANDBOX_HOST)
+    .map((path) => refreshWindowsSandboxHostAttestation(path));
+}
+
 function signWindowsFiles(application, options = {}) {
   const platform = options.platform ?? process.platform;
   if (platform !== "win32") throw new Error(`Authenticode signing requires Windows (this host: ${platform}).`);
@@ -424,6 +476,7 @@ function signWindowsFiles(application, options = {}) {
         env: signingEnvironment,
       }, `verify ${path}`, attempts);
     }
+    refreshWindowsSandboxHostAttestations(application);
     const hashes = application.files.map((path) => [relative(application.root, path).split(sep).join("/"), sha256File(path)]);
     return {
       schemaVersion: 1,

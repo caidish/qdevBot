@@ -18,11 +18,19 @@ import { verifyPackagedQdevbotBundles } from "../../../desktop/shell/extension-p
 import {
   verifyWindowsApplicationSignatures,
   verifyWindowsExecutableSignature,
+  verifyWindowsSandboxHostAttestation,
 } from "../../../desktop/shell/windows-authenticode.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const SHA1 = /^[A-F0-9]{40}$/;
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const WINDOWS_SANDBOX_HOST_RELATIVE = [
+  "extensions",
+  "qdevbot-desktop",
+  "adapter",
+  "desktop",
+  "qdevbot-windows-sandbox-host.exe",
+];
 
 function expectedPatches(repoRoot) {
   const patchesRoot = join(repoRoot, "desktop", "shell", "patches");
@@ -281,6 +289,7 @@ export function verifyPackageEvidence({
       signing.signedFileCount !== peHashes.length
       || signing.signedFilesSha256 !== sha256Text(JSON.stringify(peHashes))
     ) fail("Windows Authenticode evidence does not cover the exact packaged PE inventory");
+    const sandboxHostAttestation = verifyWindowsSandboxHostAttestation(join(appRoot, ...WINDOWS_SANDBOX_HOST_RELATIVE));
 
     const installRoot = realDirectory(dirname(app), "installed Windows application root");
     if (dirname(manifestFile) !== installRoot) fail("installed Windows package manifest must be beside its application directory");
@@ -324,6 +333,7 @@ export function verifyPackageEvidence({
       stateSha256: sha256File(statePath),
       uninstaller,
       signerThumbprint,
+      sandboxHostAttestation,
       signatureEvidence,
     };
   }

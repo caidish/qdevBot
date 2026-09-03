@@ -80,6 +80,17 @@ function packageFixture(t, packagePlatform = "darwin") {
   write(join(extension, "webview-ui", "index.html"), "<!doctype html>\n");
   write(join(extension, "dist", "extension.js"), "export {};\n");
   write(join(extension, "adapter", "cli.js"), "export {};\n");
+  if (isWindows) {
+    const sandboxHost = join(extension, "adapter", "desktop", "qdevbot-windows-sandbox-host.exe");
+    write(sandboxHost, "signed sandbox host fixture\n", 0o700);
+    write(`${sandboxHost}.attestation.json`, JSON.stringify({
+      schemaVersion: 1,
+      providerId: "qdevbot.windows-appcontainer-job",
+      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      sourceSha256: "d".repeat(64),
+      executableSha256: sha256File(sandboxHost),
+    }));
+  }
   const installManifest = { schemaVersion: 1, payloadSha256: "a".repeat(64), files: [], sourceInputs: {} };
   write(join(extension, "INSTALL-MANIFEST.json"), JSON.stringify(installManifest));
   const runtimePath = join(resourcesRoot, "qdevbot-runtime");
@@ -488,6 +499,28 @@ test("Windows package evidence verifies the native layout and product identity",
   assert.equal(evidence.executable, fixture.executable);
   assert.equal(evidence.appSha256, fixture.manifest.appSha256);
   assert.equal(evidence.windowsInstallation.signerThumbprint, fixture.manifest.authenticode.certificate.thumbprint);
+});
+
+test("Windows package evidence rejects a stale signed sandbox-host attestation", (t) => {
+  const fixture = packageFixture(t, "win32");
+  const extension = join(fixture.appRoot, "extensions", "qdevbot-desktop");
+  const sandboxHost = join(extension, "adapter", "desktop", "qdevbot-windows-sandbox-host.exe");
+  const attestationPath = `${sandboxHost}.attestation.json`;
+  const attestation = JSON.parse(readFileSync(attestationPath, "utf8"));
+  attestation.executableSha256 = "0".repeat(64);
+  write(attestationPath, JSON.stringify(attestation));
+  fixture.manifest.adapterSha256 = sha256Tree(join(extension, "adapter"), { rejectSymlinks: true });
+  fixture.manifest.extensionSha256 = sha256Tree(extension);
+  fixture.manifest.appSha256 = sha256Tree(fixture.appPath);
+  write(fixture.manifestPath, JSON.stringify(fixture.manifest));
+
+  assert.throws(() => verifyPackageEvidence({
+    appPath: fixture.appPath,
+    manifestPath: fixture.manifestPath,
+    repoRoot,
+    runtimeVerifier: () => fixture.runtime,
+    windowsSignatureVerifier: () => fixtureWindowsSignatureEvidence(fixture),
+  }), /sandbox host attestation does not match the signed executable/i);
 });
 
 test("cold native URL readiness proves a clean disposable GUI user before open", (t) => {

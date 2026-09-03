@@ -18,6 +18,7 @@ import {
   signWindowsExecutable,
   verifyWindowsApplicationSignatures,
   verifyWindowsExecutableSignature,
+  verifyWindowsSandboxHostAttestation,
 } from "./windows-authenticode.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,15 @@ const SHA256 = /^[a-f0-9]{64}$/;
 const PE_EXTENSION = /\.(?:exe|dll|node)$/i;
 const MAX_PAYLOAD_FILES = 100_000;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024 * 1024;
+const WINDOWS_SANDBOX_HOST_RELATIVE = [
+  "resources",
+  "app",
+  "extensions",
+  "qdevbot-desktop",
+  "adapter",
+  "desktop",
+  "qdevbot-windows-sandbox-host.exe",
+];
 
 function log(message) {
   console.log(`[build-windows-installer] ${message}`);
@@ -166,6 +176,7 @@ export function createWindowsInstallerManifest(options = {}) {
   }
 
   const product = exactProduct(appPath);
+  verifyWindowsSandboxHostAttestation(join(appPath, ...WINDOWS_SANDBOX_HOST_RELATIVE));
   const packageManifestFile = safePayloadName(basename(packageManifestPath), "Windows package manifest filename");
   const payload = payloadFiles(appPath, applicationDirectory, packageManifestPath, packageManifestFile);
   const applicationPeHashes = payload.applicationEntries

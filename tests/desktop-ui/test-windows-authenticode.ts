@@ -9,8 +9,10 @@ import {
   authenticodeIsConfigured,
   preflightWindowsAuthenticode,
   readAuthenticodeRequest,
+  refreshWindowsSandboxHostAttestation,
   signWindowsApplication,
   signWindowsExecutable,
+  verifyWindowsSandboxHostAttestation,
 } from "../../desktop/shell/windows-authenticode.mjs";
 import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 import {
@@ -36,6 +38,15 @@ function installerFixture() {
   write(join(appPath, "resources", "native.node"), "signed native fixture\n");
   write(join(appPath, "resources", "helper.dll"), "signed helper fixture\n");
   write(join(appPath, "resources", "app", "main.js"), "export {};\n");
+  const sandboxHost = join(appPath, "resources", "app", "extensions", "qdevbot-desktop", "adapter", "desktop", "qdevbot-windows-sandbox-host.exe");
+  write(sandboxHost, "signed sandbox host fixture\n");
+  write(`${sandboxHost}.attestation.json`, JSON.stringify({
+    schemaVersion: 1,
+    providerId: "qdevbot.windows-appcontainer-job",
+    policyRevision: "qdevbot.windows-appcontainer-job/3",
+    sourceSha256: "b".repeat(64),
+    executableSha256: sha256File(sandboxHost),
+  }));
   write(join(appPath, "resources", "app", "product.json"), JSON.stringify({
     applicationName: "qdevbot-desktop",
     nameLong: "QDevBot Desktop",
@@ -133,6 +144,35 @@ describe("Windows Authenticode release signing", () => {
       .toThrow(/preflight requires Windows/);
   });
 
+  it("refreshes the Windows sandbox-host attestation after Authenticode changes executable bytes", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-signed-sandbox-host-test-"));
+    roots.push(root);
+    const executable = join(root, "qdevbot-windows-sandbox-host.exe");
+    const attestation = `${executable}.attestation.json`;
+    writeFileSync(executable, "unsigned helper bytes\n");
+    writeFileSync(attestation, `${JSON.stringify({
+      schemaVersion: 1,
+      providerId: "qdevbot.windows-appcontainer-job",
+      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      sourceSha256: "c".repeat(64),
+      executableSha256: sha256File(executable),
+    })}\n`);
+
+    writeFileSync(executable, "signed helper bytes\n");
+    expect(() => verifyWindowsSandboxHostAttestation(executable)).toThrow(/does not match the signed executable/);
+
+    const refreshed = refreshWindowsSandboxHostAttestation(executable);
+    expect(refreshed).toMatchObject({
+      executableSha256: sha256File(executable),
+      refreshed: true,
+    });
+    expect(JSON.parse(readFileSync(attestation, "utf8")).executableSha256).toBe(sha256File(executable));
+    expect(verifyWindowsSandboxHostAttestation(executable)).toMatchObject({
+      executableSha256: sha256File(executable),
+      refreshed: false,
+    });
+  });
+
   it("binds the signed package, exact payload inventory, product identity, and install surfaces into one installer manifest", () => {
     const item = installerFixture();
     const manifest = createWindowsInstallerManifest(item);
@@ -154,7 +194,7 @@ describe("Windows Authenticode release signing", () => {
       installDirectoryName: "QDevBot Desktop",
     });
     expect(manifest.fileCount).toBe(manifest.files.length);
-    expect(manifest.files.filter((entry: { pe: boolean }) => entry.pe)).toHaveLength(3);
+    expect(manifest.files.filter((entry: { pe: boolean }) => entry.pe)).toHaveLength(4);
     expect(manifest.filesSha256).toBe(sha256Text(JSON.stringify(manifest.files)));
 
     const payload = join(item.root, "payload");
