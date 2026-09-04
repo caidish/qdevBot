@@ -30,6 +30,7 @@ import {
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import { DesktopStationRegistry } from "../../src/desktop/station-registry.js";
+import type { InstrMCPAdapter } from "../../src/mcp/instrmcp-adapter.js";
 
 const cleanupRoots: string[] = [];
 const adapters = new Set<DesktopAdapter>();
@@ -196,6 +197,7 @@ function tutorialFixture(): TutorialFixture {
       const bridges: AuthorityBridge[] = [];
       const events: DesktopEvent[] = [];
       const drivers: DesktopRuntimeDriver[] = [];
+      const sharedInstrMcpAdapter = { isConnected: () => true } as unknown as InstrMCPAdapter;
       const adapter = new DesktopAdapter({
         createAgentBridge: vi.fn(async () => {
           const bridge = new AuthorityBridge(join(root, `agent-${bridges.length}.jsonl`));
@@ -222,6 +224,7 @@ function tutorialFixture(): TutorialFixture {
               transport: "http" as const,
               local: true,
             })),
+            getAgentInstrMcpAdapter: vi.fn(() => sharedInstrMcpAdapter),
             waitForControlFrontend: vi.fn(async () => {}),
             checkStation: vi.fn(async () => ({
               checkedAt: new Date().toISOString(),

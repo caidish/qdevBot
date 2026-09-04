@@ -5,9 +5,9 @@
  * package-lock.json changes (marker hash), keeping everyday prepares cheap.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -83,6 +83,19 @@ function useElectronCompatibleUndici(stageDir) {
   rmSync(nestedUndici, { recursive: true, force: true });
 }
 
+function useLockedLocalRipgrepBinary(stageDir) {
+  const sourceRoot = join(REPO_ROOT, "node_modules", "@vscode", "ripgrep");
+  const targetRoot = join(stageDir, "node_modules", "@vscode", "ripgrep");
+  const sourcePackage = JSON.parse(readFileSync(join(sourceRoot, "package.json"), "utf8"));
+  const targetPackage = JSON.parse(readFileSync(join(targetRoot, "package.json"), "utf8"));
+  const sourceBinary = join(sourceRoot, "bin", "rg");
+  if (sourcePackage.version !== targetPackage.version || !existsSync(sourceBinary)) {
+    throw new Error("The local ripgrep binary does not match the locked adapter dependency.");
+  }
+  mkdirSync(join(targetRoot, "bin"), { recursive: true });
+  cpSync(sourceBinary, join(targetRoot, "bin", "rg"));
+}
+
 export function applyPiNode20Compatibility(stageDir) {
   const piRoot = join(stageDir, "node_modules", "@earendil-works", "pi-coding-agent");
   const piPackage = JSON.parse(readFileSync(join(piRoot, "package.json"), "utf8"));
@@ -139,46 +152,71 @@ export function stageAdapterDeps({
     console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
     return stageDir;
   }
-  rmSync(stageDir, { recursive: true, force: true });
-  mkdirSync(stageDir, { recursive: true });
-  const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
-  writeFileSync(
-    join(stageDir, "package.json"),
-    JSON.stringify(
-      {
-        name: "qdevbot-adapter-bundle",
-        version: rootPkg.version,
-        private: true,
-        type: "module",
-        dependencies: { ...rootPkg.dependencies, undici: "7.29.0" },
-        overrides: rootPkg.overrides,
+  const staging = join(dirname(stageDir), `.adapter-stage.staging-${randomUUID()}`);
+  const backup = join(dirname(stageDir), `.adapter-stage.backup-${randomUUID()}`);
+  let movedPrevious = false;
+  try {
+    mkdirSync(staging, { recursive: true });
+    const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
+    writeFileSync(
+      join(staging, "package.json"),
+      JSON.stringify(
+        {
+          name: "qdevbot-adapter-bundle",
+          version: rootPkg.version,
+          private: true,
+          type: "module",
+          dependencies: { ...rootPkg.dependencies, undici: "7.29.0" },
+          overrides: rootPkg.overrides,
+        },
+        null,
+        2,
+      ),
+    );
+    // Use the repository lock directly. Resolving the dependency graph from
+    // the registry made packaging both slow and nondeterministic even though
+    // every production version is already pinned in package-lock.json.
+    writeFileSync(
+      join(staging, "package-lock.json"),
+      readFileSync(join(REPO_ROOT, "package-lock.json")),
+    );
+    execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
+      cwd: staging,
+      stdio: "inherit",
+      timeout: 5 * 60 * 1000,
+    });
+    useLockedLocalRipgrepBinary(staging);
+    execFileSync("npm", ["rebuild", "better-sqlite3", "--loglevel=error"], {
+      cwd: staging,
+      env: {
+        ...process.env,
+        npm_config_runtime: "electron",
+        npm_config_target: runtime.electron,
+        npm_config_target_arch: process.arch,
+        npm_config_disturl: "https://artifacts.electronjs.org/headers/dist",
+        npm_config_build_from_source: "true",
       },
-      null,
-      2,
-    ),
-  );
-  execFileSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
-    cwd: stageDir,
-    stdio: "inherit",
-  });
-  execFileSync("npm", ["rebuild", "better-sqlite3", "--loglevel=error"], {
-    cwd: stageDir,
-    env: {
-      ...process.env,
-      npm_config_runtime: "electron",
-      npm_config_target: runtime.electron,
-      npm_config_target_arch: process.arch,
-      npm_config_disturl: "https://electronjs.org/headers",
-      npm_config_build_from_source: "true",
-    },
-    stdio: "inherit",
-    timeout: 15 * 60 * 1000,
-  });
-  useElectronCompatibleUndici(stageDir);
-  applyPiNode20Compatibility(stageDir);
-  verifyAdapterNativeRuntime(stageDir, electronExecutable);
-  verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
-  writeFileSync(markerPath, marker, "utf8");
+      stdio: "inherit",
+      timeout: 15 * 60 * 1000,
+    });
+    useElectronCompatibleUndici(staging);
+    applyPiNode20Compatibility(staging);
+    verifyAdapterNativeRuntime(staging, electronExecutable);
+    verifyAdapterJavaScriptRuntime(staging, electronExecutable);
+    writeFileSync(join(staging, ".stage-marker"), marker, "utf8");
+    if (existsSync(stageDir)) {
+      renameSync(stageDir, backup);
+      movedPrevious = true;
+    }
+    renameSync(staging, stageDir);
+    rmSync(backup, { recursive: true, force: true });
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    if (movedPrevious && !existsSync(stageDir) && existsSync(backup)) renameSync(backup, stageDir);
+    throw error;
+  } finally {
+    rmSync(backup, { recursive: true, force: true });
+  }
   console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
   return stageDir;
 }

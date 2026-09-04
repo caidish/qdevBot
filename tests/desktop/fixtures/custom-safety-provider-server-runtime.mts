@@ -1442,10 +1442,21 @@ async function run(): Promise<void> {
     const recovered = await safeRecoveryPromise;
     assert.deepEqual(safeSettlementLatch, { settled: true, outcome: "fulfilled" });
     assert.equal(recovered.ok, true, JSON.stringify(recovered));
-    assert.deepEqual(recovered.payload, {
+    const { runtime: recoveredRuntime, ...recoveredEvidence } = recovered.payload as Record<string, unknown>;
+    assert.deepEqual(recoveredEvidence, {
       safety: { safetyLock: false },
       verificationReadbacks: safeVerificationReadbacks,
       verificationEvidence: safeProviderEvidence,
+    });
+    const recoveredRuntimeValue = recoveredRuntime as { jupyterLabUrl?: unknown };
+    assert.match(String(recoveredRuntimeValue.jupyterLabUrl), /^http:\/\/localhost:\d+\/lab\?token=/);
+    assert.deepEqual(recoveredRuntime, {
+      projectServer: "ready",
+      agent: "stopped",
+      kernel: "stopped",
+      instrMcp: "disconnected",
+      safetyLock: false,
+      jupyterLabUrl: recoveredRuntimeValue.jupyterLabUrl,
     });
     const providerCallsAfterRecovery = readJsonLines<ProviderMethodAudit>(providerPackage.operationAuditPath);
     assert.deepEqual(providerCallsAfterRecovery, providerCallsWhileSafePending);

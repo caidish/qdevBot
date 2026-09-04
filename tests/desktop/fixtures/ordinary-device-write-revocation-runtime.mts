@@ -268,6 +268,7 @@ async function run(): Promise<void> {
     assert.deepEqual(persistedSafety.pendingOperation, {
       operationId: ordinaryOperationId,
       kind: "safety-finalization",
+      experimentId: experiment.experimentId,
       stationSnapshotId: snapshot.snapshotId,
       startedAt: (persistedSafety.pendingOperation as Record<string, unknown>).startedAt,
     }, "the revocation must belong to ordinary safety finalization, not Emergency Stop");

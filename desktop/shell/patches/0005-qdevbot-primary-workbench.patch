@@ -517,7 +517,7 @@
 +				async request(raw: unknown): Promise<unknown> {
 +					if (windows.get(input.windowId) !== attached) throw codedError('STALE_BRIDGE_GENERATION');
 +					const envelope = validateEnvelope(raw);
-+					if (['experiment.stop.preview', 'experiment.stop', 'experiment.emergencyStop'].includes(envelope.method)) throw codedError('HOST_SAFETY_AUTHORITY');
++					if (envelope.method === 'experiment.emergencyStop') throw codedError('HOST_SAFETY_AUTHORITY');
 +					if (attached.pending.has(envelope.correlationId)) throw codedError('DUPLICATE_CORRELATION_ID');
 +					if (attached.pending.size >= 64) throw codedError('BRIDGE_IN_FLIGHT_LIMIT');
 +					return await new Promise((resolve, reject) => {

@@ -1448,6 +1448,7 @@ describe("DesktopLifecycleSupervisor", () => {
       lastFailure: {
         occurredAt: expect.any(String),
         summary: `Station safety finalization failed at ${failure.stepId}: ${failure.detail}.`,
+        experimentId: first.experimentId,
         operationId,
         kind: "safety-finalization",
         failedInstruments: ["source"],
@@ -2688,6 +2689,39 @@ describe("DesktopLifecycleSupervisor", () => {
     expect(entries.at(-1)?.phase).toBe("reconciled");
   });
 
+  it("can verify a locked Experiment through an explicit compatible Station revision without changing its frozen snapshot", async () => {
+    const { first, driver, supervisor } = setup();
+    vi.mocked(driver.runSafetyFinalization).mockRejectedValueOnce(new Error("frozen safety plan is invalid"));
+    vi.mocked(driver.verifySafetyState)
+      .mockResolvedValueOnce({ safe: false, failedInstruments: ["source"], readbacks: { voltage: 0.4 } })
+      .mockResolvedValueOnce({ safe: true, failedInstruments: [], readbacks: { voltage: 0 } });
+    await supervisor.openProject();
+    await supervisor.startExperiment({
+      experimentId: first.experimentId,
+      kernelMode: "control",
+      model: "gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    });
+    await supervisor.stopExperiment(first.experimentId);
+
+    const recoveryAuthority = {
+      stationSnapshotId: "snapshot-corrected",
+      stationId: "station-corrected",
+      stationRevisionId: "b".repeat(64),
+      profileHash: "c".repeat(64),
+      controlDescriptorHash: "d".repeat(64),
+    };
+    await expect(supervisor.resolveSafetyLock(first.experimentId, true, recoveryAuthority)).resolves.toMatchObject({
+      safety: { safetyLock: false },
+      verificationReadbacks: { voltage: 0 },
+    });
+    expect(driver.verifySafetyState).toHaveBeenLastCalledWith("snapshot-corrected");
+    expect(supervisor.getLastRecoveryEvidence()).toMatchObject({
+      recoverySemantics: "explicit-compatible-station-revision-verification",
+      recoveryAuthority,
+    });
+  });
+
   it("publishes each binding-validated Jupyter consent event exactly once across repeated polls", async () => {
     vi.useFakeTimers();
     try {
@@ -3031,7 +3065,7 @@ describe("DesktopLifecycleSupervisor", () => {
 
       expect(driver.readLiveObservability).toHaveBeenCalledTimes(3);
       expect(eventEnvelopes.filter((event) => event.eventType === "runtime.failed")).toHaveLength(1);
-      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "failed" });
+      expect(supervisor.getStatus()).toMatchObject({ agent: "ready", kernel: "ready", instrMcp: "connected" });
 
       vi.mocked(driver.readLiveObservability).mockResolvedValue(healthy);
       await vi.advanceTimersByTimeAsync(10);
@@ -3077,7 +3111,7 @@ describe("DesktopLifecycleSupervisor", () => {
       expect(supervisor.getStatus()).toMatchObject({
         agent: "ready",
         kernel: "ready",
-        instrMcp: "failed",
+        instrMcp: "connected",
         controlSessionId: started.session.sessionId,
       });
 

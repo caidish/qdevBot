@@ -32,6 +32,7 @@ describe("long-running Desktop Session resilience", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-07-01T00:00:00.000Z"));
     const authorization = {
+      authorizedRuntimeKind: "managed",
       authorizedRuntimeFingerprintHash: "a".repeat(64),
       snapshotRuntimeFingerprintHash: "a".repeat(64),
       sourceOnlyAuthorization: true,

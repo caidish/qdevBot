@@ -1179,14 +1179,13 @@ async function driverWithAuthorizedPreserveProvider(
   const executionAuthorizationVerifier = (
     authorization: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[0],
     receipt: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[1],
-    candidate: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[2],
+    _candidate: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[2],
   ) => {
     if (!revisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt)) return false;
     const bundle = revisionService.getVerifiedCommittedRevisionBundle(authorization.authority.stationRevisionId);
     const dependencies = [...new Set(authorization.authority.drivers.flatMap((driver) => driver.dependencies))].sort();
     const currentRuntime = runtimeEnvironmentService.fingerprint(dependencies);
     return currentRuntime.fingerprintHash === authorization.authority.runtimeFingerprintHash
-      && candidate.runtimeFingerprintHash === currentRuntime.fingerprintHash
       && bundle.manifestSha256 === authorization.authority.manifestSha256
       && bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256
       && bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;
@@ -4197,6 +4196,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         className: "MockDAC",
         instrumentName: "mock_dac",
       });
+      expect(JSON.parse(runChild({ ...payload, pythonExecutableRealPath: "/retired/runtime/bin/python" })))
+        .toMatchObject({ className: "MockDAC", instrumentName: "mock_dac" });
       expect(() => runChild({ ...payload, moduleSourceSha256: "f".repeat(64) }))
         .toThrow(/Installed package module changed after review/);
     },
@@ -5968,6 +5969,25 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
     });
   });
 
+  it("accepts a frozen Station snapshot rebound to a runtime already approved by the host verifier", async () => {
+    const provider = safetyProvider({
+      providerId: "lab.compatible-runtime-provider",
+      providerRevision: sha256("compatible-runtime-provider-v1"),
+    });
+    const { restartDriver, snapshot } = await driverWithAuthorizedPreserveProvider(provider);
+    const rebound = JSON.parse(readFileSync(snapshot.manifestPath, "utf8")) as DesktopStationSnapshot;
+    rebound.runtimeFingerprintHash = sha256("compatible-managed-runtime-update");
+    writeFileSync(snapshot.manifestPath, JSON.stringify(rebound));
+
+    await expect(restartDriver().previewSafetyFinalization(snapshot.snapshotId, {
+      preserveDeclaredState: true,
+    })).resolves.toMatchObject({
+      providerId: provider.providerId,
+      providerRevision: provider.providerRevision,
+      preserveDeclaredStateAllowed: true,
+    });
+  });
+
   it("refuses safety authorization when provider health identities differ from the frozen descriptor", async () => {
     const providerId = "lab.mismatched-health-provider";
     const providerSource = [
@@ -6901,7 +6921,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         "client.start_channels()",
         "try:",
         "    client.wait_for_ready(timeout=15)",
-        "    message_id = client.execute('qdevbot_publish_observability(' + repr(payload) + ')', store_history=False, allow_stdin=False)",
+        "    message_id = client.execute(\"os = 'user value'; qdevbot_publish_observability(\" + repr(payload) + ')', store_history=False, allow_stdin=False)",
         "    deadline = time.monotonic() + 15",
         "    while time.monotonic() < deadline:",
         "        try:",

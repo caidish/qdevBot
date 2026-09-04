@@ -85,16 +85,12 @@ describe("EXTSEC: command-only primary-host boundary", () => {
     ]) expect(extension, forbidden).not.toContain(forbidden);
   });
 
-  it("statically denies iframe access to all three host-authoritative safety methods at the primary host", () => {
+  it("keeps Emergency Stop host-authoritative while allowing the app's normal Stop workflow", () => {
     const patchUrl = new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url);
     expect(existsSync(patchUrl), "primary Workbench host patch is required").toBe(true);
     const patch = readFileSync(patchUrl, "utf8");
-    for (const method of [
-      "experiment.stop.preview",
-      "experiment.stop",
-      "experiment.emergencyStop",
-    ]) expect(patch).toContain(`'${method}'`);
-    expect(patch).toMatch(/if \(\['experiment\.stop\.preview', 'experiment\.stop', 'experiment\.emergencyStop'\]\.includes\(envelope\.method\)\) throw codedError\('HOST_SAFETY_AUTHORITY'\)/);
+    expect(patch).toContain("envelope.method === 'experiment.emergencyStop'");
+    expect(patch).not.toContain("['experiment.stop.preview', 'experiment.stop', 'experiment.emergencyStop'].includes(envelope.method)");
   });
 
   it("lets the trusted webview focus Stop without activating host safety authority", () => {

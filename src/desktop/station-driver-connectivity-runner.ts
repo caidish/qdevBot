@@ -12,7 +12,13 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  frozenSourceAuthorizationRuntimeIsCompatible,
+  installedPackageAuthorityMatchesRuntime,
+  runtimeFingerprintEvidenceMatches,
+  type DesktopRuntimeEnvironmentService,
+} from "./runtime-environment-service.js";
+import type { DesktopRuntimeFingerprint } from "./contract.js";
 import type { DesktopReviewedDriverParameterQuery } from "./station-connectivity-service.js";
 import type {
   DesktopStationProfileRevisionService,
@@ -124,7 +130,8 @@ finally:
 `;
 
 type RevisionStore = Pick<DesktopStationProfileRevisionService, "getVerifiedCommittedRevisionBundle">;
-type RuntimeStore = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+type RuntimeStore = Pick<DesktopRuntimeEnvironmentService, "fingerprint"> &
+  Partial<Pick<DesktopRuntimeEnvironmentService, "isPackagedManagedRuntime">>;
 
 export interface DesktopStationDriverConnectivityRunnerOptions {
   revisionService: RevisionStore;
@@ -198,8 +205,8 @@ export class DesktopStationDriverConnectivityRunner {
     const operationId = this.createOperationId();
     if (!UUID.test(operationId)) throw new Error("Driver connectivity operation ID is invalid.");
     const bundle = this.options.revisionService.getVerifiedCommittedRevisionBundle(input.authority.stationRevisionId);
-    const normalized = this.normalize(input, bundle);
-    this.assertRuntime(bundle);
+    const runtime = this.assertRuntime(bundle);
+    const normalized = this.normalize(input, bundle, runtime);
     this.ledger.append({
       operationId,
       kind: "identity-query",
@@ -246,7 +253,11 @@ export class DesktopStationDriverConnectivityRunner {
     }
   }
 
-  private normalize(input: DesktopReviewedDriverParameterQuery, bundle: DesktopStationVerifiedRevisionBundle) {
+  private normalize(
+    input: DesktopReviewedDriverParameterQuery,
+    bundle: DesktopStationVerifiedRevisionBundle,
+    runtime: DesktopRuntimeFingerprint,
+  ) {
     if (
       bundle.manifestSha256 !== input.authority.manifestSha256 ||
       bundle.runtimeFingerprint.fingerprintHash !== input.authority.runtimeFingerprintHash
@@ -278,15 +289,15 @@ export class DesktopStationDriverConnectivityRunner {
         sourceSha256: sourceDriver.binding.sourceSha256,
         constructorArguments,
         parameterPath: input.parameterPath,
-        pythonPath: bundle.runtimeFingerprint.python.executableRealPath,
-        sitePackages: bundle.runtimeFingerprint.python.sitePackagesRealPaths,
+        pythonPath: runtime.python.executableRealPath,
+        sitePackages: runtime.python.sitePackagesRealPaths,
       };
     }
     if (!packageDriver || sourceDriver || packageDriver.binding.authoritySha256 !== input.authority.authoritySha256) {
       throw new Error("Reviewed installed package driver authority changed before connectivity execution.");
     }
     const authority = packageDriver.driverManifest.authority;
-    const candidates = bundle.runtimeFingerprint.python.sitePackagesRealPaths
+    const candidates = runtime.python.sitePackagesRealPaths
       .map((root) => resolve(root, authority.moduleRelativePath)).filter(existsSync);
     if (candidates.length !== 1) throw new Error("Reviewed installed package module is unavailable or ambiguous.");
     const moduleSourcePath = candidates[0]!;
@@ -303,17 +314,39 @@ export class DesktopStationDriverConnectivityRunner {
       moduleSourceSha256: authority.moduleSourceSha256,
       constructorArguments,
       parameterPath: input.parameterPath,
-      pythonPath: bundle.runtimeFingerprint.python.executableRealPath,
-      sitePackages: bundle.runtimeFingerprint.python.sitePackagesRealPaths,
+      pythonPath: runtime.python.executableRealPath,
+      sitePackages: runtime.python.sitePackagesRealPaths,
     };
   }
 
-  private assertRuntime(bundle: DesktopStationVerifiedRevisionBundle): void {
+  private assertRuntime(bundle: DesktopStationVerifiedRevisionBundle): DesktopRuntimeFingerprint {
     const current = this.options.runtimeEnvironmentService.fingerprint(requiredDependencies(bundle));
-    const { createdAt: _createdAt, ...identity } = current;
-    if (canonicalJson(identity) !== canonicalJson(bundle.runtimeFingerprint)) {
+    const { createdAt: _createdAt, ...currentIdentity } = current;
+    if (canonicalJson(currentIdentity) === canonicalJson(bundle.runtimeFingerprint)) return current;
+    const packagedManaged = this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true;
+    const packageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+      (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+        authority: driver.driverManifest.authority,
+        currentRuntime: current,
+        currentRuntimeIsPackagedManaged: packagedManaged,
+      }));
+    const sourceRuntimeCompatible = frozenSourceAuthorizationRuntimeIsCompatible({
+      authorizedRuntimeKind: bundle.runtimeFingerprint.environment.kind,
+      authorizedRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      currentRuntimeFingerprintHash: current.fingerprintHash,
+      selectedRuntimeKind: current.environment.kind,
+      selectedRuntimeIsPackagedManaged: packagedManaged,
+      snapshotRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      sourceOnlyAuthorization: (bundle.packageDrivers?.length ?? 0) === 0,
+    });
+    if (
+      !runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint) &&
+      !packageRuntimeCompatible &&
+      !sourceRuntimeCompatible
+    ) {
       throw new Error("Selected Python runtime changed before the driver-specific connectivity check.");
     }
+    return current;
   }
 
   private async runWorker(input: ReturnType<DesktopStationDriverConnectivityRunner["normalize"]>): Promise<string> {

@@ -1,5 +1,7 @@
 import { defineConfig } from "vitest/config";
 
+const releaseSuite = Boolean(process.env.QDEVBOT_RELEASE_SUITE);
+
 export default defineConfig({
   test: {
     include: ["tests/**/*.ts", "tests/**/*.tsx"],
@@ -13,6 +15,10 @@ export default defineConfig({
       "tests/desktop-release/**",
       "tests/desktop/release/.qdevbot-release-*/**",
       "tests/desktop/fake-jupyter-runtime-support.ts",
+      ...(!releaseSuite ? [
+        "tests/desktop-codeoss/**/*.unit.ts",
+        "tests/desktop-ui/test-adapter-package.ts",
+      ] : []),
     ],
     // Desktop runtime suites share the production-pinned InstrMCP loopback
     // port and launch real Jupyter children, so test files must run serially.

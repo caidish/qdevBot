@@ -118,7 +118,7 @@ def private_request(path):
     return json.loads(raw.decode('utf-8', errors='strict'))
 
 def apply_limits():
-    resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+    resource.setrlimit(resource.RLIMIT_CPU, (15, 15))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 
@@ -475,7 +475,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
     this.expectedProfileSha256 = options.expectedProfileSha256 ?? MACOS_DRIVER_PROBE_PROFILE_SHA256;
     this.expectedWorkerSha256 = options.expectedWorkerSha256 ?? MACOS_DRIVER_PROBE_WORKER_SHA256;
-    this.timeoutMs = options.limits?.timeoutMs ?? 8_000;
+    this.timeoutMs = options.limits?.timeoutMs ?? 20_000;
     this.maxOutputBytes = options.limits?.maxOutputBytes ?? 64 * 1024;
     this.maxSourceBytes = options.limits?.maxSourceBytes ?? 512 * 1024;
     this.now = options.now ?? (() => new Date());

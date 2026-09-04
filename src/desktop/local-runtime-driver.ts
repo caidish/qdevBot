@@ -270,6 +270,7 @@ export interface LocalDesktopRuntimeDriverOptions {
   parentOrigin?: string;
   mcpPort?: number;
   startTimeoutMs?: number;
+  safetyProviderPhaseTimeoutMs?: number;
   stationSnapshotExecutionAuthorizationVerifier?: (
     authorization: DesktopStationDriverExecutionAuthorization,
     receipt: DesktopStationDriverExecutionAuthorizationReceipt,
@@ -316,6 +317,39 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
     };
     child.once("exit", onExit);
   });
+}
+
+function detachedProcessGroupIsAlive(child: ChildProcess): boolean {
+  if (process.platform === "win32" || !child.pid || child.pid === process.pid) {
+    return child.exitCode === null && child.signalCode === null;
+  }
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function signalDetachedProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform === "win32" || !child.pid || child.pid === process.pid) {
+    child.kill(signal);
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+async function waitForProcessTreeExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!detachedProcessGroupIsAlive(child)) return true;
+    await sleep(25);
+  }
+  return !detachedProcessGroupIsAlive(child);
 }
 
 function projectHash(projectPath: string): string {
@@ -775,7 +809,6 @@ function parseSnapshotAuthority(
       !authorization || !receipt || !executionAuthorizationVerifier?.(authorization, receipt, snapshot) ||
       snapshot.stationRevisionId !== authorization.authority.stationRevisionId ||
       snapshot.stationRevisionManifestSha256 !== authorization.authority.manifestSha256 ||
-      snapshot.runtimeFingerprintHash !== authorization.authority.runtimeFingerprintHash ||
       snapshot.profileHash !== authorization.authority.stationYamlSha256 ||
       createHash("sha256").update(canonicalJson(descriptor)).digest("hex") !==
         authorization.authority.controlDescriptorSha256 ||
@@ -1522,9 +1555,6 @@ export function writeKernelSpec(
     "        raise RuntimeError('Installed package runtime authority digest is malformed')",
     "    if payload['importedDriverType'] != payload['moduleName'] + '.' + payload['className']:",
     "        raise RuntimeError('Installed package driver type authority is inconsistent')",
-    "    executable_hash, _, executable_path = __qdb_digest(os.path.realpath(sys.executable))",
-    "    if str(executable_path) != payload['pythonExecutableRealPath'] or executable_hash != payload['pythonExecutableSha256']:",
-    "        raise RuntimeError('Control child Python does not match installed package authority')",
     "    distribution = __qdb_get_distribution(payload['distribution'])",
     "    if distribution.version != payload['version']:",
     "        raise RuntimeError('Installed package distribution is missing, ambiguous, or version-drifted')",
@@ -1765,7 +1795,7 @@ export function writeKernelSpec(
     "        if not isinstance(values, dict):",
     "            raise RuntimeError('Station-owned virtual-state bridge requires a driver-owned parameter value mapping')",
     "        instrument._param_values = __qdb_virtual_state_values(values, instrument_name, parameter_names)",
-    "def __qdb_write_consent_event(event):",
+    "def __qdb_write_consent_event(event, os=os, json=json, secrets=secrets):",
     "    __qdb_consent_events.append(event)",
     "    while len(__qdb_consent_events) > 512:",
     "        oldest_approval_id = __qdb_consent_events[0]['approvalId']",
@@ -1790,7 +1820,7 @@ export function writeKernelSpec(
     "    finally:",
     "        if os.path.exists(temporary):",
     "            os.unlink(temporary)",
-    "def __qdb_hash_output(relative_path, output_id):",
+    "def __qdb_hash_output(relative_path, output_id, os=os, stat=stat, hashlib=hashlib):",
     "    requested = os.path.join(__qdb_project_path, *relative_path.split('/'))",
     "    canonical = os.path.realpath(requested)",
     "    if not any(canonical == root or canonical.startswith(root + os.sep) for root in __qdb_output_roots):",
@@ -1878,7 +1908,7 @@ export function writeKernelSpec(
     "            raise ValueError(f'{output_id} sourceKind is invalid')",
     "        normalized_outputs.append({**output, 'contentSha256': __qdb_hash_output(relative_path, output_id)})",
     "    return measurements, normalized_outputs",
-    "def qdevbot_publish_observability(payload):",
+    "def qdevbot_publish_observability(payload, os=os, json=json, secrets=secrets, datetime=datetime, timezone=timezone):",
     "    measurements, outputs = __qdb_validate_observability(payload)",
     `    envelope = {'schemaVersion': ${JSON.stringify(RUNTIME_OBSERVABILITY_SCHEMA)}, 'binding': __qdb_binding, 'updatedAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'), 'measurements': measurements, 'outputs': outputs}`,
     "    encoded = (json.dumps(envelope, allow_nan=False, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
@@ -2150,6 +2180,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly parentOrigin?: string;
   private readonly requestedMcpPort: number;
   private readonly startTimeoutMs: number;
+  private readonly configuredSafetyProviderPhaseTimeoutMs: number;
   private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
   private readonly resolveControlPythonPath?: LocalDesktopRuntimeDriverOptions["resolveControlPythonPath"];
   private readonly instrMcpClient?: DesktopInstrMcpClient;
@@ -2211,6 +2242,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error("The InstrMCP listener port must be an integer from 0 to 65535; use 0 for automatic selection.");
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
+    this.configuredSafetyProviderPhaseTimeoutMs = options.safetyProviderPhaseTimeoutMs ?? SAFETY_PROVIDER_PHASE_TIMEOUT_MS;
+    if (!Number.isFinite(this.configuredSafetyProviderPhaseTimeoutMs) || this.configuredSafetyProviderPhaseTimeoutMs < 100) {
+      throw new Error("The safety provider phase timeout must be at least 100ms.");
+    }
     this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
     this.resolveControlPythonPath = options.resolveControlPythonPath;
     this.instrMcpClient = options.instrMcpClient;
@@ -2872,8 +2907,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const child = this.child;
     if (child) {
       try { await this.jupyterFetch("/api/shutdown", { method: "POST" }); } catch {}
-      if (!await waitForExit(child, 5_000)) child.kill("SIGTERM");
-      if (!await waitForExit(child, 5_000)) child.kill("SIGKILL");
+      await waitForExit(child, 5_000);
+      if (detachedProcessGroupIsAlive(child)) signalDetachedProcessGroup(child, "SIGTERM");
+      if (!await waitForProcessTreeExit(child, 5_000)) {
+        signalDetachedProcessGroup(child, "SIGKILL");
+        await waitForProcessTreeExit(child, 1_000);
+      }
     }
     await this.mcp?.disconnect().catch(() => {});
     this.mcp = null;
@@ -4004,11 +4043,35 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return this.requireSimulatedProvider(snapshot).then((provider) => provider.verifySafetyState());
     }
     const provider = await this.providerForSnapshotId(stationSnapshotId);
-    const health = await this.callSafetyProviderWithDeadline(
-      "checkHealth",
-      () => provider.checkHealth(stationSnapshotId, false),
-      this.safetyProviderPhaseTimeoutMs(descriptor),
-    );
+    const health = isDeclarativeStationSafetyDescriptor(descriptor)
+      ? await this.callSafetyProviderWithDeadline(
+          "checkHealth",
+          async () => {
+            const result = await this.executeDeclarativeStationSafety(
+              snapshot,
+              descriptor,
+              "verify",
+              `verify:${stationSnapshotId}`,
+            );
+            return {
+              healthy: result.safe,
+              readbacks: result.readbacks,
+              verificationEvidence: {
+                providerId: provider.providerId,
+                providerRevision: provider.providerRevision,
+                healthy: result.safe,
+                readbacks: result.readbacks,
+                ruleId: result.ruleId,
+              },
+            };
+          },
+          this.safetyProviderPhaseTimeoutMs(descriptor),
+        )
+      : await this.callSafetyProviderWithDeadline(
+          "checkHealth",
+          () => provider.checkHealth(stationSnapshotId, false),
+          this.safetyProviderPhaseTimeoutMs(descriptor),
+        );
     if (!health || typeof health.healthy !== "boolean" || !Array.isArray(health.readbacks)) {
       throw new Error("Reviewed Station safety provider returned a malformed health result.");
     }
@@ -4171,13 +4234,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private safetyProviderPhaseTimeoutMs(descriptor: DesktopStationControlDescriptorV1): number {
     return isDeclarativeStationSafetyDescriptor(descriptor)
       ? DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
-      : SAFETY_PROVIDER_PHASE_TIMEOUT_MS;
+      : this.configuredSafetyProviderPhaseTimeoutMs;
   }
 
   private async executeDeclarativeStationSafety(
     snapshot: DesktopStationSnapshot,
     descriptor: DesktopStationControlDescriptorV1,
-    mode: "health" | "safety",
+    mode: "health" | "safety" | "verify",
     operationId: string,
   ): Promise<DesktopDeclarativeSafetyExecutionResult> {
     if (!isDeclarativeStationSafetyDescriptor(descriptor)) {
@@ -4185,7 +4248,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     if (mode === "safety" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
       await this.stopKernel(this.controlBinding.kernelId, { preserveSessionAuthority: true });
-    } else if (mode === "health" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
+    } else if (this.controlBinding?.snapshotId === snapshot.snapshotId) {
       throw new Error("Independent declarative safety verification cannot open the Station while its control kernel is active.");
     }
     const safetyPythonPath = this.resolveControlPythonPath?.(snapshot) ?? this.pythonPath;
@@ -4226,6 +4289,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return new DesktopDeclarativeStationSafetyProvider(
         snapshot.snapshotId,
         (mode, operationId) => this.executeDeclarativeStationSafety(snapshot, descriptor, mode, operationId),
+      );
+    }
+    if (snapshot.safetyProvider.providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID) {
+      throw new Error(
+        "This Experiment's frozen built-in safety plan is from an older revision and cannot prove the current Station safe. Finish and authorize a corrected compatible Station revision, run its isolated Driver check, then select it as the Recovery safety authority.",
       );
     }
     if (
@@ -4771,10 +4839,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private async terminateCandidateChild(child: ChildProcess): Promise<void> {
-    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    child.kill("SIGTERM");
-    if (!await waitForExit(child, 1_000)) child.kill("SIGKILL");
-    await waitForExit(child, 1_000);
+    if (child.pid === undefined || !detachedProcessGroupIsAlive(child)) return;
+    signalDetachedProcessGroup(child, "SIGTERM");
+    if (!await waitForProcessTreeExit(child, 1_000)) {
+      signalDetachedProcessGroup(child, "SIGKILL");
+      await waitForProcessTreeExit(child, 1_000);
+    }
   }
 
   private async waitForJupyter(

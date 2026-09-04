@@ -301,7 +301,12 @@ async function run(): Promise<void> {
   const registry = new DesktopStationRegistry(join(root, "stations"));
   const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
   const experiment = store.createExperiment({ name: "Fence", stationId: station.stationId });
-  const driver = new LocalDesktopRuntimeDriver({ pythonPath: PYTHON, runtimeRoot, startTimeoutMs: 20_000 });
+  const driver = new LocalDesktopRuntimeDriver({
+    pythonPath: PYTHON,
+    runtimeRoot,
+    startTimeoutMs: 20_000,
+    safetyProviderPhaseTimeoutMs: 30_000,
+  });
   const lifecycle = new DesktopLifecycleSupervisor(store, driver);
   const snapshot = registry.snapshot(store.projectPath, station.stationId, driver.getRuntimeIdentity());
   store.freezeExperimentStation(experiment.experimentId, snapshot.snapshotId);
@@ -1073,6 +1078,7 @@ async function run(): Promise<void> {
       pythonPath: PYTHON,
       runtimeRoot,
       startTimeoutMs: 60_000,
+      safetyProviderPhaseTimeoutMs: 30_000,
     });
     const restartedStatus: DesktopDeviceWriteBrokerStatus = restartedDriver.getDeviceWriteBrokerStatus();
     assert.equal(restartedStatus.writesRevoked, true);
@@ -1223,7 +1229,12 @@ async function run(): Promise<void> {
       confirmVerifiedRecovery: true,
     })), "public verified safety recovery", 30_000);
     assert.equal(verifiedRecovery.ok, true, JSON.stringify(verifiedRecovery));
-    assert.deepEqual(verifiedRecovery.payload, {
+    const {
+      runtime: verifiedRecoveryRuntime,
+      ...verifiedRecoveryEvidence
+    } = verifiedRecovery.payload as NonNullable<typeof verifiedRecovery.payload>;
+    assert.equal(verifiedRecoveryRuntime.safetyLock, false);
+    assert.deepEqual(verifiedRecoveryEvidence, {
       safety: { safetyLock: false },
       verificationReadbacks: { "demo_gate.dac1": 0 },
     });

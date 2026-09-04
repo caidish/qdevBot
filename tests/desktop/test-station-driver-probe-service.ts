@@ -129,7 +129,8 @@ function verifiedBundle(
 function setup(options: {
   bundle?: DesktopStationVerifiedRevisionBundle;
   providerResolved?: boolean;
-  runtimeEnvironmentService?: Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+  runtimeEnvironmentService?: Pick<DesktopRuntimeEnvironmentService, "fingerprint"> &
+    Partial<Pick<DesktopRuntimeEnvironmentService, "isPackagedManagedRuntime">>;
   revisionService?: { getVerifiedCommittedRevisionBundle(stationRevisionId: string): DesktopStationVerifiedRevisionBundle };
   sandbox?: DesktopDriverProbeSandbox;
 } = {}) {
@@ -416,6 +417,42 @@ describe.sequential("DesktopStationDriverProbeService", () => {
     expect(station.controlReadiness).toBe("driver-unverified");
     expect(station.drivers).toEqual([expect.objectContaining({ probeStatus: "stale" })]);
   });
+
+  it("rechecks a source-only Station in the current attested managed Runtime after an update", async () => {
+    const committedRuntime = {
+      ...realRuntime,
+      environment: { ...realRuntime.environment, kind: "managed" as const },
+      fingerprintHash: sha256("managed-runtime-before-update"),
+    };
+    const currentRuntime = {
+      ...committedRuntime,
+      fingerprintHash: sha256("managed-runtime-after-update"),
+    };
+    const runtimeEnvironmentService = {
+      fingerprint: vi.fn(() => ({ ...currentRuntime, createdAt: new Date().toISOString() })),
+      isPackagedManagedRuntime: vi.fn(() => true),
+    };
+    const fixture = setup({
+      bundle: verifiedBundle([driverFixture()], committedRuntime),
+      runtimeEnvironmentService,
+    });
+
+    const { station, probe } = await fixture.service.probe({
+      stationId: fixture.stationId,
+      stationRevisionId: fixture.stationRevisionId,
+    });
+
+    expect(probe).toMatchObject({
+      status: "observed",
+      runtimeFingerprintHash: currentRuntime.fingerprintHash,
+      userDriverCodeExecuted: true,
+    });
+    expect(station.drivers).toEqual([expect.objectContaining({ probeStatus: "observed" })]);
+    expect(fixture.registry.get(fixture.stationId).driverProbe).toMatchObject({
+      status: "observed",
+      runtimeFingerprintHash: currentRuntime.fingerprintHash,
+    });
+  }, 60_000);
 
   it("invalidates a real clean-exit observation when the selected runtime changes before evidence persistence", async () => {
     let fingerprintCalls = 0;

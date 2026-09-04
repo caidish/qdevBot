@@ -406,4 +406,37 @@ describe("TRUST: driver execution trust", () => {
       "Confirmation token expires at",
     );
   });
+
+  it("TRUST-6A lets the user close the dialog when loading the review fails", async () => {
+    const transport = new MockTransport({ latency: 0 });
+    const request = transport.request.bind(transport);
+    vi.spyOn(transport, "request").mockImplementation((input: DesktopRequest): Promise<DesktopResponse> => {
+      if (input.method !== "station.revision.executionTrust.review") return request(input);
+      return Promise.resolve({
+        schemaVersion: "1.0.0",
+        requestId: input.requestId,
+        sessionId: null,
+        ok: false,
+        error: {
+          code: "DESKTOP_OPERATION_FAILED",
+          message: "Driver execution trust runtime changed.",
+          recoverable: true,
+        },
+      });
+    });
+    const { panel } = await renderStations(transport);
+
+    fireEvent.click(within(panel).getByTestId(`station-trust-review-${RESOLVED_ID}`));
+    const dialog = await screen.findByTestId("execution-trust-dialog");
+    expect((await within(dialog).findByTestId("execution-trust-error")).textContent).toContain(
+      "Driver execution trust runtime changed.",
+    );
+    expect(within(dialog).getByTestId("execution-trust-recovery-note").textContent).toContain(
+      "previous Station revision is kept unchanged",
+    );
+    expect(within(dialog).getByTestId("execution-trust-open-setup").textContent).toBe("Open Station setup");
+
+    fireEvent.click(within(dialog).getByTestId("execution-trust-error-close"));
+    await waitFor(() => expect(screen.queryByTestId("execution-trust-dialog")).toBeNull());
+  });
 });

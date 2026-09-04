@@ -141,7 +141,15 @@ function hash(value: string): string {
 }
 
 export function canonicalStationSafetyAuthorityHash(authority: DesktopStationSafetyProviderAuthority): string {
-  return hash(canonicalJson(authority));
+  const {
+    snapshotId: _snapshotId,
+    manifestSha256: _manifestSha256,
+    runtimeFingerprintHash: _runtimeFingerprintHash,
+    endpointIdentitySha256: _endpointIdentitySha256,
+    credentialRef: _credentialRef,
+    ...durableAuthority
+  } = authority;
+  return hash(canonicalJson(durableAuthority));
 }
 
 export function canonicalStationSafetyAuthorizationHash(authorization: DesktopStationSafetyAuthorization): string {
@@ -229,12 +237,9 @@ function validAuthorizationEvidence(
   if (!receipt || typeof receipt !== "object" || !exactKeys(receipt, [
     "schemaVersion", "authorizationSha256", "authoritySha256", "recordMac",
   ])) return false;
-  const authoritySha256 = canonicalStationSafetyAuthorityHash(authority);
   return authorization.schemaVersion === "qdevbot.station-safety-authorization/1"
     && validSafeId(authorization.authorizationId)
-    && authorization.authoritySha256 === authoritySha256
     && authorization.stationRevisionId === authority.stationRevisionId
-    && authorization.snapshotId === authority.snapshotId
     && authorization.providerId === authority.providerId
     && authorization.providerRevision === authority.providerRevision
     && SHA256.test(authorization.manualEvidenceSha256)
@@ -243,7 +248,7 @@ function validAuthorizationEvidence(
     && Number.isFinite(Date.parse(authorization.confirmedAt))
     && receipt.schemaVersion === "qdevbot.station-safety-authorization-receipt/1"
     && receipt.authorizationSha256 === canonicalStationSafetyAuthorizationHash(authorization)
-    && receipt.authoritySha256 === authoritySha256
+    && receipt.authoritySha256 === authorization.authoritySha256
     && SHA256.test(receipt.recordMac);
 }
 

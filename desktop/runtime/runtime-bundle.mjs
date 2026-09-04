@@ -164,7 +164,12 @@ function verifyExtractedTree(root, expected) {
       }
       actual.add(itemPath);
       const attestation = expected[itemPath];
-      if (!attestation) throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
+      if (!attestation) {
+        const match = /^(.*\/)?__pycache__\/([^/]+?)\.(?:cpython|pypy)-\d+(?:\.[A-Za-z0-9_-]+)*\.(?:pyc|pyo)$/.exec(itemPath);
+        const sourcePath = match ? `${match[1] ?? ""}${match[2]}.py` : null;
+        if (info.isFile() && sourcePath && expected[sourcePath]) continue;
+        throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
+      }
       if (info.isSymbolicLink()) {
         if (!("symlink" in attestation) || readlinkSync(path) !== attestation.symlink) {
           throw new Error(`Managed runtime symbolic link does not match its manifest: ${itemPath}.`);

@@ -9,6 +9,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   unlinkSync,
@@ -280,22 +281,29 @@ export class DesktopStationSafetyProviderAuthorizationService {
   find(authority: DesktopStationSafetyProviderAuthority): DesktopStationSafetyAuthorizationEvidence | null {
     this.requireSafeStorage();
     if (!isDesktopStationSafetyProviderAuthority(authority)) throw new Error("Station safety authority is invalid.");
-    const path = this.authorizationPath(canonicalStationSafetyAuthorityHash(authority));
-    if (!existsSync(path)) return null;
-    let envelope: StoredAuthorizationEnvelope;
-    try {
-      envelope = JSON.parse(readPrivateFile(path, "Station safety authorization record")) as StoredAuthorizationEnvelope;
-    } catch (error) {
-      if (error instanceof Error && /symbolic link|private regular file|permissions|changed|read limit/i.test(error.message)) throw error;
-      throw new Error("Station safety authorization record is invalid.");
+    const durablePath = this.authorizationPath(canonicalStationSafetyAuthorityHash(authority));
+    const candidates = existsSync(durablePath)
+      ? [durablePath]
+      : readdirSync(this.authorizationsPath)
+          .filter((name) => /^[a-f0-9]{64}\.json$/.test(name))
+          .map((name) => join(this.authorizationsPath, name));
+    for (const path of candidates) {
+      let envelope: StoredAuthorizationEnvelope;
+      try {
+        envelope = JSON.parse(readPrivateFile(path, "Station safety authorization record")) as StoredAuthorizationEnvelope;
+      } catch (error) {
+        if (error instanceof Error && /symbolic link|private regular file|permissions|changed|read limit/i.test(error.message)) throw error;
+        throw new Error("Station safety authorization record is invalid.");
+      }
+      if (
+        envelope
+        && typeof envelope === "object"
+        && exactKeys(envelope, ["authorization", "receipt"])
+        && this.verify(authority, envelope.authorization, envelope.receipt)
+      ) return structuredClone(envelope);
+      if (path === durablePath) throw new Error("Station safety authorization record is invalid.");
     }
-    if (
-      !envelope
-      || typeof envelope !== "object"
-      || !exactKeys(envelope, ["authorization", "receipt"])
-      || !this.verify(authority, envelope.authorization, envelope.receipt)
-    ) throw new Error("Station safety authorization record is invalid.");
-    return structuredClone(envelope);
+    return null;
   }
 
   verify(
@@ -312,13 +320,10 @@ export class DesktopStationSafetyProviderAuthorizationService {
       if (!receipt || typeof receipt !== "object" || !exactKeys(receipt, [
         "schemaVersion", "authorizationSha256", "authoritySha256", "recordMac",
       ])) return false;
-      const authoritySha256 = canonicalStationSafetyAuthorityHash(authority);
       if (
         authorization.schemaVersion !== "qdevbot.station-safety-authorization/1"
         || !authorization.authorizationId
-        || authorization.authoritySha256 !== authoritySha256
         || authorization.stationRevisionId !== authority.stationRevisionId
-        || authorization.snapshotId !== authority.snapshotId
         || authorization.providerId !== authority.providerId
         || authorization.providerRevision !== authority.providerRevision
         || !SHA256.test(authorization.manualEvidenceSha256)
@@ -327,7 +332,7 @@ export class DesktopStationSafetyProviderAuthorizationService {
         || !Number.isFinite(Date.parse(authorization.confirmedAt))
         || receipt.schemaVersion !== RECEIPT_SCHEMA
         || receipt.authorizationSha256 !== canonicalStationSafetyAuthorizationHash(authorization)
-        || receipt.authoritySha256 !== authoritySha256
+        || receipt.authoritySha256 !== authorization.authoritySha256
         || !SHA256.test(receipt.recordMac)
       ) return false;
       const payload = {

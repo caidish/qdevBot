@@ -361,6 +361,7 @@ export class DesktopLifecycleSupervisor {
       persisted.lastFailure = {
         occurredAt: new Date().toISOString(),
         summary: `Desktop restarted before ${unacknowledged.kind} ${unacknowledged.operationId} was acknowledged.`,
+        ...(unacknowledged.experimentId ? { experimentId: unacknowledged.experimentId } : {}),
         operationId: unacknowledged.operationId,
         kind: unacknowledged.kind,
         failedInstruments: [],
@@ -433,6 +434,13 @@ export class DesktopLifecycleSupervisor {
   async resolveSafetyLock(
     experimentId: string,
     confirmVerifiedRecovery: boolean,
+    recoveryAuthority?: {
+      stationSnapshotId: string;
+      stationId: string;
+      stationRevisionId?: string;
+      profileHash: string;
+      controlDescriptorHash: string;
+    },
   ): Promise<{
     safety: DesktopSafetyState;
     runtime: DesktopRuntimeStatus;
@@ -458,7 +466,8 @@ export class DesktopLifecycleSupervisor {
     this.lastRecoveryEvidence = null;
     this.acquireSafetyRecoveryClaim(recoveryOperationId);
     try {
-      const verification = await this.driver.verifySafetyState(experiment.stationSnapshotId);
+      const verificationSnapshotId = recoveryAuthority?.stationSnapshotId ?? experiment.stationSnapshotId;
+      const verification = await this.driver.verifySafetyState(verificationSnapshotId);
       if (!verification.safe || verification.failedInstruments.length > 0) {
         const current = this.readSafetyState();
         current.safetyLock = true;
@@ -500,7 +509,10 @@ export class DesktopLifecycleSupervisor {
       const recoveryEvidence: Record<string, unknown> = {
         ...(previous.lastFailure?.operationId ? { operationId: previous.lastFailure.operationId } : {}),
         ...(previous.lastFailure?.kind ? { operationKind: previous.lastFailure.kind } : {}),
-        recoverySemantics: "explicit-provider-verification",
+        recoverySemantics: recoveryAuthority
+          ? "explicit-compatible-station-revision-verification"
+          : "explicit-provider-verification",
+        ...(recoveryAuthority ? { recoveryAuthority: structuredClone(recoveryAuthority) } : {}),
         ...(previous.lastFailure?.safetyRuleId ? { safetyRuleId: previous.lastFailure.safetyRuleId } : {}),
         ...(verification.provider ? {
           provider: {
@@ -916,7 +928,7 @@ export class DesktopLifecycleSupervisor {
     operation.phase = "provider";
     this.stopObservability();
     this.runtime.safetyLock = true;
-    const operationId = this.beginSafetyOperation("safety-finalization", active.stationSnapshotId!);
+    const operationId = this.beginSafetyOperation("safety-finalization", active.experimentId, active.stationSnapshotId!);
     operation.operationId = operationId;
     let finalizationError: unknown;
     try {
@@ -1072,7 +1084,7 @@ export class DesktopLifecycleSupervisor {
     // Runtime cleanup begins only after provider dispatch and therefore cannot
     // delay or race the safety path.
     this.runtime.safetyLock = true;
-    const operationId = this.beginSafetyOperation("emergency-stop", active.stationSnapshotId!);
+    const operationId = this.beginSafetyOperation("emergency-stop", active.experimentId, active.stationSnapshotId!);
     operation.operationId = operationId;
     let safetyResult: DesktopSafetyExecutionEvidence = { finalReadbacks: {} };
     let emergencyError: unknown;
@@ -1676,25 +1688,7 @@ export class DesktopLifecycleSupervisor {
           && generation === this.observabilityGeneration
         ) {
           this.observabilityFailureReported = true;
-          const checkedAt = new Date().toISOString();
-          const summary = error instanceof Error ? error.message : String(error);
-          this.runtime.instrMcp = "failed";
           try {
-            this.emit("station.health", {
-              checkedAt,
-              endpointStatus: "unreachable",
-              instruments: (this.lastControlHealth?.instruments ?? []).map((instrument) => ({
-                ...instrument,
-                status: "failed" as const,
-                error: `Live observability disconnected: ${summary}`,
-                logs: [
-                  ...(instrument.logs ?? []).slice(-9),
-                  { occurredAt: checkedAt, level: "error" as const, message: `Live observability disconnected: ${summary}` },
-                ],
-              })),
-              failures: [`Live observability disconnected: ${summary}`],
-              safetyLock: this.runtime.safetyLock,
-            }, active.experimentId, active.sessionId);
             this.emitRuntimeFailure("live-observability", error, true, active.sessionId);
           } catch {
             // The Project may have been removed or closed while an in-flight
@@ -2182,6 +2176,7 @@ export class DesktopLifecycleSupervisor {
 
   private beginSafetyOperation(
     kind: "safety-finalization" | "emergency-stop",
+    experimentId: string,
     stationSnapshotId: string,
   ): string {
     const operationId = randomUUID();
@@ -2189,7 +2184,7 @@ export class DesktopLifecycleSupervisor {
     const state: PersistedDesktopSafetyState = {
       schemaVersion: 1,
       safetyLock: this.runtime.safetyLock,
-      pendingOperation: { operationId, kind, stationSnapshotId, startedAt: new Date().toISOString() },
+      pendingOperation: { operationId, kind, experimentId, stationSnapshotId, startedAt: new Date().toISOString() },
     };
     writeJsonAtomic(this.safetyStatePath, state);
     this.operationLedger.append({
@@ -2223,12 +2218,14 @@ export class DesktopLifecycleSupervisor {
     this.operationLedger.append({ operationId, kind: "emergency-stop", phase: "result-received", details });
     this.operationLedger.append({ operationId, kind: "emergency-stop", phase: "committed" });
     this.runtime.safetyLock = true;
+    const active = this.control;
     writeJsonAtomic(this.safetyStatePath, {
       schemaVersion: 1,
       safetyLock: true,
       lastFailure: {
         occurredAt: new Date().toISOString(),
         summary,
+        ...(active?.experimentId ? { experimentId: active.experimentId } : {}),
         operationId,
         kind: "emergency-stop",
         failedInstruments: [],
@@ -2238,7 +2235,6 @@ export class DesktopLifecycleSupervisor {
         ...(result.stepResults ? { stepResults: structuredClone(result.stepResults) } : {}),
       },
     } satisfies PersistedDesktopSafetyState);
-    const active = this.control;
     this.emit(
       "safety.locked",
       { operationId, failedInstruments: [], lastReadings: result.finalReadbacks, summary },
@@ -2302,12 +2298,14 @@ export class DesktopLifecycleSupervisor {
     };
     this.operationLedger.append({ operationId, kind, phase: "failed", details });
     this.runtime.safetyLock = true;
+    const active = this.control;
     writeJsonAtomic(this.safetyStatePath, {
       schemaVersion: 1,
       safetyLock: true,
       lastFailure: {
         occurredAt: new Date().toISOString(),
         summary,
+        ...(active?.experimentId ? { experimentId: active.experimentId } : {}),
         operationId,
         kind,
         failedInstruments,
@@ -2318,7 +2316,6 @@ export class DesktopLifecycleSupervisor {
         ...(verification ? { verification } : {}),
       },
     } satisfies PersistedDesktopSafetyState);
-    const active = this.control;
     this.emit(
       "safety.locked",
       { operationId, failedInstruments, lastReadings, summary },

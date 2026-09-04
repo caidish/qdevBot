@@ -8,10 +8,33 @@ import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
  */
 export function SafetyLockBanner() {
   const store = useDesktopStore();
-  const { safety } = useDesktopState();
+  const { safety, project, runtime, selection, stations } = useDesktopState();
   const [confirming, setConfirming] = useState(false);
+  const [recoveryStationId, setRecoveryStationId] = useState("");
+  const [confirmRecoverySafety, setConfirmRecoverySafety] = useState(false);
+  const [recoverySafetyEvidence, setRecoverySafetyEvidence] = useState("");
   if (!safety?.safetyLock) return null;
   const failure = safety.lastFailure;
+  const legacyCandidates = project?.experiments.filter((candidate) => (
+    Boolean(candidate.stationSnapshotId)
+    && candidate.sessions.some((session) => ["failed", "interrupted", "stopped"].includes(session.status))
+  )) ?? [];
+  const selectedExperiment = project?.experiments.find((candidate) => candidate.experimentId === selection.experimentId);
+  const experimentId = runtime?.controlExperimentId
+    ?? safety.lastFailure?.experimentId
+    ?? (selectedExperiment?.stationSnapshotId ? selectedExperiment.experimentId : null)
+    ?? (legacyCandidates.length === 1 ? legacyCandidates[0]!.experimentId : null);
+  const experiment = project?.experiments.find((candidate) => candidate.experimentId === experimentId);
+  const frozenStation = stations.find((candidate) => candidate.stationId === experiment?.stationId);
+  const recoveryStations = frozenStation
+    ? stations.filter((candidate) => (
+      candidate.stationId !== frozenStation.stationId
+      && candidate.controlReadiness === "ready"
+      && !candidate.archivedAt
+      && !candidate.deletedAt
+      && candidate.profileHash === frozenStation.profileHash
+    ))
+    : [];
 
   return (
     <div className="qdb-safety-banner" role="alert" data-testid="safety-lock-banner">
@@ -33,18 +56,81 @@ export function SafetyLockBanner() {
       {confirming ? (
         <div>
           <p className="qdb-safety-note" data-testid="safety-reconcile-explanation">
-            QDevBot will ask this Station&apos;s reviewed safety provider for fresh readbacks. A successful check ends
-            the failed control run, then starts a fresh control kernel with the same conversation and Notebook.
+            QDevBot will ask the selected reviewed safety provider for fresh readbacks. A successful check ends
+            the failed control run. With the frozen Station, QDevBot then starts a fresh control kernel with the same
+            conversation and Notebook. With a corrected Station revision, the old Experiment stays immutable and you
+            create a new Experiment using that corrected revision.
             The new Session may run the Station&apos;s declared read-only identity/status queries; it cannot change
             settings, reset devices, or scan the network. Interrupted measurements and hardware actions are never replayed.
           </p>
+          {recoveryStations.length > 0 && (
+            <label className="qdb-field">
+              Recovery safety authority
+              <select
+                value={recoveryStationId}
+                onChange={(event) => {
+                  setRecoveryStationId(event.target.value);
+                  setConfirmRecoverySafety(false);
+                  setRecoverySafetyEvidence("");
+                }}
+                data-testid="safety-recovery-station"
+              >
+                <option value="">Frozen Station from this Experiment</option>
+                {recoveryStations.map((station) => (
+                  <option key={station.stationId} value={station.stationId}>
+                    Corrected revision: {station.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {recoveryStationId && (
+            <div className="qdb-field" data-testid="safety-recovery-acceptance">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={confirmRecoverySafety}
+                  onChange={(event) => setConfirmRecoverySafety(event.target.checked)}
+                  data-testid="safety-recovery-acceptance-confirm"
+                />{" "}
+                I reviewed this corrected revision&apos;s safe values and accept it for this Project recovery.
+              </label>
+              <label>
+                Safety acceptance record
+                <input
+                  value={recoverySafetyEvidence}
+                  onChange={(event) => setRecoverySafetyEvidence(event.target.value)}
+                  placeholder="Operator, virtual/lab check, date"
+                  maxLength={500}
+                  data-testid="safety-recovery-acceptance-evidence"
+                />
+              </label>
+              <span className="qdb-safety-note">
+                QDevBot stores only a hash of this record and binds the authorization to this Project, snapshot,
+                provider revision, Driver authority, and safe-value plan.
+              </span>
+            </div>
+          )}
+          {recoveryStations.length === 0 && frozenStation?.stationType !== "simulated" && (
+            <p className="qdb-safety-note" data-testid="safety-recovery-station-needed">
+              If the frozen safety plan itself is invalid or retired, finish a corrected revision of this Station in
+              the Station Library, authorize its exact Driver, and run the isolated Driver check. It will then appear
+              here as a Recovery safety authority; the old Experiment is never rewritten.
+            </p>
+          )}
           <div className="qdb-panel-actions">
             <button
               className="qdb-button qdb-button--danger"
               onClick={async () => {
                 setConfirming(false);
-                await store.resolveSafety();
+                await store.resolveSafety(
+                  recoveryStationId || undefined,
+                  recoveryStationId ? recoverySafetyEvidence : undefined,
+                );
               }}
+              disabled={Boolean(recoveryStationId) && (
+                !confirmRecoverySafety || recoverySafetyEvidence.trim().length === 0
+              )}
               data-testid="safety-reconcile-confirm"
             >
               Verify safe state and recover Session

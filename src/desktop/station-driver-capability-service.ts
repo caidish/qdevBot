@@ -31,6 +31,10 @@ import type {
   DesktopStationValueV1,
   DesktopStructuredStationV1,
 } from "./station-yaml-builder-service.js";
+import {
+  installedPackageAuthorityMatchesRuntime,
+  type RuntimeFingerprintEvidence,
+} from "./runtime-environment-service.js";
 
 const POLICY_REVISION = "qdevbot.station-driver-capability/1" as const;
 const PACKAGE_POLICY_REVISION = "qdevbot.station-driver-package-capability/1" as const;
@@ -108,7 +112,12 @@ export interface DesktopStationDriverParameterCapability {
   snapshotGet: boolean;
   snapshotValue: boolean;
   snapshotExclude: boolean;
-  validator?: { kind: string; min?: number; max?: number };
+  validator?: {
+    kind: string;
+    min?: number;
+    max?: number;
+    allowedValues?: Array<string | number | boolean | null>;
+  };
   delegateSourceFullName?: string;
   outputCount?: number;
   outputShapes?: number[][];
@@ -282,6 +291,8 @@ export interface DesktopInstalledPackageDriverReviewedCapabilityQuery {
   runtimeFingerprintHash: string;
   structuredModelSha256: string;
   instrumentName: string;
+  inventoryId?: string;
+  capabilityReviewId?: string;
 }
 
 export interface DesktopInstalledPackageDriverReviewedCapability {
@@ -297,6 +308,7 @@ export interface DesktopStationDriverCapabilityServiceOptions {
   maxItems?: number;
   maxOutputBytes?: number;
   maxSourceBytes?: number;
+  isPackagedManagedRuntime?: (fingerprint: RuntimeFingerprintEvidence) => boolean;
 }
 
 export interface DesktopStationDriverReviewedCapabilityQuery {
@@ -570,6 +582,20 @@ def parameter_metadata(path, parameter):
         maximum = finite_number(getattr(vals, '_max_value', None))
         if minimum is not None: validator['min'] = minimum
         if maximum is not None: validator['max'] = maximum
+        valid_values = getattr(vals, '_valid_values', None)
+        if validator['kind'] == 'Enum' and isinstance(valid_values, (tuple, list)) and 0 < len(valid_values) <= 100:
+            allowed_values = []
+            for value in valid_values:
+                if value is None or isinstance(value, bool): allowed_values.append(value)
+                elif isinstance(value, str):
+                    normalized = safe_text(value, 'validator-value', 256)
+                    if normalized is None: break
+                    allowed_values.append(normalized)
+                else:
+                    normalized = finite_number(value)
+                    if normalized is None: break
+                    allowed_values.append(normalized)
+            if len(allowed_values) == len(valid_values): validator['allowedValues'] = allowed_values
         result['validator'] = validator
     if kind == 'delegate':
         source = getattr(parameter, 'source', None)
@@ -992,12 +1018,22 @@ function normalizeParameter(value: unknown): DesktopStationDriverParameterCapabi
   if (item.validator !== undefined) {
     if (!item.validator || typeof item.validator !== "object" || Array.isArray(item.validator)) throw new Error("Capability validator is invalid.");
     const validator = item.validator as Record<string, unknown>;
-    const normalized = { kind: cleanText(validator.kind, "Capability validator kind", 128) } as { kind: string; min?: number; max?: number };
+    const normalized = { kind: cleanText(validator.kind, "Capability validator kind", 128) } as NonNullable<DesktopStationDriverParameterCapability["validator"]>;
     for (const bound of ["min", "max"] as const) {
       if (validator[bound] !== undefined) {
         if (typeof validator[bound] !== "number" || !Number.isFinite(validator[bound])) throw new Error("Capability validator bound is invalid.");
         normalized[bound] = validator[bound];
       }
+    }
+    if (validator.allowedValues !== undefined) {
+      if (
+        !Array.isArray(validator.allowedValues) || validator.allowedValues.length < 1 || validator.allowedValues.length > 100 ||
+        validator.allowedValues.some((value) => !(
+          value === null || typeof value === "string" || typeof value === "boolean" ||
+          (typeof value === "number" && Number.isFinite(value))
+        ))
+      ) throw new Error("Capability validator allowed values are invalid.");
+      normalized.allowedValues = structuredClone(validator.allowedValues) as Array<string | number | boolean | null>;
     }
     result.validator = normalized;
   }
@@ -1100,7 +1136,7 @@ export class DesktopStationDriverCapabilityService {
   private readonly observedInventories = new Map<string, DesktopStationDriverCapabilityInventoryV1>();
   private readonly observedPackageInventories = new Map<string, DesktopInstalledPackageDriverCapabilityInventoryV1>();
 
-  constructor(options: DesktopStationDriverCapabilityServiceOptions = {}) {
+  constructor(private readonly options: DesktopStationDriverCapabilityServiceOptions = {}) {
     this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? DEFAULT_SANDBOX_EXECUTABLE);
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.maxDepth = options.maxDepth ?? 8;
@@ -1260,10 +1296,19 @@ export class DesktopStationDriverCapabilityService {
       !SHA256_PATTERN.test(input.capabilityContextSha256) ||
       !SHA256_PATTERN.test(input.structuredModelSha256) || !IDENTIFIER_PATTERN.test(input.instrumentName)
     ) throw new Error("Reviewed installed package Station parameter capability query is invalid.");
+    if (
+      (input.inventoryId !== undefined && !SHA256_PATTERN.test(input.inventoryId)) ||
+      (input.capabilityReviewId !== undefined && !SHA256_PATTERN.test(input.capabilityReviewId))
+    ) throw new Error("Reviewed installed package Station parameter capability query is invalid.");
     if (!this.packageReviewStoragePath) return null;
-    const path = join(this.packageReviewStoragePath, `${reviewedInstalledPackageCapabilityLookupId(input)}.json`);
-    if (!existsSync(path)) return null;
-    return this.readReviewedInstalledPackageCapability(path, input);
+    const { runtimeFingerprintHash: _runtimeFingerprintHash, inventoryId, capabilityReviewId, ...expected } = input;
+    return this.listReviewedInstalledPackageParameterCapabilities().find(({ inventory, review }) => {
+      const { runtimeFingerprintHash: _storedRuntimeFingerprintHash, ...actual } =
+        this.reviewedInstalledPackageCapabilityQuery(inventory);
+      return canonicalJson(actual) === canonicalJson(expected) &&
+        (inventoryId === undefined || inventory.inventoryId === inventoryId) &&
+        (capabilityReviewId === undefined || review.reviewId === capabilityReviewId);
+    }) ?? null;
   }
 
   listReviewedInstalledPackageParameterCapabilities(): DesktopInstalledPackageDriverReviewedCapability[] {
@@ -1627,12 +1672,11 @@ export class DesktopStationDriverCapabilityService {
       input.attachmentReview.authoritySha256 !== driver.authoritySha256
     ) throw new Error("Installed package attachment review does not match the exact driver authority.");
     exactRuntimeIdentity(input.runtimeFingerprint);
-    if (
-      input.runtimeFingerprint.fingerprintHash !== authority.runtimeFingerprintHash ||
-      input.runtimeFingerprint.python.executableRealPath !== authority.pythonExecutableRealPath ||
-      input.runtimeFingerprint.python.executableSha256 !== authority.pythonExecutableSha256 ||
-      canonicalJson(input.runtimeFingerprint.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
-    ) throw new Error("Installed package authority does not match the selected runtime fingerprint.");
+    if (!installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: input.runtimeFingerprint,
+      currentRuntimeIsPackagedManaged: this.options.isPackagedManagedRuntime?.(input.runtimeFingerprint) === true,
+    })) throw new Error("Installed package authority does not match the selected runtime fingerprint.");
     if (!SHA256_PATTERN.test(input.structuredModelSha256) || sha256(canonicalJson(input.model)) !== input.structuredModelSha256) {
       throw new Error("Station structured model hash is invalid.");
     }

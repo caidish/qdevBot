@@ -224,16 +224,16 @@ describe("prepared Code OSS executable bridge contracts", () => {
     expect(corpus).not.toContain(Buffer.from(capabilityBytes).toString("base64"));
   });
 
-  it("WB-SAFE-SRC-02 rejects raw safety methods while preserving analysis session.stop", async () => {
+  it("WB-SAFE-SRC-02 keeps Emergency Stop host-owned while permitting normal Stop and analysis Stop", async () => {
     const module = await bridgeModule();
     const dispatch = vi.fn(async () => ({ ok: true }));
     const handle = module.createQdevbotBridgeRouter({ randomBytes: () => new Uint8Array(32), dispatch, log: () => {} })
       .attach({ windowId: "window-a", deliver: () => {} });
-    for (const method of ["experiment.stop.preview", "experiment.stop", "experiment.emergencyStop"]) {
-      await expect(handle.request({ correlationId: method, method, payload: {} })).rejects.toMatchObject({ code: "HOST_SAFETY_AUTHORITY" });
-    }
+    await expect(handle.request({ correlationId: "preview", method: "experiment.stop.preview", payload: {} })).resolves.toEqual({ ok: true });
+    await expect(handle.request({ correlationId: "stop", method: "experiment.stop", payload: {} })).resolves.toEqual({ ok: true });
+    await expect(handle.request({ correlationId: "estop", method: "experiment.emergencyStop", payload: {} })).rejects.toMatchObject({ code: "HOST_SAFETY_AUTHORITY" });
     await expect(handle.request({ correlationId: "analysis-stop", method: "session.stop", payload: {} })).resolves.toEqual({ ok: true });
-    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(3);
   });
 });
 

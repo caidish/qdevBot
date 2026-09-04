@@ -16,7 +16,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { DesktopRuntimeFingerprint } from "./contract.js";
+import type {
+  DesktopInstalledPackageDriverAuthority,
+  DesktopRuntimeFingerprint,
+} from "./contract.js";
 import { DESKTOP_CORE_RUNTIME_DISTRIBUTIONS } from "./runtime-packages.js";
 import { qdevbotHome } from "../qdevbot-home.js";
 
@@ -100,7 +103,7 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-type RuntimeFingerprintEvidence = Omit<DesktopRuntimeFingerprint, "createdAt"> & {
+export type RuntimeFingerprintEvidence = Omit<DesktopRuntimeFingerprint, "createdAt"> & {
   createdAt?: DesktopRuntimeFingerprint["createdAt"];
 };
 
@@ -174,6 +177,44 @@ export function runtimeFingerprintEvidenceMatches(
   const expectedManaged = managedRelocationIdentity(expectedIdentity);
   return currentManaged !== null && expectedManaged !== null &&
     canonicalJson(currentManaged) === canonicalJson(expectedManaged);
+}
+
+/** Keep source-only Driver approval across QDevBot's own attested managed
+ * Runtime updates. Installed-package Drivers use their own package-scoped
+ * compatibility check; user-managed environments remain exactly bound. */
+export function frozenSourceAuthorizationRuntimeIsCompatible(input: {
+  authorizedRuntimeKind: "managed" | "conda" | "venv";
+  authorizedRuntimeFingerprintHash: string;
+  currentRuntimeFingerprintHash: string;
+  selectedRuntimeKind: "managed" | "conda" | "venv";
+  selectedRuntimeIsPackagedManaged: boolean;
+  snapshotRuntimeFingerprintHash: string;
+  sourceOnlyAuthorization: boolean;
+}): boolean {
+  if (input.snapshotRuntimeFingerprintHash !== input.authorizedRuntimeFingerprintHash) return false;
+  if (input.currentRuntimeFingerprintHash === input.authorizedRuntimeFingerprintHash) return true;
+  return input.authorizedRuntimeKind === "managed" &&
+    input.selectedRuntimeKind === "managed" &&
+    input.selectedRuntimeIsPackagedManaged &&
+    input.sourceOnlyAuthorization;
+}
+
+/** Accept an installed Driver after a packaged managed Runtime update only
+ * when that exact installed distribution is byte-identical. Changes elsewhere
+ * in the host-attested Runtime do not invalidate an unrelated Driver. */
+export function installedPackageAuthorityMatchesRuntime(input: {
+  authority: DesktopInstalledPackageDriverAuthority;
+  currentRuntime: RuntimeFingerprintEvidence;
+  currentRuntimeIsPackagedManaged: boolean;
+}): boolean {
+  const { authority, currentRuntime } = input;
+  const currentArtifact = currentRuntime.packageArtifacts[authority.distribution];
+  const packageMatches = currentRuntime.packages[authority.distribution] === authority.version &&
+    currentArtifact !== undefined &&
+    canonicalJson(currentArtifact) === canonicalJson(authority.packageArtifact);
+  if (!packageMatches) return false;
+  if (currentRuntime.fingerprintHash === authority.runtimeFingerprintHash) return true;
+  return currentRuntime.environment.kind === "managed" && input.currentRuntimeIsPackagedManaged;
 }
 
 function validateFingerprintDependencyInputs(values: string[]): string[] {
@@ -502,7 +543,7 @@ export class DesktopRuntimeEnvironmentService {
     return selected.pythonPath;
   }
 
-  isPackagedManagedRuntime(fingerprint: DesktopRuntimeFingerprint): boolean {
+  isPackagedManagedRuntime(fingerprint: RuntimeFingerprintEvidence): boolean {
     try {
       if (
         fingerprint.environment.kind !== "managed" ||

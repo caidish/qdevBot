@@ -141,6 +141,13 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(first.verify(exact, issued.authorization, issued.receipt)).toBe(true);
     const restarted = new DesktopStationSafetyProviderAuthorizationService(storagePath);
     expect(restarted.find(exact)).toEqual(issued);
+    expect(restarted.find({
+      ...exact,
+      snapshotId: "snapshot-after-restart",
+      manifestSha256: sha("new-snapshot-manifest"),
+      runtimeFingerprintHash: sha("new-managed-runtime"),
+      endpointIdentitySha256: sha("new-local-port"),
+    })).toEqual(issued);
     expect(lstatSync(join(storagePath, ".station-safety-host-key")).mode & 0o777).toBe(0o600);
     expect(lstatSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`)).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(storagePath, "authorizations", `${issued.authorization.authoritySha256}.json`), "utf8"))
@@ -160,12 +167,18 @@ describe("DesktopStationSafetyProviderAuthorizationService", () => {
     expect(service.find(authority())).toBeNull();
   });
 
-  it("rejects cross-Station and tampered authority, authorization, receipt, and MAC replay", () => {
+  it("reuses acceptance across runtime snapshots but rejects cross-revision and record tampering", () => {
     const service = new DesktopStationSafetyProviderAuthorizationService(root());
     const exact = authority();
     const issued = service.issue({ authority: exact, manualEvidenceSha256: sha("evidence"), confirmed: true });
     expect(service.verify({ ...exact, stationRevisionId: "revision-b" }, issued.authorization, issued.receipt)).toBe(false);
-    expect(service.verify({ ...exact, snapshotId: "snapshot-b" }, issued.authorization, issued.receipt)).toBe(false);
+    expect(service.verify({
+      ...exact,
+      snapshotId: "snapshot-b",
+      manifestSha256: sha("manifest-b"),
+      runtimeFingerprintHash: sha("runtime-b"),
+      endpointIdentitySha256: sha("endpoint-b"),
+    }, issued.authorization, issued.receipt)).toBe(true);
     expect(service.verify(exact, { ...issued.authorization, manualEvidenceSha256: sha("other") }, issued.receipt)).toBe(false);
     expect(service.verify(exact, issued.authorization, { ...issued.receipt, recordMac: sha("forged") })).toBe(false);
   });

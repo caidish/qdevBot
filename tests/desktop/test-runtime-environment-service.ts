@@ -5,9 +5,10 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
+import type { DesktopInstalledPackageDriverAuthority, DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
   DesktopRuntimeEnvironmentService,
+  installedPackageAuthorityMatchesRuntime,
   resolveSelectedPythonLayout,
   runtimeFingerprintEvidenceMatches,
 } from "../../src/desktop/runtime-environment-service.js";
@@ -126,6 +127,70 @@ function resignFingerprint(fingerprint: DesktopRuntimeFingerprint): DesktopRunti
     createdAt,
   };
 }
+
+describe("installedPackageAuthorityMatchesRuntime", () => {
+  it("ignores QDevBot-managed Runtime updates but rejects target package changes and user-managed drift", () => {
+    const reviewed = signedManagedFingerprint("runtime-old");
+    const authority = {
+      runtimeFingerprintHash: reviewed.fingerprintHash,
+      pythonExecutableRealPath: reviewed.python.executableRealPath,
+      pythonExecutableSha256: reviewed.python.executableSha256,
+      distribution: "qcodes",
+      version: reviewed.packages.qcodes!,
+      packageArtifact: structuredClone(reviewed.packageArtifacts.qcodes!),
+    } as DesktopInstalledPackageDriverAuthority;
+    const current = resignFingerprint({
+      ...signedManagedFingerprint("runtime-current"),
+      packages: { qcodes: "0.56.0", instrmcp: "2.4.4" },
+      packageArtifacts: {
+        qcodes: structuredClone(reviewed.packageArtifacts.qcodes!),
+        instrmcp: {
+          ...reviewed.packageArtifacts.instrmcp!,
+          version: "2.4.4",
+          installedFilesSha256: "a".repeat(64),
+        },
+      },
+    });
+
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: current,
+      currentRuntimeIsPackagedManaged: true,
+    })).toBe(true);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: current,
+      currentRuntimeIsPackagedManaged: false,
+    })).toBe(false);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: resignFingerprint({
+        ...current,
+        packageArtifacts: {
+          ...current.packageArtifacts,
+          qcodes: { ...current.packageArtifacts.qcodes!, installedFilesSha256: "b".repeat(64) },
+        },
+      }),
+      currentRuntimeIsPackagedManaged: true,
+    })).toBe(false);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: resignFingerprint({
+        ...current,
+        python: { ...current.python, executableSha256: "c".repeat(64) },
+      }),
+      currentRuntimeIsPackagedManaged: true,
+    })).toBe(true);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: resignFingerprint({
+        ...current,
+        python: { ...current.python, executableSha256: "c".repeat(64) },
+      }),
+      currentRuntimeIsPackagedManaged: false,
+    })).toBe(false);
+  });
+});
 
 function normalizedDependencies(dependencies: string[]) {
   const normalized: Array<{

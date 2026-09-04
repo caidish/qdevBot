@@ -139,6 +139,8 @@ function StreamView({ stream }: { stream: StreamItem[] }) {
                   <MarkdownText text={item.text} />
                 </div>
               );
+            case "status":
+              return <p key={item.id} className="qdb-stream-empty" data-testid="turn-stopped">{item.text}</p>;
             case "tool":
               return <ToolItem key={item.id} item={item} />;
           }
@@ -155,7 +157,7 @@ interface CompletionCandidate {
 
 function Composer() {
   const store = useDesktopStore();
-  const { turnActive, agentUnavailable, sessionViewUnavailable, selection, project, viewBySession } = useDesktopState();
+  const { turnActive, abortInFlight, agentUnavailable, sessionViewUnavailable, selection, project, viewBySession } = useDesktopState();
   const [value, setValue] = useState("");
   const [candidates, setCandidates] = useState<CompletionCandidate[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -276,9 +278,11 @@ function Composer() {
             unaffected.
           </p>
         )}
-        {turnActive && (
+          {turnActive && (
           <p className="qdb-composer-status" role="status" data-testid="composer-status">
-            QDevBot is working… You can send another message to steer it, or stop this turn.
+            {abortInFlight
+              ? "Stopping QDevBot and its active work…"
+              : "QDevBot is working… You can send another message to steer it, or stop this turn."}
           </p>
         )}
         <div className="qdb-composer-box">
@@ -304,8 +308,13 @@ function Composer() {
               >
                 Steer
               </button>
-              <button className="qdb-button qdb-button--danger" onClick={() => store.abort()} data-testid="abort-button">
-                Stop
+              <button
+                className="qdb-button qdb-button--danger"
+                onClick={() => void store.abort()}
+                disabled={abortInFlight}
+                data-testid="abort-button"
+              >
+                {abortInFlight ? "Stopping…" : "Stop"}
               </button>
             </>
           ) : (

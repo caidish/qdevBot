@@ -2450,13 +2450,32 @@ export class DesktopStationDriverAssistantService {
       fsyncSync(descriptor);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-        throw new Error("Station Assistant draft is being modified or requires lock recovery.");
+        if (this.reclaimDeadDraftLock(lockPath)) {
+          try {
+            descriptor = openSync(
+              lockPath,
+              constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+              0o600,
+            );
+            writeFileSync(descriptor, contents, "utf8");
+            fsyncSync(descriptor);
+          } catch (retryError) {
+            if (descriptor !== null && existsSync(lockPath)) {
+              const opened = fstatSync(descriptor);
+              const named = lstatSync(lockPath);
+              if (!named.isSymbolicLink() && named.dev === opened.dev && named.ino === opened.ino) unlinkSync(lockPath);
+            }
+            throw retryError;
+          }
+        } else {
+          throw new Error("Station Assistant draft is being modified or requires lock recovery.");
+        }
       }
-      if (existsSync(lockPath)) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" && existsSync(lockPath)) {
         const status = lstatSync(lockPath);
         if (status.isFile() && !status.isSymbolicLink()) unlinkSync(lockPath);
       }
-      throw error;
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     } finally {
       if (descriptor !== null) closeSync(descriptor);
     }
@@ -2475,6 +2494,43 @@ export class DesktopStationDriverAssistantService {
       unlinkSync(lockPath);
       fsyncDirectory(this.locksPath);
     };
+  }
+
+  private reclaimDeadDraftLock(lockPath: string): boolean {
+    try {
+      const before = lstatSync(lockPath);
+      if (
+        !before.isFile() || before.isSymbolicLink() || before.nlink !== 1 ||
+        (before.mode & 0o077) !== 0 ||
+        (typeof process.getuid === "function" && before.uid !== process.getuid())
+      ) return false;
+      const first = readFileSync(lockPath, "utf8");
+      const owner = JSON.parse(first) as { pid?: unknown; token?: unknown; acquiredAt?: unknown };
+      if (
+        !Number.isInteger(owner.pid) || Number(owner.pid) < 1 ||
+        typeof owner.token !== "string" || !UUID_PATTERN.test(owner.token) ||
+        typeof owner.acquiredAt !== "string" || !Number.isFinite(Date.parse(owner.acquiredAt))
+      ) return false;
+      try {
+        process.kill(Number(owner.pid), 0);
+        return false;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EPERM") return false;
+        if (code !== "ESRCH") throw error;
+      }
+      const after = lstatSync(lockPath);
+      if (
+        after.isSymbolicLink() || !after.isFile() || after.dev !== before.dev || after.ino !== before.ino ||
+        readFileSync(lockPath, "utf8") !== first
+      ) return false;
+      unlinkSync(lockPath);
+      fsyncDirectory(this.locksPath);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      return false;
+    }
   }
 
   private appendAudit(

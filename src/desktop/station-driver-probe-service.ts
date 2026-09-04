@@ -9,7 +9,12 @@ import {
   DesktopDriverProbeSandboxError,
   type DesktopDriverProbeSandbox,
 } from "./macos-driver-probe-sandbox.js";
-import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  frozenSourceAuthorizationRuntimeIsCompatible,
+  installedPackageAuthorityMatchesRuntime,
+  runtimeFingerprintEvidenceMatches,
+  type DesktopRuntimeEnvironmentService,
+} from "./runtime-environment-service.js";
 import type {
   DesktopStationProfileRevisionService,
   DesktopStationVerifiedRevisionBundle,
@@ -27,7 +32,8 @@ const STATION_ID_PATTERN = /^qdst_[a-f0-9]{64}$/;
 
 type RevisionAuthority = Pick<DesktopStationProfileRevisionService,
   "getVerifiedCommittedRevisionBundle" | "issueDriverProbeReceipt" | "verifyDriverProbeReceipt">;
-type RuntimeAuthority = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+type RuntimeAuthority = Pick<DesktopRuntimeEnvironmentService, "fingerprint"> &
+  Partial<Pick<DesktopRuntimeEnvironmentService, "isPackagedManagedRuntime">>;
 type StationLibrary = Pick<DesktopStationRegistry,
   "get" | "persistDriverProbeEvidence" |
   "configureDriverProbeReceiptVerifier" | "configureDriverProbeRuntimeVerifier">;
@@ -128,7 +134,21 @@ export class DesktopStationDriverProbeService {
           ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
           ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
         ])].sort();
-        return options.runtimeEnvironmentService.fingerprint(required).fingerprintHash === station.runtimeFingerprintHash;
+        const current = options.runtimeEnvironmentService.fingerprint(required);
+        const observedRuntime = station.driverProbe?.runtimeFingerprintHash ?? station.runtimeFingerprintHash;
+        const bundle = options.revisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId!);
+        const packageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+          (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+            authority: driver.driverManifest.authority,
+            currentRuntime: current,
+            currentRuntimeIsPackagedManaged:
+              options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true,
+          }));
+        return current.fingerprintHash === observedRuntime && (
+          (station.packageDrivers?.length ?? 0) === 0 ||
+          runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint) ||
+          packageRuntimeCompatible
+        );
       } catch {
         return false;
       }
@@ -150,7 +170,7 @@ export class DesktopStationDriverProbeService {
     const requiredDependencies = dependencies(bundle);
     const runtimeBefore = this.options.runtimeEnvironmentService.fingerprint(requiredDependencies);
     let evidence: DesktopStationDriverProbeEvidence;
-    if (!this.runtimeMatches(runtimeBefore, bundle.runtimeFingerprint)) {
+    if (!this.runtimeMatches(runtimeBefore, bundle)) {
       evidence = this.failureEvidence(input, bundle, stationAuthoritySha256, startedAt, "runtime-mismatch", undefined, this.notExecutedResults(bundle, "driver-integrity-failed"));
     } else {
       evidence = await this.executeProbe(input, bundle, stationAuthoritySha256, runtimeBefore, startedAt);
@@ -230,7 +250,7 @@ export class DesktopStationDriverProbeService {
             className: driver.binding.className,
             moduleRelativePath: authority.moduleRelativePath,
             moduleSourceSha256: authority.moduleSourceSha256,
-            runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+            runtimeFingerprintHash: runtimeIdentity.fingerprintHash,
           },
         }));
       } catch (error) {
@@ -241,7 +261,7 @@ export class DesktopStationDriverProbeService {
           driverRevisionId: driver.binding.driverRevisionId,
           authoritySha256: driver.binding.authoritySha256,
           moduleSourceSha256: authority.moduleSourceSha256,
-          runtimeFingerprintHash: driver.binding.runtimeFingerprintHash,
+          runtimeFingerprintHash: runtimeIdentity.fingerprintHash,
           distribution: authority.distribution,
           version: authority.version,
           moduleName: driver.binding.moduleName,
@@ -262,7 +282,9 @@ export class DesktopStationDriverProbeService {
     const bundleAfter = structuredClone(this.options.revisionService.getVerifiedCommittedRevisionBundle(input.stationRevisionId));
     if (canonicalJson(bundleAfter) !== canonicalJson(bundle)) failureCode = "revision-mismatch";
     const runtimeAfter = this.options.runtimeEnvironmentService.fingerprint(dependencies(bundle));
-    if (!this.runtimeMatches(runtimeAfter, bundle.runtimeFingerprint)) failureCode = "runtime-mismatch";
+    if (!this.runtimeMatches(runtimeAfter, bundle)) {
+      failureCode = "runtime-mismatch";
+    }
     return this.evidence(input, bundle, stationAuthoritySha256, startedAt, sandbox, results, failureCode);
   }
 
@@ -290,7 +312,9 @@ export class DesktopStationDriverProbeService {
       stationId: input.stationId,
       stationRevisionId: input.stationRevisionId,
       manifestSha256: bundle.manifestSha256,
-      runtimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      runtimeFingerprintHash: sandbox
+        ? sandbox.runtimeFingerprintHash
+        : bundle.runtimeFingerprint.fingerprintHash,
       stationAuthoritySha256,
       ...(sandbox ? { sandbox: structuredClone(sandbox) } : {}),
       status,
@@ -407,8 +431,30 @@ export class DesktopStationDriverProbeService {
     ) throw new Error("Station driver probe does not match the immutable Station Library authority.");
   }
 
-  private runtimeMatches(current: DesktopRuntimeFingerprint, expected: Omit<DesktopRuntimeFingerprint, "createdAt">): boolean {
-    return current.fingerprintHash === expected.fingerprintHash && canonicalJson(withoutTimestamp(current)) === canonicalJson(expected);
+  private runtimeMatches(
+    current: DesktopRuntimeFingerprint,
+    bundle: DesktopStationVerifiedRevisionBundle,
+  ): boolean {
+    const expected = bundle.runtimeFingerprint;
+    const packageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+      (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+        authority: driver.driverManifest.authority,
+        currentRuntime: current,
+        currentRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true,
+      }));
+    return runtimeFingerprintEvidenceMatches(current, expected) ||
+      packageRuntimeCompatible ||
+      frozenSourceAuthorizationRuntimeIsCompatible({
+        authorizedRuntimeKind: expected.environment.kind,
+        authorizedRuntimeFingerprintHash: expected.fingerprintHash,
+        currentRuntimeFingerprintHash: current.fingerprintHash,
+        selectedRuntimeKind: current.environment.kind,
+        selectedRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true,
+        snapshotRuntimeFingerprintHash: expected.fingerprintHash,
+        sourceOnlyAuthorization: (bundle.packageDrivers?.length ?? 0) === 0,
+      });
   }
 
   private timestamp(stage: string): string {

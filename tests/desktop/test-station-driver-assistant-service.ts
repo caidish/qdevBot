@@ -1291,7 +1291,7 @@ describe("DesktopStationDriverAssistantService", () => {
     }
   });
 
-  it("fails closed on every existing cross-process draft lock without unsafe stale reclamation", () => {
+  it("blocks live or malformed draft locks but safely reclaims a dead process lock", () => {
     const { root, service } = setup();
     const draft = service.saveDraft({ name: "Locked draft" });
     const lockPath = join(root, "stations", ".locks", `${draft.draftId}.lock`);
@@ -1305,8 +1305,13 @@ describe("DesktopStationDriverAssistantService", () => {
     writeFileSync(lockPath, `${JSON.stringify({ pid: 2_147_483_647, token: "stale", acquiredAt: new Date(0).toISOString() })}\n`, "utf8");
     expect(() => service.saveDraft({ draftId: draft.draftId, expectedRevision: 1, name: "Still blocked" })).toThrow(/lock recovery/i);
     rmSync(lockPath);
-    expect(service.getDraft(draft.draftId).revision).toBe(1);
-    expect(service.saveDraft({ draftId: draft.draftId, expectedRevision: 1, name: "Manually recovered" })).toMatchObject({ revision: 2 });
+    writeFileSync(lockPath, `${JSON.stringify({
+      pid: 2_147_483_647,
+      token: "77777777-7777-4777-8777-777777777777",
+      acquiredAt: new Date(0).toISOString(),
+    })}\n`, { encoding: "utf8", mode: 0o600 });
+    expect(service.saveDraft({ draftId: draft.draftId, expectedRevision: 1, name: "Automatically recovered" }))
+      .toMatchObject({ revision: 2 });
     expect(existsSync(lockPath)).toBe(false);
   });
 

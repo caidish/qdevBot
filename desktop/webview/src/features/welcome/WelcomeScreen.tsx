@@ -707,18 +707,18 @@ function StationsPanel() {
                       Review and authorize this driver revision…
                     </button>
                   )}
-                  {station.driverProbe?.status !== "observed" && (
-                    <button
-                      className="qdb-button"
-                      onClick={() => void store.probeStationDrivers(station.stationId)}
-                      disabled={driverProbe.busy}
-                      data-testid={`station-probe-primary-${station.stationId}`}
-                    >
-                      {driverProbe.busy && driverProbe.stationId === station.stationId
-                        ? "Checking driver…"
+                  <button
+                    className="qdb-button"
+                    onClick={() => void store.probeStationDrivers(station.stationId)}
+                    disabled={driverProbe.busy}
+                    data-testid={`station-probe-primary-${station.stationId}`}
+                  >
+                    {driverProbe.busy && driverProbe.stationId === station.stationId
+                      ? "Checking driver…"
+                      : station.driverProbe?.status === "observed"
+                        ? "Re-run isolated driver check"
                         : "Run isolated driver check"}
-                    </button>
-                  )}
+                  </button>
                   {driverProbe.stationId === station.stationId && driverProbe.error && (
                     <span className="qdb-error-text" role="alert" data-testid={`station-probe-primary-error-${station.stationId}`}>
                       Driver check failed: {driverProbe.error}
@@ -1137,7 +1137,17 @@ function StationsPanel() {
       </details>
 
       {trustStation && (
-        <ExecutionTrustDialog station={trustStation} onClose={() => setTrustStationId(null)} />
+        <ExecutionTrustDialog
+          station={trustStation}
+          onClose={() => setTrustStationId(null)}
+          onOpenSetup={() => {
+            void store.openStationRevisionSetup(trustStation.stationRevisionId ?? "").then((opened) => {
+              if (!opened) return;
+              setTrustStationId(null);
+              setPeer("assistant");
+            });
+          }}
+        />
       )}
       {connectivityStation && connectivityTarget && (
         <ConnectivityDialog

@@ -114,10 +114,9 @@ function isGeneratedPythonCache(
   expected: DesktopManagedRuntimeManifest["files"],
 ): boolean {
   if (!info.isFile()) return false;
-  const match = /^(.*\/)?__pycache__\/([^/]+)\.(?:cpython|pypy)-\d+(?:\.opt-\d+)?\.pyc$/.exec(itemPath);
+  const match = /^(.*\/)?__pycache__\/([^/]+?)\.(?:cpython|pypy)-\d+(?:\.[A-Za-z0-9_-]+)*\.(?:pyc|pyo)$/.exec(itemPath);
   if (!match) return false;
-  const sourcePath = `${match[1] ?? ""}${match[2]}.py`;
-  return sourcePath in expected;
+  return `${match[1] ?? ""}${match[2]}.py` in expected;
 }
 
 function pathExists(path: string): boolean {
@@ -490,11 +489,9 @@ export class DesktopManagedRuntimeService {
         actual.add(itemPath);
         const attestation = expected[itemPath];
         if (!attestation) {
-          // CPython can create a cache beside an attested source module even
-          // when most Desktop launch paths disable bytecode writes. Such a
-          // cache is derived, not shipped runtime content. Accept only the
-          // canonical cache name for an attested sibling source; every other
-          // extra file still fails closed.
+          // Python and import hooks can add implementation-specific tags to
+          // caches. Ignore only bytecode derived from an attested source file;
+          // an arbitrary cache without trusted source remains executable input.
           if (isGeneratedPythonCache(itemPath, info, expected)) continue;
           throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
         }

@@ -4,6 +4,20 @@ This plan covers only clean-Mac and real-laboratory behavior that the simulated 
 
 实验室操作人员请按中文手册执行并保存证据：[QDevBot Desktop 真实仪器现场验收手册](docs/qdevbot-desktop-lab-acceptance-handbook.zh-CN.md)。本文件保留发布系统读取的验收项目和最终判定。
 
+## Test: QDB safe-value setup and Reconcile verify every target
+- **Precondition**: Current packaged Desktop; QDB exact virtual Driver with `channel` Enum values `tr_rkerr/tr_shg`, `delay_ps` range `1.168–18.978`, and `pump_fluence_mj_cm2` range `0.55–1.65`; no physical hardware.
+- **Steps**:
+  1. Resume the QDB Station setup and inspect Safety Setup.
+  2. Enable `channel`, `delay_ps`, and `pump_fluence_mj_cm2`; attempt `"0"`, `1000000`, and `0` respectively.
+  3. Select `tr_rkerr`, `1.754`, and `0.55`, then commit, promote, authorize, and run the isolated Driver check.
+  4. Create a fresh Experiment from the corrected Station, start control, then Stop normally.
+  5. In the controlled fault fixture, force safety-state-unknown with one readback away from its configured safe value and choose Reconcile.
+  6. For a legacy Experiment whose frozen plan is invalid, select the corrected control-ready Station revision as the Recovery safety authority.
+  7. Restore all three values to the configured safe values and choose Reconcile again.
+- **Expected**: Enum is a Driver-owned dropdown; numeric fields show their Driver ranges; the three illegal values cannot be saved. Safety execution validates the entire plan before its first write. Reconcile targets the persisted owning Experiment even when a different Experiment is selected. The first Reconcile remains locked and names the mismatched target; it fresh-reads and compares all three targets. A corrected same-profile/runtime revision appears only after exact authorization and isolated Driver check, and clears the lock only after all three values match. The failed Experiment remains immutable and is not automatically resumed. No action from the invalid Station snapshot is replayed.
+- [ ] Pass / Fail
+- **2026-08-25 current-candidate partial evidence**: Desktop Use re-inspected the exact QDB Driver and displayed `channel` as a `tr_rkerr`/`tr_shg` dropdown, with `delay_ps` range `1.168–18.978` and `pump_fluence_mj_cm2` range `0.55–1.65`. Inputs `1000000` and `0` produced inline range errors; the legal `tr_rkerr`, `1.754`, and `0.55` plan committed as immutable revision `baf2b19c…` and saved to the Station Library. The legacy `Test_Physics` lock stayed closed, was routed to its unique failed `New Test2` owner instead of the selected Station-less `New Test`, and now explains that the retired frozen plan requires a corrected authorized/probed recovery authority. Exact authorization, isolated probe, and final successful readback reconciliation await action-time operator confirmation.
+
 ## Test: Two clear Station setup paths
 - **Precondition**: Packaged Desktop; one reviewed `station.yaml`; one reviewed single-file QCoDeS Driver; optionally one visible local VISA, serial, or USB resource. Hardware commands are not approved during discovery.
 - **Steps**:
@@ -258,11 +272,45 @@ Expected: VoiceOver announces unambiguous names, roles, active control owner, li
 - **2026-08-16 current-runtime exact Driver evidence**: Desktop Use revalidated the source-owned QDB Driver and data asset under the same current managed runtime, selected reviewed safety provider `qdevbot.virtual-qdb-xnedofzgi@00b16fd876…`, and committed/promoted revision `ee5eab9f390d3ea488668a030fa48006bf4e2b2047f254f1b12ab0e5150d083b`. Exact-revision authorization `82472ed8-d3d8-4bf5-bae8-196887dfc8b4` was confirmed. Its isolated Driver probe reported `static: verified`, `sandbox: clean-exit`, provider resolved, and `trustedImportCompletion: false`; the Station changed to `ready`. No benchmark Experiment or physical hardware operation was performed in this focused check.
 - **Historical baseline (2026-08-12)**: Passed on package commit `aaeb4f44`. From Home, the exact benchmark YAML was registered as the new `Unified Gate 3 QDB e891c0a9` Station with installed provider `qdevbot.virtual-qdb-xnedofzgi`; a completely new Project and Experiment were created, and the real `openai/gpt-5.6-luna` (`xhigh`) Agent showed Thinking and tool calls. The matched full-range acquisition saved 1,608 finite records: 201 B8 points from `0.05` to `0.25 V` at each of four B6 angles for compensation OFF and ON. Analysis against the `0.01 rad` reference found an OFF phase span of `6.568 mV`, an ON span of `0.705 mV`, and `9.32x` suppression (`89.3%`). The Agent first exposed a real non-finite boundary failure instead of coercing it; an overlong bootstrap was then interrupted by the human operator without losing acquired data, and the lighter analysis completed from the saved data without reacquisition. Cleanup freshly restored `barrier_compensation="0"`, `extra_barrier_angle_rad=0.0068546974984071 rad`, and `barrier_voltage_V=0.05 V`. Notebook cell 13 and Compact Flow rendered the corrected analysis as completed. Normal Stop completed safety finalization; closing and reopening restored the stopped Session, conversation, Thinking and 13-cell Notebook without replay, recovery lock, or a new Agent failure.
 
+## Test: Installed-package Station survives an unrelated managed Runtime update
+- **Precondition**: The current signed Desktop candidate is idle; Station `Desktop Current station yaml 2026-08-15` still contains the reviewed QCoDeS 0.56.0 `mock_dac1` authority from the previous managed Runtime; current Python bytes, QCoDeS package files, and MockDAC module bytes are unchanged while InstrMCP/qmeasure or the managed release path changed.
+- **Steps**:
+  1. Open Stations and select the existing Station without creating a replacement package review.
+  2. Open Driver execution review and confirm authorization.
+  3. Run the isolated Driver check.
+  4. Start and then normally stop a mock-only control Session if the Station reaches ready.
+- **Expected**: No whole-Runtime mismatch error appears. The existing QCoDeS authority is accepted because its actual package and Python bytes match; probe evidence records the current Runtime; the Station becomes ready. A deliberate QCoDeS package or Python-byte change still blocks with instructions to review and commit a new Station revision.
+- [ ] Pending rebuilt Desktop Computer Use
+
+## Test: Legacy frozen source Station starts after a managed Runtime upgrade
+- **Precondition**: The current signed packaged Desktop is idle; Project `Unified Gate 3 QDB Final a87d8446` and Experiment `Barrier compensation phase test a87d8446` still reference frozen source authorization `184154f4-5def-401f-83cb-7b4967d7a380`; no physical hardware is connected.
+- **Steps**:
+  1. Open the existing Project and select the existing Experiment through Desktop Computer Use.
+  2. Start control without creating or approving a replacement Driver execution authorization.
+  3. Wait for Server, Agent, Kernel, InstrMCP, and the Jupyter consent frontend to settle.
+  4. Confirm the UI does not report an invalid frozen authorization or consent-frontend attestation timeout.
+  5. Stop control normally and confirm that no active control owner remains.
+- **Expected**: The old source-only frozen Station remains usable after a managed Runtime upgrade, the Jupyter consent frontend attaches, no physical-hardware operation is performed, and normal Stop safely releases control.
+- [x] Pass — focused Desktop Computer Use on 2026-08-26
+- **2026-08-26 packaged Desktop evidence**: Computer Use selected the existing Experiment with frozen snapshot `184154f4-5def-401f-83cb-7b4967d7a380` and started control without creating or approving a replacement Driver execution authorization. After the normal transient `Waiting for the JupyterLab consent frontend to attach` state, Session `f5f6530f-d4d5-4043-957d-b2f928eada48` reached Server/Agent/Kernel ready plus InstrMCP connected; Jupyter reported `QDevBot Control (InstrMCP) | Idle`. Neither the invalid-frozen-authorization error nor the consent-frontend attestation timeout appeared. Normal Stop reported safety finalization complete, changed the Session to stopped, and left no active control Experiment. Process inspection found exactly one Desktop Supervisor and one Supervisor-owned Project Jupyter process, with no duplicate or PPID-1 Jupyter/Supervisor. No Agent prompt, Notebook execution, measurement, or physical-hardware operation was performed.
+
+## Test: Imported built-in Station health and first safety authorization
+- **Precondition**: The signed Desktop candidate is idle; local virtual Station `Test_Fancy` is ready and has a reviewed built-in declarative safety plan but no Project-scoped safety authorization.
+- **Steps**:
+  1. Create a new Experiment with `Test_Fancy` and run `Check Station health` before the Experiment exists.
+  2. Confirm the health preview completes without requiring Project safety authorization or requiring finalization targets to equal the Driver's normal startup values.
+  3. Create the Experiment, start control, confirm the reviewed safety Provider, and enter a safety acceptance record.
+  4. Wait for the kernel and InstrMCP to connect.
+- **Expected**: Health preview reports the declared health readbacks only. First control start records the exact Project-scoped safety authorization and reaches active control. Stop/recovery verification continues to check every configured final safe value.
+- [x] Pass — focused Desktop Computer Use on 2026-09-03
+- **2026-09-03 signed Desktop evidence**: `Test_Fancy` health reported `InstrMCP responded`, `qdb_4ixskgpv2 ready`, and `This Station is ready`; the earlier `No exact reviewed authorization exists` and unsafe-finalization-target errors did not appear. New Experiment `Demo_Test_Fancy_20260903` accepted the explicit virtual-Driver safety record and reached `Control active`, `Kernel ready`, and `InstrMCP connected`. The Project contains a durable station-safety authorization record. No physical hardware was connected or addressed.
+
 ### Results
 
-- Passed: 0 / 21
-- Failed: 0 / 21
-- Pending: 9 / 21 (current packaged Desktop Computer Use remains required)
-- Skipped: 12 / 21 (human or approved laboratory hardware required)
+- Passed: 2 / 25
+- Failed: 0 / 25
+- Pending: 11 / 25 (current packaged Desktop Computer Use remains required)
+- Skipped: 12 / 25 (human or approved laboratory hardware required)
 - Last full packaged-journey evidence: 2026-08-12
 - Current signed-development-candidate partial evidence: 2026-08-15
+- Focused managed-Runtime-upgrade regression: passed (2026-08-26)

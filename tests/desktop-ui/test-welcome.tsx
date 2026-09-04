@@ -300,6 +300,12 @@ describe("WEL: Welcome information architecture", () => {
       name: "Current corrected QDB Station",
       profileHash: "sha256:same-qdb-station-yaml",
       origin: "promotion" as const,
+      driverProbe: {
+        status: "observed",
+        drivers: [],
+        trustedImportCompletion: false,
+      } as DesktopStationSummary["driverProbe"],
+      drivers: fixturePromotedStation().drivers?.map((driver) => ({ ...driver, probeStatus: "observed" as const })),
       promotion: {
         ...fixturePromotedStation().promotion!,
         stationId: "qdst_current_corrected",
@@ -340,7 +346,9 @@ describe("WEL: Welcome information architecture", () => {
     expect(nextStep.textContent).toContain("cannot control instruments yet");
     const trustAction = within(nextStep).getByTestId("station-trust-primary-qdst_current_corrected");
     expect(trustAction.closest("details")).toBeNull();
-    expect(within(nextStep).getByTestId("station-probe-primary-qdst_current_corrected")).toBeTruthy();
+    expect(within(nextStep).getByTestId("station-probe-primary-qdst_current_corrected").textContent).toBe(
+      "Re-run isolated driver check",
+    );
 
     fireEvent.click(within(panel).getByTestId("station-toggle-previous-revisions"));
     const oldRow = await within(panel).findByTestId("station-qdst_older_ready");

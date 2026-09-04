@@ -192,7 +192,7 @@ describe("EXP: Experiment lifecycle", () => {
   it("explains that data analysis is optional and has no instrument access", async () => {
     await renderWorkspace();
 
-    expect(screen.getByTestId("exp-start-analysis").textContent).toBe("Analyze saved data");
+    expect(screen.getByTestId("exp-start-analysis").textContent).toBe("New analysis Session");
     expect(screen.getByText(/opens a separate notebook Session with no instrument access/i).textContent)
       .toContain("not a required step after an experiment");
   });
@@ -212,8 +212,10 @@ describe("EXP: Experiment lifecycle", () => {
   it("EXP-2 starts a control session and shows running state in the tree", async () => {
     const { store, transport } = await renderWorkspace();
     const requestSpy = vi.spyOn(transport, "request");
+    expect(screen.getByTestId("exp-start-control").textContent).toBe("New control Session…");
     fireEvent.click(screen.getByTestId("exp-start-control"));
     const switchDialog = await screen.findByTestId("switch-control-confirm");
+    expect(switchDialog.textContent).toContain("Start a new control Session?");
     expect(switchDialog.textContent).toContain("Ramp field to 0 T");
     fireEvent.click(within(switchDialog).getByTestId("switch-identity-consent"));
     fireEvent.click(within(switchDialog).getByTestId("switch-control-yes"));
@@ -224,6 +226,7 @@ describe("EXP: Experiment lifecycle", () => {
     const start = requestSpy.mock.calls.find(([request]) => request.method === "experiment.start")?.[0];
     expect(start?.payload).toMatchObject({ confirmIdentityQueries: true });
     expect(store.getState().selection.sessionId).toBeTruthy();
+    expect(screen.getByTestId("exp-start-control").textContent).toBe("New control Session…");
     expect(store.getState().harness).not.toBeNull();
     expect(screen.getByTestId("agent-pane").textContent).not.toContain("Agent not initialized");
   });
@@ -418,6 +421,45 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
     });
     expect(store.getState().recoveryNotice).toBeNull();
     expect(screen.queryByTestId("recovery-banner")).toBeNull();
+  });
+
+  it("SAFE-1B lets a corrected compatible Station revision verify the lock without resuming the immutable failed Experiment", async () => {
+    const base = fixtureStations()[0]!;
+    const corrected = {
+      ...base,
+      stationId: "station-sim-corrected",
+      name: "Corrected SQUID Lab",
+      snapshotId: undefined,
+      runtimeFingerprintHash: "f".repeat(64),
+      controlDescriptorHash: "sha256:corrected-safety-plan",
+    };
+    const { store, transport } = await renderWorkspace([...fixtureStations(), corrected]);
+    fireEvent.click(screen.getByTestId("exp-estop"));
+    fireEvent.click(await screen.findByTestId("estop-confirm-yes"));
+    await screen.findByTestId("safety-lock-banner");
+
+    const requestSpy = vi.spyOn(transport, "request");
+    fireEvent.click(screen.getByTestId("safety-reconcile"));
+    fireEvent.change(screen.getByTestId("safety-recovery-station"), {
+      target: { value: corrected.stationId },
+    });
+    fireEvent.click(screen.getByTestId("safety-recovery-acceptance-confirm"));
+    fireEvent.change(screen.getByTestId("safety-recovery-acceptance-evidence"), {
+      target: { value: "Virtual QDB safe-value acceptance, 2026-08-25" },
+    });
+    fireEvent.click(screen.getByTestId("safety-reconcile-confirm"));
+
+    await screen.findByText("Station safe; use the corrected Station");
+    const resolveRequest = requestSpy.mock.calls
+      .map(([request]) => request)
+      .find((request) => request.method === "safety.resolve");
+    expect(resolveRequest?.payload).toMatchObject({
+      recoveryStationId: corrected.stationId,
+      confirmSafetyProvider: true,
+      manualSafetyEvidence: "Virtual QDB safe-value acceptance, 2026-08-25",
+    });
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("session.resume");
+    expect(store.getState().safety?.safetyLock).toBe(false);
   });
 
   it("REC-1 runtime failure shows a component banner and recover clears it", async () => {

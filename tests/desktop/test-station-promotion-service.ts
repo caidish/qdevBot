@@ -115,6 +115,32 @@ function runtimeIdentity(suffix = "", dependencies = ["alpha-sdk==1.0.0", "beta-
   return { ...identity, fingerprintHash: hash(canonicalJson(identity)) };
 }
 
+function managedRuntimeIdentity(
+  release: string,
+  dependencies = ["alpha-sdk==1.0.0", "beta-sdk==2.0.0", "shared-sdk==3.0.0"],
+): FrozenRuntimeFingerprint {
+  const root = `/controlled/runtime/releases/${release}`;
+  const base = runtimeIdentity(release, dependencies);
+  const identity = {
+    ...base,
+    environment: {
+      kind: "managed" as const,
+      path: "/controlled/runtime/managed",
+      pythonPath: "/controlled/runtime/managed/bin/python",
+    },
+    python: {
+      ...base.python,
+      executableRealPath: `${root}/bin/python`,
+      prefixRealPath: root,
+      basePrefixRealPath: root,
+      sitePackagesRealPaths: [`${root}/lib/python3.12/site-packages`],
+    },
+    qcodesSchema: { ...base.qcodesSchema, path: `${root}/qcodes/station.schema.json` },
+  };
+  const { fingerprintHash: _fingerprintHash, ...unsigned } = identity;
+  return { ...unsigned, fingerprintHash: hash(canonicalJson(unsigned)) };
+}
+
 const descriptor: DesktopStationControlDescriptorV1 = {
   schemaVersion: "qdevbot.station-control/1",
   health: {
@@ -549,6 +575,29 @@ function packageCapabilitiesHash(driver: NonNullable<DesktopStationVerifiedRevis
   }))));
 }
 
+function compatibleManagedPackageRuntime(
+  stationBundle: DesktopStationVerifiedRevisionBundle,
+  release: string,
+  dependencies: string[],
+): FrozenRuntimeFingerprint {
+  const base = managedRuntimeIdentity(release, dependencies);
+  const authorities = (stationBundle.packageDrivers ?? []).map((driver) => driver.driverManifest.authority);
+  const { fingerprintHash: _fingerprintHash, ...unsignedBase } = base;
+  const identity = {
+    ...unsignedBase,
+    python: { ...unsignedBase.python, executableSha256: authorities[0]!.pythonExecutableSha256 },
+    packages: {
+      ...unsignedBase.packages,
+      ...Object.fromEntries(authorities.map((authority) => [authority.distribution, authority.version])),
+    },
+    packageArtifacts: {
+      ...unsignedBase.packageArtifacts,
+      ...Object.fromEntries(authorities.map((authority) => [authority.distribution, structuredClone(authority.packageArtifact)])),
+    },
+  };
+  return { ...identity, fingerprintHash: hash(canonicalJson(identity)) };
+}
+
 function packageReviewEvidenceHash(driver: NonNullable<DesktopStationVerifiedRevisionBundle["packageDrivers"]>[number]): string {
   const attachmentReviewSha256 = hash(canonicalJson(driver.review));
   return hash(canonicalJson({
@@ -579,6 +628,8 @@ interface FixtureOptions {
     authorization: DesktopStationDriverExecutionAuthorization;
     receipt: DesktopStationDriverExecutionAuthorizationReceipt;
   };
+  currentRuntime?: (dependencies: string[]) => FrozenRuntimeFingerprint;
+  packagedManagedRuntime?: boolean;
 }
 
 function setup(options: FixtureOptions = {}) {
@@ -616,9 +667,12 @@ function setup(options: FixtureOptions = {}) {
     fingerprint(dependencies: string[] = []): DesktopRuntimeFingerprint {
       fingerprintCalls.push([...dependencies]);
       return {
-        ...runtimeIdentity(options.runtimeSuffix?.() ?? "", dependencies),
+        ...(options.currentRuntime?.(dependencies) ?? runtimeIdentity(options.runtimeSuffix?.() ?? "", dependencies)),
         createdAt: "2026-07-29T12:05:00.000Z",
       };
+    },
+    isPackagedManagedRuntime(runtime: DesktopRuntimeFingerprint): boolean {
+      return options.packagedManagedRuntime === true && runtime.environment.kind === "managed";
     },
   };
   const stationDraftService = {
@@ -628,7 +682,9 @@ function setup(options: FixtureOptions = {}) {
     ): Promise<DesktopStationDraftValidation> {
       validationCalls.push({ input: structuredClone(input), runtime: structuredClone(pinnedRuntime) });
       const readiness = options.readiness ?? sourceBundle.revision.controlReadiness;
-      const source = sourceBundle.runtimeFingerprint;
+      const source = options.currentRuntime?.([
+        "alpha-sdk==1.0.0", "beta-sdk==2.0.0", "shared-sdk==3.0.0",
+      ]) ?? sourceBundle.runtimeFingerprint;
       return {
         importable: options.importable ?? readiness !== "invalid",
         controlReady: false,
@@ -698,6 +754,59 @@ function setup(options: FixtureOptions = {}) {
 }
 
 describe("DesktopStationPromotionService", () => {
+  it("promotes source and installed-package revisions after unrelated attested managed Runtime updates", async () => {
+    const sourceBundle = bundle({ runtime: managedRuntimeIdentity("runtime-old") });
+    const fixture = setup({
+      bundle: sourceBundle,
+      currentRuntime: (dependencies) => managedRuntimeIdentity("runtime-current", dependencies),
+      packagedManagedRuntime: true,
+    });
+
+    await expect(fixture.service.promote({ stationRevisionId: sourceBundle.revision.stationRevisionId }))
+      .resolves.toMatchObject({ station: { stationRevisionId: sourceBundle.revision.stationRevisionId } });
+    expect(fixture.validationCalls[0]?.runtime).toMatchObject({
+      pythonPath: "/controlled/runtime/managed/bin/python",
+      executableRealPath: "/controlled/runtime/releases/runtime-current/bin/python",
+    });
+
+    const installedPackageBundle = packageBundle({ runtime: managedRuntimeIdentity("runtime-old") });
+    const packageFixture = setup({
+      bundle: installedPackageBundle,
+      currentRuntime: (dependencies) => compatibleManagedPackageRuntime(
+        installedPackageBundle,
+        "runtime-current",
+        dependencies,
+      ),
+      packagedManagedRuntime: true,
+    });
+    await expect(packageFixture.service.promote({
+      stationRevisionId: installedPackageBundle.revision.stationRevisionId,
+    })).resolves.toMatchObject({ station: { stationRevisionId: installedPackageBundle.revision.stationRevisionId } });
+
+    const changedPackageFixture = setup({
+      bundle: installedPackageBundle,
+      currentRuntime: (dependencies) => {
+        const compatible = compatibleManagedPackageRuntime(installedPackageBundle, "runtime-current", dependencies);
+        const target = installedPackageBundle.packageDrivers![0]!.driverManifest.authority.distribution;
+        const { fingerprintHash: _fingerprintHash, ...identity } = {
+          ...compatible,
+          packageArtifacts: {
+            ...compatible.packageArtifacts,
+            [target]: {
+              ...compatible.packageArtifacts[target]!,
+              metadataSha256: hash("changed-target-package"),
+            },
+          },
+        };
+        return { ...identity, fingerprintHash: hash(canonicalJson(identity)) };
+      },
+      packagedManagedRuntime: true,
+    });
+    await expect(changedPackageFixture.service.promote({
+      stationRevisionId: installedPackageBundle.revision.stationRevisionId,
+    })).rejects.toThrow(/does not match.*Open Station setup/i);
+  });
+
   it("keeps a resolved and execution-authorized revision driver-unverified until an exact driver probe is persisted", async () => {
     const sourceBundle = bundle({ readiness: "driver-unverified", controlDescriptor: descriptor });
     const authority = {

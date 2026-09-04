@@ -13,7 +13,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import {
   enforceBuiltInAllowlist,
   loadExtensionPolicy,
@@ -140,6 +142,93 @@ function verifyBuildNodeVersion(tree) {
   }
 }
 
+const PREPARED_RIPGREP = {
+  arm64: {
+    target: "aarch64-apple-darwin",
+    sha256: "de44338ca53677968bdd7403ddc1cf9c735e708f7b63e3b34367f9411010a7db",
+  },
+  x64: {
+    target: "x86_64-apple-darwin",
+    sha256: "3b501c05ff9b1d24ae8897dd1c6b5bf842fd12a6f7114264407ac42bc222b25b",
+  },
+};
+
+const PREPARED_ELECTRON = {
+  arm64: "fcb6bbb6aa3c1020b4045dbe9f2a5286173d5025248550f55631e70568e91775",
+  x64: "c0964ee5fdcefb1003ffd7ef574b07e5147856f3a94bb4335f78c409f8cf2eca",
+};
+
+function downloadPinnedCacheAsset(url, cachePath, expectedSha256) {
+  if (existsSync(cachePath) && sha256File(cachePath) === expectedSha256) return;
+  mkdirSync(dirname(cachePath), { recursive: true });
+  const temporary = `${cachePath}.tmp-${randomUUID()}`;
+  try {
+    execFileSync("/usr/bin/curl", [
+      "--fail",
+      "--silent",
+      "--show-error",
+      "--location",
+      "--retry", "5",
+      "--retry-all-errors",
+      "--connect-timeout", "20",
+      "--max-time", "900",
+      "--output", temporary,
+      url,
+    ], { stdio: "inherit", timeout: 16 * 60 * 1000 });
+    if (sha256File(temporary) !== expectedSha256) {
+      throw new Error(`Downloaded build dependency failed its pinned checksum: ${url}`);
+    }
+    renameSync(temporary, cachePath);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+function seedPreparedRipgrepCache(tree) {
+  if (process.platform !== "darwin") return;
+  const release = PREPARED_RIPGREP[process.arch];
+  if (!release) return;
+  const lockPath = join(tree, "package-lock.json");
+  if (!existsSync(lockPath)) return;
+  const lock = json(lockPath, "Prepared Code OSS package lock");
+  const packageVersion = lock.packages?.["node_modules/@vscode/ripgrep"]?.version;
+  if (packageVersion !== "1.15.9") {
+    throw new Error(`Unsupported prepared Code OSS ripgrep package: ${packageVersion ?? "missing"}.`);
+  }
+  const tag = "v13.0.0-10";
+  const asset = `ripgrep-${tag}-${release.target}.tar.gz`;
+  const cacheDir = join(tmpdir(), `vscode-ripgrep-cache-${packageVersion}`);
+  const cachePath = join(cacheDir, asset);
+  downloadPinnedCacheAsset(
+    `https://github.com/microsoft/ripgrep-prebuilt/releases/download/${tag}/${asset}`,
+    cachePath,
+    release.sha256,
+  );
+}
+
+function seedPreparedElectronCache(tree) {
+  if (process.platform !== "darwin") return;
+  const expectedSha256 = PREPARED_ELECTRON[process.arch];
+  if (!expectedSha256) return;
+  const lockPath = join(tree, "package-lock.json");
+  if (!existsSync(lockPath)) return;
+  const lock = json(lockPath, "Prepared Code OSS package lock");
+  const version = lock.packages?.["node_modules/electron"]?.version;
+  if (version !== "32.2.6") {
+    throw new Error(`Unsupported prepared Code OSS Electron package: ${version ?? "missing"}.`);
+  }
+  const asset = `electron-v${version}-darwin-${process.arch}.zip`;
+  // @electron/get 2.0.2 keys its cache by the SHA-256 of the release-directory
+  // URL (not by the artifact checksum). This value is exact for Electron 32.2.6.
+  const cacheDirectory = "0d24fd8359e267e80123906724347b2a149ae200d517a26bfa317070c42f8e39";
+  const cachePath = join(homedir(), "Library", "Caches", "electron", cacheDirectory, asset);
+  downloadPinnedCacheAsset(
+    `https://github.com/electron/electron/releases/download/v${version}/${asset}`,
+    cachePath,
+    expectedSha256,
+  );
+}
+
 function ensurePreparedDependencies(tree, allowInstall) {
   const gulpPath = join(tree, "node_modules", ".bin", "gulp");
   if (existsSync(gulpPath)) return gulpPath;
@@ -150,18 +239,53 @@ function ensurePreparedDependencies(tree, allowInstall) {
   if (!npmCli || !existsSync(npmCli)) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
   }
+  seedPreparedRipgrepCache(tree);
+  seedPreparedElectronCache(tree);
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
-  execFileSync(process.execPath, [npmCli, "ci"], {
+  const inheritedPath = process.env.PATH?.trim();
+  const environment = {
+    ...process.env,
+    CI: "true",
+    CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag,
+    PATH: [dirname(process.execPath), inheritedPath].filter(Boolean).join(":"),
+    npm_config_audit: process.env.npm_config_audit ?? "false",
+    npm_config_fetch_retries: process.env.npm_config_fetch_retries ?? "5",
+    npm_config_fetch_retry_factor: process.env.npm_config_fetch_retry_factor ?? "2",
+    npm_config_fetch_retry_mintimeout: process.env.npm_config_fetch_retry_mintimeout ?? "1000",
+    npm_config_fetch_retry_maxtimeout: process.env.npm_config_fetch_retry_maxtimeout ?? "30000",
+    npm_config_fund: process.env.npm_config_fund ?? "false",
+    npm_config_prefer_offline: process.env.npm_config_prefer_offline ?? "true",
+  };
+  execFileSync(process.execPath, [npmCli, "ci", "--ignore-scripts"], {
     cwd: tree,
-    env: {
-      ...process.env,
-      CI: "true",
-      CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag,
-    },
+    env: environment,
     stdio: "inherit",
-    timeout: 30 * 60 * 1000,
+    timeout: 15 * 60 * 1000,
   });
+  if (!existsSync(join(tree, "package.json"))) return gulpPath;
+
+  execFileSync(process.execPath, [join(tree, "node_modules", "electron", "install.js")], {
+    cwd: tree,
+    env: environment,
+    stdio: "inherit",
+    timeout: 5 * 60 * 1000,
+  });
+
+  const require = createRequire(import.meta.url);
+  const { dirs } = require(join(tree, "build", "npm", "dirs.js"));
+  const desktopBuildDirs = dirs.filter((dir) => dir === "build" || dir === "extensions" || dir.startsWith("extensions/"));
+  const deadline = Date.now() + 20 * 60 * 1000;
+  for (const directory of desktopBuildDirs) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Prepared Code OSS desktop dependency installation timed out.");
+    execFileSync(process.execPath, [npmCli, "ci"], {
+      cwd: join(tree, directory),
+      env: environment,
+      stdio: "inherit",
+      timeout: Math.min(5 * 60 * 1000, remaining),
+    });
+  }
   if (!existsSync(gulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${gulpPath}.`);
   return gulpPath;
 }
@@ -462,4 +586,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
 }
 
-export const __testUtils = { ensurePreparedDependencies, resolveManagedRuntimeBundlePath };
+export const __testUtils = {
+  ensurePreparedDependencies,
+  resolveManagedRuntimeBundlePath,
+  seedPreparedElectronCache,
+  seedPreparedRipgrepCache,
+};

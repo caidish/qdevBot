@@ -67,6 +67,7 @@ afterEach(() => {
 
 it("keeps frozen source-driver authorization valid across an attested managed Runtime upgrade", () => {
   const base = {
+    authorizedRuntimeKind: "managed",
     authorizedRuntimeFingerprintHash: "a".repeat(64),
     currentRuntimeFingerprintHash: "b".repeat(64),
     snapshotRuntimeFingerprintHash: "a".repeat(64),
@@ -85,6 +86,11 @@ it("keeps frozen source-driver authorization valid across an attested managed Ru
   expect(frozenSourceAuthorizationRuntimeIsCompatible({
     ...base,
     selectedRuntimeKind: "venv",
+  })).toBe(false);
+  expect(frozenSourceAuthorizationRuntimeIsCompatible({
+    ...base,
+    authorizedRuntimeKind: "conda",
+    selectedRuntimeKind: "managed",
   })).toBe(false);
   expect(frozenSourceAuthorizationRuntimeIsCompatible({
     ...base,
@@ -1042,21 +1048,17 @@ describe("DesktopAdapter", () => {
     });
     outputContent = "gate_x,gate_y,current\n0,0,9\n";
     writeFileSync(join(outputDirectory, "scan.csv"), outputContent);
-    await vi.waitFor(() => {
-      expect(events.find((event) => (
-        event.eventType === "runtime.failed" &&
-        (event.payload as { component?: string }).component === "live-observability"
-      ))).toMatchObject({
+    await vi.waitFor(async () => {
+      const afterMutation = await adapter.handle(request("data.provenance.list", {
+        projectId,
         experimentId: experiment.experimentId,
-        sessionId: expect.any(String),
-        payload: { summary: expect.stringMatching(/immutable/i) },
-      });
+      }));
+      expect((afterMutation.payload as { entries: unknown[] }).entries).toHaveLength(2);
     }, { timeout: 10_000, interval: 50 });
-    const afterMutation = await adapter.handle(request("data.provenance.list", {
-      projectId,
-      experimentId: experiment.experimentId,
-    }));
-    expect((afterMutation.payload as { entries: unknown[] }).entries).toHaveLength(1);
+    expect(events.find((event) => (
+      event.eventType === "runtime.failed" &&
+      (event.payload as { component?: string }).component === "live-observability"
+    ))).toBeUndefined();
     await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }));
     await adapter.handle(request("project.close", { projectId, confirmStop: false }));
   });
@@ -3017,6 +3019,38 @@ describe("DesktopAdapter", () => {
     expect(vi.mocked(runtimeDriver.checkStation).mock.calls[0][1]).toBeUndefined();
   });
 
+  it("does not require Project safety acceptance for a Station-library health preview", async () => {
+    const descriptor = simulatedStationControlDescriptor();
+    const {
+      adapter,
+      projectPath,
+      runtimeDriver,
+      station,
+    } = setup({ frozenControlDescriptor: descriptor });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    vi.mocked(runtimeDriver.verifySafetyState).mockRejectedValueOnce(
+      new Error("No exact reviewed authorization exists for this Station's built-in safety plan."),
+    );
+
+    const response = await adapter.handle(typedRequest("station.health", {
+      projectId,
+      stationId: station.stationId,
+      allowIdentityQueries: false,
+    }));
+
+    expect(response).toMatchObject({
+      ok: true,
+      payload: {
+        health: {
+          endpointStatus: "reachable",
+          failures: [],
+        },
+      },
+    });
+    expect(runtimeDriver.verifySafetyState).not.toHaveBeenCalled();
+  });
+
   it("refreshes local connectivity through the exact active control Session and reuses identity consent only when requested", async () => {
     const {
       adapter,
@@ -3156,6 +3190,17 @@ describe("DesktopAdapter", () => {
       experimentId: experiment.experimentId,
       confirmVerifiedRecovery: false,
     }))).resolves.toMatchObject({ ok: false });
+
+    const sameStationRecovery = await adapter.handle(request("safety.resolve", {
+      projectId,
+      experimentId: experiment.experimentId,
+      confirmVerifiedRecovery: true,
+      recoveryStationId: experiment.stationId,
+    }));
+    expect(sameStationRecovery).toMatchObject({
+      ok: false,
+      error: { message: expect.stringMatching(/newer compatible Station revision/i) },
+    });
 
     const resolved = await adapter.handle(request("safety.resolve", {
       projectId,
