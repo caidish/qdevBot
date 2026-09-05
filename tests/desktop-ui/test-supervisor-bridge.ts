@@ -2,7 +2,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DesktopSupervisorBridge } from "../../desktop/extension/src/supervisor-bridge";
+import {
+  connectWindowsSupervisorWithRetries,
+  DesktopSupervisorBridge,
+} from "../../desktop/extension/src/supervisor-bridge";
 import { DESKTOP_SCHEMA_VERSION, type DesktopResponse } from "../../src/desktop/contract";
 import { startDesktopSupervisorServer, type DesktopSupervisorServer } from "../../src/desktop/supervisor-server";
 import { expectPrivateMode } from "../desktop/posix-support.js";
@@ -47,6 +50,90 @@ function makeBridge(runtimeDirectory: string, events: Record<string, unknown>[] 
 }
 
 describe("Desktop persistent supervisor bridge", () => {
+  it("retries a late Windows supervisor endpoint within one bounded startup budget", async () => {
+    let elapsedMs = 0;
+    const attempts: number[] = [];
+    const connected = await connectWindowsSupervisorWithRetries({
+      timeoutMs: 25_000,
+      now: () => elapsedMs,
+      wait: async (timeoutMs) => { elapsedMs += timeoutMs; },
+      connect: async (timeoutMs) => {
+        attempts.push(timeoutMs);
+        elapsedMs += timeoutMs;
+        return attempts.length === 2;
+      },
+    });
+
+    expect(connected).toBe(true);
+    expect(attempts).toEqual([10_000, 10_000]);
+    expect(elapsedMs).toBeLessThanOrEqual(25_000);
+  });
+
+  it("fails closed instead of retrying invalid Windows pipe attestation", async () => {
+    let attempts = 0;
+    await expect(connectWindowsSupervisorWithRetries({
+      timeoutMs: 60_000,
+      connect: async () => {
+        attempts += 1;
+        throw new Error("Desktop supervisor named-pipe kernel boundary is not attested.");
+      },
+    })).rejects.toThrow(/kernel boundary is not attested/i);
+    expect(attempts).toBe(1);
+  });
+
+  it("stops Windows supervisor retries at the declared deadline", async () => {
+    let elapsedMs = 0;
+    const attempts: number[] = [];
+    const connected = await connectWindowsSupervisorWithRetries({
+      timeoutMs: 25_000,
+      now: () => elapsedMs,
+      wait: async (timeoutMs) => { elapsedMs += timeoutMs; },
+      connect: async (timeoutMs) => {
+        attempts.push(timeoutMs);
+        elapsedMs += timeoutMs;
+        return false;
+      },
+    });
+
+    expect(connected).toBe(false);
+    expect(attempts).toEqual([10_000, 10_000, 4_900]);
+    expect(elapsedMs).toBe(25_000);
+  });
+
+  it("waits for the production owner without launching a second supervisor", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-external-owner-"));
+    roots.push(runtimeDirectory);
+    const bridge = new DesktopSupervisorBridge({
+      command: "/must/not/spawn/from/production-extension",
+      args: [],
+      runtimeDirectory,
+      expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
+      spawnSupervisorIfMissing: false,
+      startupTimeoutMs: 10_000,
+      onEvent: () => {},
+      onDiagnostics: () => {},
+    });
+    const bridgeResult = bridge.start().then(() => null, (error: Error) => error);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100));
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      createAdapter: () => ({
+        handle: async (request) => ({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          requestId: request.requestId,
+          sessionId: null,
+          ok: true,
+          payload: { projects: [] },
+        }) as unknown as DesktopResponse,
+      }),
+    });
+    supervisors.push(supervisor);
+
+    expect(await bridgeResult).toBeNull();
+    expect(bridge.pid).toBe(process.pid);
+    await bridge.dispose();
+  });
+
   it("reconnects after a supervisor loss and restores only the last opened Project", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-reconnect-"));
     roots.push(runtimeDirectory);

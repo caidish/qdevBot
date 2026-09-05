@@ -545,9 +545,17 @@ describe("prepared Code OSS native safety authority", () => {
     });
     const previousHome = process.env.QDEVBOT_HOME;
     process.env.QDEVBOT_HOME = stateRoot;
-    const supervisorEntrypoint = join(stateRoot, "supervisor.js");
+    const extensionRoot = join(stateRoot, "qdevbot-desktop");
+    const adapterRoot = join(extensionRoot, "adapter");
+    mkdirSync(adapterRoot, { recursive: true, mode: 0o700 });
+    const supervisorEntrypoint = join(adapterRoot, "supervisor.js");
     writeFileSync(supervisorEntrypoint, "// test fixture: the server is supplied in-process\n", { mode: 0o600 });
-    installWindowsPipeProxyFixture(stateRoot);
+    writeFileSync(
+      join(extensionRoot, "INSTALL-MANIFEST.json"),
+      `${JSON.stringify({ payloadSha256: "0".repeat(64) })}\n`,
+      { mode: 0o600 },
+    );
+    installWindowsPipeProxyFixture(adapterRoot);
     let client: { socketPath: string; request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>; dispose(): void } | undefined;
     try {
       const { QdevbotMainSupervisorClient } = await importPreparedModule<{

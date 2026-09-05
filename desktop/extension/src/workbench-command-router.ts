@@ -10,6 +10,7 @@ export interface WorkbenchCommandRouterOptions {
   command: string;
   args: string[];
   expectedBuildId: string;
+  spawnSupervisorIfMissing: boolean;
   windowsPipeAttestationExecutable?: string;
 }
 
@@ -36,6 +37,7 @@ export class WorkbenchCommandRouter implements vscode.Disposable {
       args: options.args,
       expectedSchemaVersion: SCHEMA_VERSION,
       expectedBuildId: options.expectedBuildId,
+      spawnSupervisorIfMissing: options.spawnSupervisorIfMissing,
       windowsPipeAttestationExecutable: options.windowsPipeAttestationExecutable,
       onEvent: (event) => this.publish({ channel: "desktop-event", event }),
       onDiagnostics: (diagnostics) => this.onDiagnostics(diagnostics),
@@ -81,6 +83,9 @@ export class WorkbenchCommandRouter implements vscode.Disposable {
   private start(): Promise<void> {
     this.startPromise ??= this.bridge.start().catch((error) => {
       this.startPromise = null;
+      console.error(
+        `[qdevbot-desktop] supervisor startup failed: ${String((error as Error).message ?? error).slice(0, 500)}`,
+      );
       throw error;
     });
     return this.startPromise;

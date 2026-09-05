@@ -41,6 +41,7 @@ export interface DesktopSupervisorBridgeOptions {
   environment?: NodeJS.ProcessEnv;
   startupTimeoutMs?: number;
   handshakeTimeoutMs?: number;
+  spawnSupervisorIfMissing?: boolean;
   windowsPipeAttestationExecutable?: string;
   onEvent: (message: Record<string, unknown>) => void;
   onDiagnostics: (diagnostics: BridgeDiagnostics) => void;
@@ -48,6 +49,35 @@ export interface DesktopSupervisorBridgeOptions {
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, milliseconds));
+}
+
+const DEFAULT_SUPERVISOR_STARTUP_TIMEOUT_MS = 15_000;
+const DEFAULT_WINDOWS_SUPERVISOR_STARTUP_TIMEOUT_MS = 60_000;
+const WINDOWS_SUPERVISOR_CONNECT_ATTEMPT_MS = 10_000;
+const WINDOWS_SUPERVISOR_RETRY_DELAY_MS = 50;
+const WINDOWS_PIPE_ATTESTATION_TIMEOUT = "Desktop supervisor named-pipe proxy timed out before attestation.";
+
+export async function connectWindowsSupervisorWithRetries(options: {
+  timeoutMs: number;
+  connect: (timeoutMs: number) => Promise<boolean>;
+  now?: () => number;
+  wait?: (timeoutMs: number) => Promise<void>;
+}): Promise<boolean> {
+  const now = options.now ?? Date.now;
+  const wait = options.wait ?? delay;
+  const deadline = now() + options.timeoutMs;
+  while (now() < deadline) {
+    const attemptTimeoutMs = Math.min(WINDOWS_SUPERVISOR_CONNECT_ATTEMPT_MS, deadline - now());
+    try {
+      if (await options.connect(attemptTimeoutMs)) return true;
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== WINDOWS_PIPE_ATTESTATION_TIMEOUT) throw error;
+    }
+    const remainingMs = deadline - now();
+    if (remainingMs <= 0) return false;
+    await wait(Math.min(WINDOWS_SUPERVISOR_RETRY_DELAY_MS, remainingMs));
+  }
+  return false;
 }
 
 function currentUserOwns(path: string): boolean {
@@ -124,7 +154,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     let spawnedPid: number | undefined;
     let connected = await this.tryConnect();
     if (!connected) {
-      spawnedPid = await this.spawnSupervisor();
+      if (this.options.spawnSupervisorIfMissing !== false) spawnedPid = await this.spawnSupervisor();
       connected = await this.waitForSupervisor();
     }
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private endpoint.");
@@ -205,7 +235,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     let spawnedPid: number | undefined;
     let connected = await this.tryConnect();
     if (!connected) {
-      spawnedPid = await this.spawnSupervisor();
+      if (this.options.spawnSupervisorIfMissing !== false) spawnedPid = await this.spawnSupervisor();
       connected = await this.waitForSupervisor();
     }
     if (!connected) throw new Error("Desktop supervisor did not create a reachable private socket.");
@@ -473,9 +503,12 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
 
   private async waitForSupervisor(): Promise<boolean> {
     if (process.platform === "win32") {
-      return this.tryConnect(this.options.startupTimeoutMs ?? 15_000);
+      return connectWindowsSupervisorWithRetries({
+        timeoutMs: this.startupTimeoutMs(),
+        connect: (timeoutMs) => this.tryConnect(timeoutMs),
+      });
     }
-    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
+    const deadline = Date.now() + this.startupTimeoutMs();
     while (Date.now() < deadline) {
       try {
         if (await this.tryConnect()) return true;
@@ -509,7 +542,7 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   }
 
   private async waitForPidAttestation(expectedPid?: number): Promise<number> {
-    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
+    const deadline = Date.now() + this.startupTimeoutMs();
     let transientError: Error | undefined;
     while (Date.now() < deadline) {
       try {
@@ -527,6 +560,13 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       await delay(20);
     }
     throw transientError ?? new Error("Desktop supervisor PID attestation is missing.");
+  }
+
+  private startupTimeoutMs(): number {
+    return this.options.startupTimeoutMs
+      ?? (process.platform === "win32"
+        ? DEFAULT_WINDOWS_SUPERVISOR_STARTUP_TIMEOUT_MS
+        : DEFAULT_SUPERVISOR_STARTUP_TIMEOUT_MS);
   }
 
   private async attestWindowsPipe(expectedServerPid: number): Promise<void> {
@@ -645,7 +685,9 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       if (error instanceof Error && error.message.includes("did not stop")) throw error;
     }
 
-    const spawnedPid = await this.spawnSupervisor();
+    const spawnedPid = this.options.spawnSupervisorIfMissing !== false
+      ? await this.spawnSupervisor()
+      : undefined;
     const connected = await this.waitForSupervisor();
     if (!connected) throw new Error("The updated Desktop supervisor did not create a reachable private endpoint.");
     this.supervisorPid = await this.waitForPidAttestation(spawnedPid);

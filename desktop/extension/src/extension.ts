@@ -28,6 +28,7 @@ export function activate(context: vscode.ExtensionContext): void {
     command,
     args,
     expectedBuildId: installedBuildId(context),
+    spawnSupervisorIfMissing: context.extensionMode !== vscode.ExtensionMode.Production,
     windowsPipeAttestationExecutable: vscode.Uri.joinPath(
       context.extensionUri,
       "adapter",

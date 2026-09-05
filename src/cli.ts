@@ -39,7 +39,7 @@ function desktopSupervisorBuildId(): string | undefined {
   const manifestPath = resolve(__dirname, "..", "INSTALL-MANIFEST.json");
   if (!existsSync(manifestPath)) return undefined;
   const info = lstatSync(manifestPath);
-  if (!info.isFile() || info.isSymbolicLink() || realpathSync(manifestPath) !== manifestPath || info.size > 4 * 1024 * 1024) {
+  if (!info.isFile() || info.isSymbolicLink() || realpathSync(manifestPath) !== manifestPath || info.size > 8 * 1024 * 1024) {
     throw new Error("Packaged Desktop install manifest is not a canonical regular file.");
   }
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { payloadSha256?: unknown };

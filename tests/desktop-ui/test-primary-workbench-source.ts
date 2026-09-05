@@ -672,11 +672,17 @@ describe("primary Workbench executable source architecture", () => {
     expect(spawnLiteralSets.filter((strings) => strings.has("--proxy-pipe")), "Windows pipe access must use the attested helper").toHaveLength(1);
     expect(spawnLiteralSets.filter((strings) => strings.has("--mode") && strings.has("desktop-supervisor")), "Electron main must own exactly one supervisor launch path").toHaveLength(1);
     expect(literalStrings(client)).toContain("qdevbot-windows-sandbox-host.exe");
+    expect(literalStrings(client)).toContain("INSTALL-MANIFEST.json");
     expect(calls(client, "createConnection")).toHaveLength(1);
     const readFileTargets = calls(client, "readFileSync").map((call) => call.arguments[0]?.getText(client));
     expect(readFileTargets.filter((target) => target === "this.pidPath"), "Electron main must attest the supervisor PID file before trusting the endpoint").toHaveLength(1);
     expect(readFileTargets.filter((target) => target === "attestationPath"), "Electron main must read the Windows proxy attestation once").toHaveLength(1);
     expect(readFileTargets.filter((target) => target === "executable"), "Electron main must hash the Windows proxy executable once").toHaveLength(1);
+    expect(readFileTargets.filter((target) => target === "manifestPath"), "Electron main must read the installed extension identity once").toHaveLength(1);
+    expect(client.getFullText()).toContain("QDEVBOT_DESKTOP_BUILD_ID: this.supervisorBuildId");
+    expect(sourceFile(extensionEntryPath).getFullText()).toContain(
+      "spawnSupervisorIfMissing: context.extensionMode !== vscode.ExtensionMode.Production",
+    );
     const killExpressions = calls(client, "kill").map((call) => call.expression.getText(client));
     expect(killExpressions.filter((target) => target === "process.kill"), "Electron main must require the attested supervisor PID to be live").toHaveLength(1);
     expect(calls(client, "write")).toHaveLength(1);

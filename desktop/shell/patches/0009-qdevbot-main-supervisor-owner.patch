@@ -43,13 +43,14 @@
 +	}
 +	return join(realpathSync(existing), ...missing);
  }
-@@ -51,10 +60,43 @@
+@@ -51,10 +60,57 @@
 +	readonly pidPath = join(this.runtimeDirectory, 'qdevbot-desktop.pid');
  	private buffer = '';
  	private sequence = 0;
  	private disposed = false;
 +	private lastSupervisorLaunch = 0;
 +	private supervisorLaunch: Promise<void> | undefined;
++	private readonly supervisorBuildId: string;
  	private reconnectTimer: NodeJS.Timeout | undefined;
  	private readonly pending = new Map<string, Pending>();
  	private readonly eventListeners = new Set<(event: Record<string, unknown>) => void>();
@@ -61,6 +62,19 @@
 +			throw new Error('QDevBot main-process supervisor entrypoint is not a canonical regular file.');
 +		}
 +		this.supervisorEntrypoint = entrypoint;
++		const manifestPath = resolve(dirname(entrypoint), '..', 'INSTALL-MANIFEST.json');
++		const manifestInfo = lstatSync(manifestPath);
++		if (
++			manifestInfo.isSymbolicLink() || !manifestInfo.isFile() || manifestInfo.size > 8 * 1024 * 1024
++			|| realpathSync(manifestPath) !== manifestPath
++		) {
++			throw new Error('QDevBot install manifest is not a canonical bounded regular file.');
++		}
++		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { payloadSha256?: unknown };
++		if (typeof manifest.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.payloadSha256)) {
++			throw new Error('QDevBot install manifest has no valid payload identity.');
++		}
++		this.supervisorBuildId = manifest.payloadSha256;
 +	}
 +
 +	private validateSupervisorProcess(): void {
@@ -87,7 +101,7 @@
  	onEvent(listener: (event: Record<string, unknown>) => void): { dispose(): void } {
  		this.eventListeners.add(listener);
  		this.scheduleReconnect(0);
-@@ -104,6 +146,7 @@
+@@ -104,6 +160,7 @@
  				return;
  			} catch (candidate) {
  				error = candidate;
@@ -95,7 +109,7 @@
  				await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
  			}
  		} while (Date.now() < deadline);
-@@ -117,15 +160,19 @@
+@@ -117,15 +174,19 @@
  		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
  			if (process.platform !== 'win32') { try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; } }
  			const socket = createConnection(this.socketPath);
@@ -115,7 +129,7 @@
  				resolvePromise();
  			});
  		}).finally(() => this.connecting = undefined);
-@@ -132,6 +179,41 @@
+@@ -132,6 +193,42 @@
  		return this.connecting;
  	}
  
@@ -143,6 +157,7 @@
 +					...process.env,
 +					ELECTRON_RUN_AS_NODE: '1',
 +					QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: this.runtimeDirectory,
++					QDEVBOT_DESKTOP_BUILD_ID: this.supervisorBuildId,
 +				},
 +			});
 +			child.once('spawn', () => {
@@ -157,7 +172,7 @@
  	private consume(chunk: string): void {
  		this.buffer += chunk;
  		for (;;) {
-@@ -171,7 +253,7 @@
+@@ -171,7 +268,7 @@
  		if (this.disposed || this.reconnectTimer || this.eventListeners.size === 0) return;
  		this.reconnectTimer = setTimeout(() => {
  			this.reconnectTimer = undefined;
