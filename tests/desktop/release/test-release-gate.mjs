@@ -184,6 +184,7 @@ function packageFixture(t, packagePlatform = "darwin") {
       packageManifestFile: `PACKAGE-windows-${process.arch}.json`,
       packageManifestSha256: sha256File(manifestPath),
       installerManifestSha256: "c".repeat(64),
+      authenticodeStatus: "verified",
       signerThumbprint: "A".repeat(40),
       urlProtocol: "qdevbot-desktop",
       appUserModelId: "QDevBot.Desktop",
@@ -460,17 +461,25 @@ test("package evidence verifies identity and every declared hash cryptographical
   assert.equal(evidence.appSha256, fixture.manifest.appSha256);
 });
 
-test("Windows package evidence rejects an unsigned package or stale installed state", (t) => {
+test("Windows package evidence accepts explicit unsigned policy and rejects stale installed state", (t) => {
   const unsigned = packageFixture(t, "win32");
   unsigned.manifest.authenticode = { schemaVersion: 1, status: "unsigned" };
   write(unsigned.manifestPath, JSON.stringify(unsigned.manifest));
-  assert.throws(() => verifyPackageEvidence({
+  const unsignedStatePath = join(unsigned.root, "INSTALL-STATE.json");
+  const unsignedState = JSON.parse(readFileSync(unsignedStatePath, "utf8"));
+  unsignedState.packageManifestSha256 = sha256File(unsigned.manifestPath);
+  unsignedState.authenticodeStatus = "unsigned";
+  unsignedState.signerThumbprint = null;
+  write(unsignedStatePath, JSON.stringify(unsignedState));
+  const unsignedEvidence = verifyPackageEvidence({
     appPath: unsigned.appPath,
     manifestPath: unsigned.manifestPath,
     repoRoot,
     runtimeVerifier: () => unsigned.runtime,
-    windowsSignatureVerifier: () => fixtureWindowsSignatureEvidence(unsigned),
-  }), /no verified.*Authenticode/i);
+    windowsSignatureVerifier: () => ({ status: "not-required", nativeInstalledState: true }),
+  });
+  assert.equal(unsignedEvidence.windowsInstallation.authenticodeStatus, "unsigned");
+  assert.equal(unsignedEvidence.windowsInstallation.signerThumbprint, null);
 
   const stale = packageFixture(t, "win32");
   const statePath = join(stale.root, "INSTALL-STATE.json");

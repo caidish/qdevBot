@@ -79,7 +79,8 @@ describe("Windows packaged release evidence helpers", () => {
 
     const jobEnvironment = packaged.slice(packaged.indexOf("    env:"), packaged.indexOf("    steps:"));
     expect(jobEnvironment).not.toMatch(/OPENAI_(?:API_KEY|BASE_URL)|PFX_PASSWORD|PFX_BASE64|TIMESTAMP_URL/);
-    expect(packaged).toMatch(/name: Build managed runtime and signed installer[\s\S]*?QDEVBOT_AUTHENTICODE_PFX_PASSWORD:[\s\S]*?QDEVBOT_AUTHENTICODE_TIMESTAMP_URL:/);
+    expect(packaged).not.toMatch(/QDEVBOT_WINDOWS_SIGNING_PFX|QDEVBOT_AUTHENTICODE_(?:PFX|TIMESTAMP)/);
+    expect(packaged).toMatch(/name: Build managed runtime and installer[\s\S]*?npm run desktop:package:windows:installer/);
     expect(packaged).toMatch(/name: Execute cumulative packaged release gate[\s\S]*?OPENAI_BASE_URL:[\s\S]*?OPENAI_API_KEY:/);
   });
 
@@ -180,10 +181,10 @@ describe("Windows packaged release evidence helpers", () => {
     expect(authenticode).toContain("preflightWindowsAuthenticode()");
     expect(readme).toContain("npm run desktop:windows:authenticode:local");
     expect(readme).toContain("npm run desktop:windows:authenticode:verify");
-    expect(readme).toContain("Public releases still require a CA-issued Authenticode certificate");
+    expect(readme).toContain("Authenticode is optional and is not a release gate");
   });
 
-  it("preflights Windows Authenticode before the expensive package build", () => {
+  it("preflights optional Windows Authenticode only for explicitly signed builds", () => {
     const source = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
     const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const preflight = source.indexOf("preflightWindowsAuthenticode({ platform, environment: authenticodeEnvironment })");
@@ -192,10 +193,10 @@ describe("Windows packaged release evidence helpers", () => {
     const workflowPrepare = packaged.indexOf("npm run desktop:prepare");
     expect(preflight).toBeGreaterThan(0);
     expect(runtime).toBeGreaterThan(0);
-    expect(workflowPreflight).toBeGreaterThan(0);
+    expect(workflowPreflight).toBe(-1);
     expect(workflowPrepare).toBeGreaterThan(0);
     expect(preflight).toBeLessThan(runtime);
-    expect(workflowPreflight).toBeLessThan(workflowPrepare);
+    expect(packaged).not.toContain("QDEVBOT_AUTHENTICODE_PFX");
   });
 
   it("reuses an attested Windows sandbox host when the C# source is unchanged", () => {

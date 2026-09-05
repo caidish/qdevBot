@@ -38,6 +38,7 @@ namespace QDevBotInstaller
         public string filesSha256 { get; set; }
         public int fileCount { get; set; }
         public long totalBytes { get; set; }
+        public string authenticodeStatus { get; set; }
         public string signerThumbprint { get; set; }
         public string appUserModelId { get; set; }
         public string urlProtocol { get; set; }
@@ -55,6 +56,7 @@ namespace QDevBotInstaller
         public string packageManifestFile { get; set; }
         public string packageManifestSha256 { get; set; }
         public string installerManifestSha256 { get; set; }
+        public string authenticodeStatus { get; set; }
         public string signerThumbprint { get; set; }
         public string urlProtocol { get; set; }
         public string appUserModelId { get; set; }
@@ -363,7 +365,7 @@ namespace QDevBotInstaller
                 InstallerManifest manifest = ReadManifest(out manifestBytes);
                 ValidateManifest(manifest);
                 string self = CanonicalFile(Assembly.GetExecutingAssembly().Location, "Installer executable");
-                NativeSignature.Verify(self, manifest.signerThumbprint);
+                if (RequiresAuthenticode(manifest)) NativeSignature.Verify(self, manifest.signerThumbprint);
                 if (cleanup) return Cleanup(args, self, manifest, HashBytes(manifestBytes));
 
                 using (Mutex mutex = new Mutex(false, "Local\\QDevBot.Desktop.Installer"))
@@ -388,7 +390,7 @@ namespace QDevBotInstaller
                         {
                             string root = InstallRoot(manifest);
                             if (!SamePath(self, Path.Combine(root, UninstallerFile)))
-                                throw new InvalidOperationException("Installed verification must run from the installed signed uninstaller.");
+                                throw new InvalidOperationException("Installed verification must run from the installed uninstaller.");
                             Log("verify-installed: checking installation state");
                             ReadState(root, manifest, HashBytes(manifestBytes));
                             Log("verify-installed: checking installed payload");
@@ -422,7 +424,7 @@ namespace QDevBotInstaller
             using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourceName))
             {
                 if (stream == null || stream.Length <= 0 || stream.Length > 64L * 1024L * 1024L)
-                    throw new InvalidDataException("The signed installer has no bounded embedded release manifest.");
+                    throw new InvalidDataException("The installer has no bounded embedded release manifest.");
                 using (MemoryStream buffer = new MemoryStream())
                 {
                     stream.CopyTo(buffer);
@@ -441,10 +443,10 @@ namespace QDevBotInstaller
                 manifest.urlProtocol != "qdevbot-desktop" || manifest.shellName != "QDevBot Desktop" ||
                 manifest.installDirectoryName != "QDevBot Desktop" || !Hash.IsMatch(manifest.packageManifestSha256 ?? String.Empty) ||
                 !Hash.IsMatch(manifest.applicationSha256 ?? String.Empty) || !Hash.IsMatch(manifest.filesSha256 ?? String.Empty) ||
-                !Thumbprint.IsMatch(manifest.signerThumbprint ?? String.Empty) || manifest.files == null ||
+                !ValidAuthenticodeIdentity(manifest) || manifest.files == null ||
                 manifest.files.Length == 0 || manifest.files.Length != manifest.fileCount || manifest.files.Length > MaxFiles ||
                 manifest.totalBytes <= 0 || manifest.totalBytes > MaxBytes)
-                throw new InvalidDataException("The signed installer release manifest is invalid.");
+                throw new InvalidDataException("The installer release manifest is invalid.");
             HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             long total = 0;
             foreach (PayloadFile file in manifest.files)
@@ -452,17 +454,28 @@ namespace QDevBotInstaller
                 ValidateRelativePath(file.path);
                 if (!paths.Add(file.path) || !Hash.IsMatch(file.sha256 ?? String.Empty) || file.size < 0 || file.size > MaxBytes ||
                     file.pe != Regex.IsMatch(file.path, "\\.(exe|dll|node)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
-                    throw new InvalidDataException("The signed installer contains an unsafe or duplicate payload entry.");
+                    throw new InvalidDataException("The installer contains an unsafe or duplicate payload entry.");
                 checked { total += file.size; }
             }
-            if (total != manifest.totalBytes) throw new InvalidDataException("The signed installer payload size is inconsistent.");
+            if (total != manifest.totalBytes) throw new InvalidDataException("The installer payload size is inconsistent.");
+        }
+
+        private static bool ValidAuthenticodeIdentity(InstallerManifest manifest)
+        {
+            return (manifest.authenticodeStatus == "verified" && Thumbprint.IsMatch(manifest.signerThumbprint ?? String.Empty)) ||
+                (manifest.authenticodeStatus == "unsigned" && String.IsNullOrEmpty(manifest.signerThumbprint));
+        }
+
+        private static bool RequiresAuthenticode(InstallerManifest manifest)
+        {
+            return manifest.authenticodeStatus == "verified";
         }
 
         private static void ValidateRelativePath(string path)
         {
             if (String.IsNullOrEmpty(path) || path.Length > 32767 || path.IndexOf('\\') >= 0 || path.StartsWith("/", StringComparison.Ordinal) ||
                 path.IndexOf(':') >= 0 || path.Split('/').Any(part => part.Length == 0 || part == "." || part == ".."))
-                throw new InvalidDataException("The signed installer contains an unsafe payload path.");
+                throw new InvalidDataException("The installer contains an unsafe payload path.");
         }
 
         private static string InstallRoot(InstallerManifest manifest)
@@ -507,11 +520,11 @@ namespace QDevBotInstaller
             {
                 Log("install: copying payload to staging");
                 CopyDirectory(source, stage);
-                Log("install: staging signed uninstaller");
+                Log("install: staging uninstaller");
                 string uninstaller = Path.Combine(stage, UninstallerFile);
                 CopyFile(self, uninstaller, false);
-                if (HashFile(uninstaller) != HashFile(self)) throw new InvalidDataException("The staged uninstaller does not match the running signed installer.");
-                NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
+                if (HashFile(uninstaller) != HashFile(self)) throw new InvalidDataException("The staged uninstaller does not match the running installer.");
+                if (RequiresAuthenticode(manifest)) NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
                 WriteState(stage, target, manifest, manifestHash);
                 Log("install: verifying staging payload");
                 VerifyPayload(stage, manifest, true, true);
@@ -568,6 +581,7 @@ namespace QDevBotInstaller
                 packageManifestFile = manifest.packageManifestFile,
                 packageManifestSha256 = manifest.packageManifestSha256,
                 installerManifestSha256 = manifestHash,
+                authenticodeStatus = manifest.authenticodeStatus,
                 signerThumbprint = manifest.signerThumbprint,
                 urlProtocol = manifest.urlProtocol,
                 appUserModelId = manifest.appUserModelId,
@@ -586,7 +600,8 @@ namespace QDevBotInstaller
             InstallState state = Json.Deserialize<InstallState>(ReadTextFile(path, Encoding.UTF8));
             if (state == null || state.schemaVersion != 1 || state.productId != manifest.productId || !SamePath(state.installRoot, InstallRoot(manifest)) ||
                 state.applicationExecutable != manifest.applicationExecutable || state.packageManifestFile != manifest.packageManifestFile ||
-                state.packageManifestSha256 != manifest.packageManifestSha256 || state.signerThumbprint != manifest.signerThumbprint ||
+                state.packageManifestSha256 != manifest.packageManifestSha256 || state.authenticodeStatus != manifest.authenticodeStatus ||
+                state.signerThumbprint != manifest.signerThumbprint ||
                 state.urlProtocol != manifest.urlProtocol || state.appUserModelId != manifest.appUserModelId ||
                 !Hash.IsMatch(state.installerManifestSha256 ?? String.Empty) ||
                 (requiredManifestHash != null && state.installerManifestSha256 != requiredManifestHash))
@@ -601,17 +616,18 @@ namespace QDevBotInstaller
             InstallState state = Json.Deserialize<InstallState>(ReadTextFile(statePath, Encoding.UTF8));
             if (state == null || state.schemaVersion != 1 || state.productId != manifest.productId ||
                 !SamePath(state.installRoot, InstallRoot(manifest)) || state.urlProtocol != manifest.urlProtocol ||
-                state.appUserModelId != manifest.appUserModelId || state.signerThumbprint != manifest.signerThumbprint ||
+                state.appUserModelId != manifest.appUserModelId || state.authenticodeStatus != manifest.authenticodeStatus ||
+                state.signerThumbprint != manifest.signerThumbprint ||
                 !Hash.IsMatch(state.packageManifestSha256 ?? String.Empty) || !Hash.IsMatch(state.installerManifestSha256 ?? String.Empty) ||
                 String.IsNullOrEmpty(state.applicationExecutable) || String.IsNullOrEmpty(state.packageManifestFile))
-                throw new InvalidDataException("The existing installation is not owned by the same signed QDevBot Desktop release channel.");
+                throw new InvalidDataException("The existing installation is not owned by the same QDevBot Desktop release channel.");
             ValidateRelativePath(state.applicationExecutable);
             ValidateRelativePath(state.packageManifestFile);
             string packageManifest = CanonicalFile(Path.Combine(canonicalRoot, state.packageManifestFile.Replace('/', Path.DirectorySeparatorChar)), "Existing package manifest");
             if (HashFile(packageManifest) != state.packageManifestSha256)
                 throw new InvalidDataException("The existing package manifest does not match its installation state.");
-            string uninstaller = CanonicalFile(Path.Combine(canonicalRoot, UninstallerFile), "Existing signed uninstaller");
-            NativeSignature.Verify(uninstaller, state.signerThumbprint);
+            string uninstaller = CanonicalFile(Path.Combine(canonicalRoot, UninstallerFile), "Existing uninstaller");
+            if (RequiresAuthenticode(manifest)) NativeSignature.Verify(uninstaller, state.signerThumbprint);
             return state;
         }
 
@@ -630,20 +646,20 @@ namespace QDevBotInstaller
                     throw new InvalidDataException("The installer payload contains an unmanifested file: " + relative);
                 long size = FileLength(filePath);
                 if (size != evidence.size || HashFile(filePath) != evidence.sha256)
-                    throw new InvalidDataException("The installer payload file does not match its signed hash: " + relative);
-                if (verifySignatures && evidence.pe) NativeSignature.Verify(filePath, manifest.signerThumbprint);
+                    throw new InvalidDataException("The installer payload file does not match its declared SHA-256 hash: " + relative);
+                if (verifySignatures && RequiresAuthenticode(manifest) && evidence.pe) NativeSignature.Verify(filePath, manifest.signerThumbprint);
                 checked { total += size; }
             }
             if (observed.Count != expected.Count || total != manifest.totalBytes)
                 throw new InvalidDataException("The installer payload inventory is incomplete.");
             if (HashFile(Path.Combine(canonicalRoot, manifest.packageManifestFile)) != manifest.packageManifestSha256)
-                throw new InvalidDataException("The package manifest readback does not match the signed installer.");
+                throw new InvalidDataException("The package manifest readback does not match the installer.");
             string executable = Path.Combine(canonicalRoot, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
             CanonicalFile(executable, "Installed application executable");
             if (installedExtras)
             {
                 string uninstaller = CanonicalFile(Path.Combine(canonicalRoot, UninstallerFile), "Installed uninstaller");
-                NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
+                if (RequiresAuthenticode(manifest)) NativeSignature.Verify(uninstaller, manifest.signerThumbprint);
                 CanonicalFile(Path.Combine(canonicalRoot, StateFile), "Installation state");
             }
         }
@@ -774,12 +790,12 @@ namespace QDevBotInstaller
             Log("uninstall: verifying installed payload");
             VerifyPayload(target, manifest, true, true);
             string expectedUninstaller = Path.Combine(target, UninstallerFile);
-            if (!SamePath(self, expectedUninstaller)) throw new InvalidOperationException("Uninstall must run from the installed signed uninstaller.");
+            if (!SamePath(self, expectedUninstaller)) throw new InvalidOperationException("Uninstall must run from the installed uninstaller.");
             string temporary = Path.Combine(Path.GetTempPath(), "qdevbot-uninstaller-" + Guid.NewGuid().ToString("N") + ".exe");
             Log("uninstall: staging cleanup helper");
             CopyFile(self, temporary, false);
             if (HashFile(temporary) != HashFile(self)) throw new InvalidDataException("The temporary uninstaller copy is not exact.");
-            NativeSignature.Verify(temporary, manifest.signerThumbprint);
+            if (RequiresAuthenticode(manifest)) NativeSignature.Verify(temporary, manifest.signerThumbprint);
             string parent = Path.GetDirectoryName(target);
             string tombstone = Path.Combine(parent, ".QDevBot Desktop.uninstalling-" + Guid.NewGuid().ToString("N"));
             Log("uninstall: moving install root to tombstone");

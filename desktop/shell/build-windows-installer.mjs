@@ -157,23 +157,29 @@ export function createWindowsInstallerManifest(options = {}) {
     throw new Error("Windows package manifest does not attest the supplied application bytes.");
   }
   const signing = packageManifest.authenticode;
-  const signerThumbprint = signing?.certificate?.thumbprint;
-  if (
-    signing?.schemaVersion !== 1
-    || signing.status !== "verified"
-    || !SHA1.test(signerThumbprint ?? "")
-    || signing.digestAlgorithm !== "sha256"
-    || signing.timestampProtocol !== "rfc3161"
-  ) throw new Error("Windows installer creation requires verified SHA-256 Authenticode package evidence.");
-  let timestampUrl;
-  try {
-    timestampUrl = new URL(signing.timestampUrl);
-  } catch {
-    throw new Error("Windows package Authenticode timestamp evidence is invalid.");
+  const signed = signing?.schemaVersion === 1
+    && signing.status === "verified"
+    && SHA1.test(signing.certificate?.thumbprint ?? "")
+    && signing.digestAlgorithm === "sha256"
+    && signing.timestampProtocol === "rfc3161";
+  const unsigned = signing?.schemaVersion === 1
+    && signing.status === "unsigned"
+    && JSON.stringify(Object.keys(signing).sort()) === JSON.stringify(["schemaVersion", "status"]);
+  if (!signed && !unsigned) {
+    throw new Error("Windows package Authenticode evidence must be exactly verified or explicitly unsigned.");
   }
-  if (!["http:", "https:"].includes(timestampUrl.protocol) || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
-    throw new Error("Windows package Authenticode timestamp evidence is invalid.");
+  if (signed) {
+    let timestampUrl;
+    try {
+      timestampUrl = new URL(signing.timestampUrl);
+    } catch {
+      throw new Error("Windows package Authenticode timestamp evidence is invalid.");
+    }
+    if (!["http:", "https:"].includes(timestampUrl.protocol) || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
+      throw new Error("Windows package Authenticode timestamp evidence is invalid.");
+    }
   }
+  const signerThumbprint = signed ? signing.certificate.thumbprint : null;
 
   const product = exactProduct(appPath);
   verifyWindowsSandboxHostAttestation(join(appPath, ...WINDOWS_SANDBOX_HOST_RELATIVE));
@@ -182,10 +188,10 @@ export function createWindowsInstallerManifest(options = {}) {
   const applicationPeHashes = payload.applicationEntries
     .filter((entry) => PE_EXTENSION.test(entry.path))
     .map((entry) => [entry.path, entry.sha256]);
-  if (
+  if (signed && (
     signing.signedFileCount !== applicationPeHashes.length
     || signing.signedFilesSha256 !== sha256Text(JSON.stringify(applicationPeHashes))
-  ) throw new Error("Windows package Authenticode evidence does not cover the exact PE payload.");
+  )) throw new Error("Windows package Authenticode evidence does not cover the exact PE payload.");
 
   const applicationExecutable = `${applicationDirectory}/${product.nameLong}.exe`;
   const executableEntry = payload.files.find((entry) => entry.path === applicationExecutable);
@@ -205,6 +211,7 @@ export function createWindowsInstallerManifest(options = {}) {
     filesSha256,
     fileCount: payload.files.length,
     totalBytes: payload.totalBytes,
+    authenticodeStatus: signing.status,
     signerThumbprint,
     appUserModelId: product.win32AppUserModelId,
     urlProtocol: product.urlProtocol,
@@ -297,19 +304,22 @@ export function buildWindowsInstaller(options = {}) {
   log(`creating manifest from ${appPath}`);
   const manifest = createWindowsInstallerManifest({ appPath, packageManifestPath });
   log(`manifest covers ${manifest.fileCount} files and ${manifest.totalBytes} bytes`);
-  log("verifying live Authenticode signatures");
-  const verifiedApplicationSignatures = verifyWindowsApplicationSignatures(
-    appPath,
-    manifest.signerThumbprint,
-    { environment: options.authenticodeEnvironment ?? process.env },
-  );
-  if (
-    verifiedApplicationSignatures.signedFileCount !== manifest.files.filter((entry) => entry.pe).length
-    || verifiedApplicationSignatures.signedFilesSha256
-      !== sha256Text(JSON.stringify(manifest.files
-        .filter((entry) => entry.pe)
-        .map((entry) => [entry.path.slice(`${manifest.applicationDirectory}/`.length), entry.sha256])))
-  ) throw new Error("Live Authenticode verification did not cover the exact installer application payload.");
+  const requiresAuthenticode = manifest.authenticodeStatus === "verified";
+  if (requiresAuthenticode) {
+    log("verifying live Authenticode signatures");
+    const verifiedApplicationSignatures = verifyWindowsApplicationSignatures(
+      appPath,
+      manifest.signerThumbprint,
+      { environment: options.authenticodeEnvironment ?? process.env },
+    );
+    if (
+      verifiedApplicationSignatures.signedFileCount !== manifest.files.filter((entry) => entry.pe).length
+      || verifiedApplicationSignatures.signedFilesSha256
+        !== sha256Text(JSON.stringify(manifest.files
+          .filter((entry) => entry.pe)
+          .map((entry) => [entry.path.slice(`${manifest.applicationDirectory}/`.length), entry.sha256])))
+    ) throw new Error("Live Authenticode verification did not cover the exact installer application payload.");
+  }
 
   mkdirSync(cacheDir, { recursive: true });
   const stagePath = join(cacheDir, `.windows-installer-stage-${randomUUID()}`);
@@ -338,17 +348,20 @@ export function buildWindowsInstaller(options = {}) {
       INSTALLER_SOURCE,
     ], { stdio: ["ignore", "pipe", "pipe"], timeout: 2 * 60_000 });
 
-    log("signing native installer");
-    const signing = signWindowsExecutable(installerPath, {
-      environment: options.authenticodeEnvironment ?? process.env,
-    });
-    if (signing.certificate.thumbprint !== manifest.signerThumbprint) {
-      throw new Error("Windows installer signer does not match the packaged application signer.");
+    let signatureVerification = { schemaVersion: 1, status: "not-required" };
+    if (requiresAuthenticode) {
+      log("signing native installer");
+      const signing = signWindowsExecutable(installerPath, {
+        environment: options.authenticodeEnvironment ?? process.env,
+      });
+      if (signing.certificate.thumbprint !== manifest.signerThumbprint) {
+        throw new Error("Windows installer signer does not match the packaged application signer.");
+      }
+      log("verifying native installer signature");
+      signatureVerification = verifyWindowsExecutableSignature(installerPath, manifest.signerThumbprint, {
+        environment: options.authenticodeEnvironment ?? process.env,
+      });
     }
-    log("verifying native installer signature");
-    const signatureVerification = verifyWindowsExecutableSignature(installerPath, manifest.signerThumbprint, {
-      environment: options.authenticodeEnvironment ?? process.env,
-    });
     log("writing distribution manifest");
     const distribution = {
       schemaVersion: 1,
@@ -359,6 +372,7 @@ export function buildWindowsInstaller(options = {}) {
       installerManifestSha256: sha256File(manifestPath),
       payloadDirectory: "payload",
       payloadFilesSha256: manifest.filesSha256,
+      authenticodeStatus: manifest.authenticodeStatus,
       signerThumbprint: manifest.signerThumbprint,
       signatureVerification,
     };
@@ -384,7 +398,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     const result = buildWindowsInstaller();
     console.log(`[build-windows-installer] installer: ${result.installerPath}`);
     console.log(`[build-windows-installer] manifest:  ${result.manifestPath}`);
-    console.log(`[build-windows-installer] signer:    ${result.manifest.signerThumbprint}`);
+    console.log(`[build-windows-installer] signing:   ${result.manifest.authenticodeStatus}`);
   } catch (error) {
     console.error(`[build-windows-installer] FAILED: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

@@ -56,9 +56,10 @@ npm run desktop:package:windows:signed
 configured certificate, Windows SDK SignTool, and timestamp URL before the
 expensive package build starts.
 
-This local certificate is only for local development and release-path testing.
-Public releases still require a CA-issued Authenticode certificate supplied
-through the release runner secrets.
+Authenticode is optional and is not a release gate. This local certificate and
+the signed-package command remain available for environments that choose to
+publish signed binaries, but the standard Windows installer and L4-L7 workflow
+do not require a certificate, private key, or timestamp service.
 
 Useful options:
 

@@ -265,30 +265,34 @@ export function verifyPackageEvidence({
   let windowsInstallation = null;
   if (packagePlatform === "win32") {
     const signing = manifest.authenticode;
-    const signerThumbprint = signing?.certificate?.thumbprint;
-    if (
-      signing?.schemaVersion !== 1
-      || signing.status !== "verified"
-      || signing.digestAlgorithm !== "sha256"
-      || signing.timestampProtocol !== "rfc3161"
-      || !SHA1.test(signerThumbprint ?? "")
-    ) fail("Windows package has no verified SHA-256 RFC3161 Authenticode evidence");
-    let timestampUrl;
-    try {
-      timestampUrl = new URL(signing.timestampUrl);
-    } catch {
-      fail("Windows package Authenticode timestamp evidence is invalid");
-    }
-    if (!["http:", "https:"].includes(timestampUrl.protocol) || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
-      fail("Windows package Authenticode timestamp evidence is invalid");
-    }
     const peHashes = treeEntries(app, { rejectSymlinks: true })
       .filter((entry) => "sha256" in entry && /\.(?:exe|dll|node)$/i.test(entry.path))
       .map((entry) => [entry.path, entry.sha256]);
-    if (
-      signing.signedFileCount !== peHashes.length
-      || signing.signedFilesSha256 !== sha256Text(JSON.stringify(peHashes))
-    ) fail("Windows Authenticode evidence does not cover the exact packaged PE inventory");
+    const signed = signing?.schemaVersion === 1
+      && signing.status === "verified"
+      && signing.digestAlgorithm === "sha256"
+      && signing.timestampProtocol === "rfc3161"
+      && SHA1.test(signing.certificate?.thumbprint ?? "");
+    const unsigned = signing?.schemaVersion === 1
+      && signing.status === "unsigned"
+      && JSON.stringify(Object.keys(signing).sort()) === JSON.stringify(["schemaVersion", "status"]);
+    if (!signed && !unsigned) fail("Windows package Authenticode evidence must be exactly verified or explicitly unsigned");
+    const signerThumbprint = signed ? signing.certificate.thumbprint : null;
+    if (signed) {
+      let timestampUrl;
+      try {
+        timestampUrl = new URL(signing.timestampUrl);
+      } catch {
+        fail("Windows package Authenticode timestamp evidence is invalid");
+      }
+      if (!["http:", "https:"].includes(timestampUrl.protocol) || timestampUrl.username || timestampUrl.password || timestampUrl.hash) {
+        fail("Windows package Authenticode timestamp evidence is invalid");
+      }
+      if (
+        signing.signedFileCount !== peHashes.length
+        || signing.signedFilesSha256 !== sha256Text(JSON.stringify(peHashes))
+      ) fail("Windows Authenticode evidence does not cover the exact packaged PE inventory");
+    }
     const sandboxHostAttestation = verifyWindowsSandboxHostAttestation(join(appRoot, ...WINDOWS_SANDBOX_HOST_RELATIVE));
 
     const installRoot = realDirectory(dirname(app), "installed Windows application root");
@@ -304,34 +308,46 @@ export function verifyPackageEvidence({
       || state.packageManifestFile !== basename(manifestFile)
       || state.packageManifestSha256 !== sha256File(manifestFile)
       || !SHA256.test(state.installerManifestSha256 ?? "")
+      || state.authenticodeStatus !== signing.status
       || state.signerThumbprint !== signerThumbprint
       || state.urlProtocol !== "qdevbot-desktop"
       || state.appUserModelId !== "QDevBot.Desktop"
     ) fail("Windows installation state does not bind the installed package and shell identity");
 
     const verifySignatures = windowsSignatureVerifier ?? ((input) => {
-      const application = verifyWindowsApplicationSignatures(input.appPath, input.signerThumbprint);
-      const installer = verifyWindowsExecutableSignature(input.uninstaller, input.signerThumbprint);
       execFileSync(input.uninstaller, ["--verify-installed"], {
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 5 * 60_000,
       });
+      if (input.authenticodeStatus === "unsigned") {
+        return { status: "not-required", nativeInstalledState: true };
+      }
+      const application = verifyWindowsApplicationSignatures(input.appPath, input.signerThumbprint);
+      const installer = verifyWindowsExecutableSignature(input.uninstaller, input.signerThumbprint);
       return { status: "verified", application, installer, nativeInstalledState: true };
     });
-    const signatureEvidence = verifySignatures({ appPath: app, uninstaller, signerThumbprint });
-    if (
-      signatureEvidence?.status !== "verified"
+    const signatureEvidence = verifySignatures({ appPath: app, uninstaller, authenticodeStatus: signing.status, signerThumbprint });
+    if (signatureEvidence?.nativeInstalledState !== true) {
+      fail("live Windows installer and installed shell registration were not verified");
+    }
+    if (signed && (
+      signatureEvidence.status !== "verified"
       || signatureEvidence.application?.signedFileCount !== peHashes.length
       || signatureEvidence.application?.signedFilesSha256 !== signing.signedFilesSha256
       || signatureEvidence.application?.signerThumbprint !== signerThumbprint
       || signatureEvidence.installer?.signedFileCount !== 1
       || signatureEvidence.installer?.signerThumbprint !== signerThumbprint
-      || signatureEvidence.nativeInstalledState !== true
-    ) fail("live Windows installer, package signatures, or installed shell registration were not verified");
+    )) fail("live Windows package signatures were not verified");
+    if (unsigned && (
+      signatureEvidence.status !== "not-required"
+      || signatureEvidence.application !== undefined
+      || signatureEvidence.installer !== undefined
+    )) fail("unsigned Windows package evidence must not claim verified signatures");
     windowsInstallation = {
       statePath,
       stateSha256: sha256File(statePath),
       uninstaller,
+      authenticodeStatus: signing.status,
       signerThumbprint,
       sandboxHostAttestation,
       signatureEvidence,

@@ -187,6 +187,7 @@ describe("Windows Authenticode release signing", () => {
       packageManifestFile: "PACKAGE-windows-x64.json",
       packageManifestSha256: sha256File(item.packageManifestPath),
       applicationSha256: sha256Tree(item.appPath),
+      authenticodeStatus: "verified",
       signerThumbprint: "A".repeat(40),
       appUserModelId: "QDevBot.Desktop",
       urlProtocol: "qdevbot-desktop",
@@ -207,10 +208,20 @@ describe("Windows Authenticode release signing", () => {
     });
   });
 
-  it("refuses unsigned, stale, extra, tampered, and linked installer payloads", () => {
+  it("accepts explicitly unsigned packages while refusing ambiguous, extra, tampered, and linked payloads", () => {
     const unsigned = installerFixture();
     write(unsigned.packageManifestPath, `${JSON.stringify({ ...unsigned.packageManifest, authenticode: { schemaVersion: 1, status: "unsigned" } })}\n`);
-    expect(() => createWindowsInstallerManifest(unsigned)).toThrow(/requires verified.*Authenticode/i);
+    expect(createWindowsInstallerManifest(unsigned)).toMatchObject({
+      authenticodeStatus: "unsigned",
+      signerThumbprint: null,
+    });
+
+    const ambiguous = installerFixture();
+    write(ambiguous.packageManifestPath, `${JSON.stringify({
+      ...ambiguous.packageManifest,
+      authenticode: { schemaVersion: 1, status: "unsigned", certificate: { thumbprint: "A".repeat(40) } },
+    })}\n`);
+    expect(() => createWindowsInstallerManifest(ambiguous)).toThrow(/exactly verified or explicitly unsigned/i);
 
     const item = installerFixture();
     const manifest = createWindowsInstallerManifest(item);
@@ -267,7 +278,7 @@ describe("Windows Authenticode release signing", () => {
     expect(source).not.toContain('Environment.SpecialFolder.UserProfile');
   });
 
-  it("does not allow an unsigned or cross-platform installer build to begin", () => {
+  it("does not allow a cross-platform or cross-architecture installer build to begin", () => {
     expect(() => buildWindowsInstaller({ platform: "darwin", arch: "x64" })).toThrow(/requires Windows/i);
     expect(() => buildWindowsInstaller({ platform: "win32", arch: "arm64" })).toThrow(/supports x64 only/i);
   });
