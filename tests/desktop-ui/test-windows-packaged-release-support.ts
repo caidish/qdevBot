@@ -135,6 +135,9 @@ describe("Windows packaged release evidence helpers", () => {
     expect(fixture).toContain("windowsProcessTable()");
     expect(fixture).toContain('Database from "better-sqlite3"');
     expect(fixture.indexOf("await app.close()")).toBeLessThan(fixture.indexOf("await stopPreparedSupervisor("));
+    expect(fixture).toContain("snapshotWindowsProtocolRegistration(codeossHome)");
+    expect(fixture).toContain("restoreWindowsProtocolRegistration(protocolRegistration)");
+    expect(fixture.indexOf("await stopPreparedSupervisor(")).toBeLessThan(fixture.indexOf("restoreWindowsProtocolRegistration(protocolRegistration)"));
     expect(unitFixture).toContain('client && process.platform !== "win32"');
     expect(workbenchFixture).toContain('process.platform === "win32" ? "Control" : "Meta"');
     expect(workbenchFixture).toContain('import { suiteEnvironment } from "../desktop/suite-python.js"');

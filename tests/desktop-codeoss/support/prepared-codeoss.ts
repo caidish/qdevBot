@@ -66,6 +66,38 @@ type Fixtures = {
   codeossWindow: Page;
 };
 
+type WindowsProtocolRegistrationSnapshot = {
+  backupPath: string;
+  existed: boolean;
+};
+
+const WINDOWS_PROTOCOL_REGISTRY_KEY = String.raw`HKCU\Software\Classes\qdevbot-desktop`;
+
+function runRegistryCommand(args: string[], acceptedStatuses: number[]): ReturnType<typeof spawnSync> {
+  const result = spawnSync("reg.exe", args, { encoding: "utf8", windowsHide: true });
+  if (result.error || result.status === null || !acceptedStatuses.includes(result.status)) {
+    throw new Error(`Windows protocol registry command failed: reg.exe ${args[0]} (${String(result.status)})`, {
+      cause: result.error,
+    });
+  }
+  return result;
+}
+
+function snapshotWindowsProtocolRegistration(home: string): WindowsProtocolRegistrationSnapshot | null {
+  if (process.platform !== "win32") return null;
+  const backupPath = join(home, "qdevbot-protocol-registration.reg");
+  const query = runRegistryCommand(["query", WINDOWS_PROTOCOL_REGISTRY_KEY], [0, 1]);
+  const existed = query.status === 0;
+  if (existed) runRegistryCommand(["export", WINDOWS_PROTOCOL_REGISTRY_KEY, backupPath, "/y"], [0]);
+  return { backupPath, existed };
+}
+
+function restoreWindowsProtocolRegistration(snapshot: WindowsProtocolRegistrationSnapshot | null): void {
+  if (!snapshot) return;
+  runRegistryCommand(["delete", WINDOWS_PROTOCOL_REGISTRY_KEY, "/f"], [0, 1]);
+  if (snapshot.existed) runRegistryCommand(["import", snapshot.backupPath], [0]);
+}
+
 function repositoryRoot(): string {
   return resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 }
@@ -403,32 +435,34 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   }, { scope: "worker" }],
   codeossApp: [async ({ preparedTree, codeossHome }, use) => {
     const diagnostics: string[] = [];
-    const app = await electron.launch({
-      executablePath: electronExecutable(preparedTree),
-      args: [
-        preparedTree,
-        `--user-data-dir=${join(codeossHome, "user-data")}`,
-        "--disable-updates",
-      ],
-      env: preparedEnvironment(preparedTree, codeossHome),
-    });
-    const observedPages = new WeakSet<Page>();
-    const observePage = (page: Page): void => {
-      if (observedPages.has(page)) return;
-      observedPages.add(page);
-      page.on("pageerror", (error) => diagnostics.push(`[pageerror] ${error.stack ?? error.message}`));
-      page.on("console", (message) => {
-        if (message.type() === "error" || message.type() === "warning") {
-          diagnostics.push(`[console:${message.type()}] ${message.text()}`);
-        }
-      });
-      page.on("crash", () => diagnostics.push(`[page-crash] ${page.url()}`));
-    };
-    app.on("window", observePage);
-    for (const page of app.windows()) observePage(page);
-    app.process().stderr?.on("data", (chunk: Buffer) => diagnostics.push(`[stderr] ${chunk.toString("utf8").trimEnd()}`));
-    app.process().stdout?.on("data", (chunk: Buffer) => diagnostics.push(`[stdout] ${chunk.toString("utf8").trimEnd()}`));
+    const protocolRegistration = snapshotWindowsProtocolRegistration(codeossHome);
+    let app: ElectronApplication | undefined;
     try {
+      app = await electron.launch({
+        executablePath: electronExecutable(preparedTree),
+        args: [
+          preparedTree,
+          `--user-data-dir=${join(codeossHome, "user-data")}`,
+          "--disable-updates",
+        ],
+        env: preparedEnvironment(preparedTree, codeossHome),
+      });
+      const observedPages = new WeakSet<Page>();
+      const observePage = (page: Page): void => {
+        if (observedPages.has(page)) return;
+        observedPages.add(page);
+        page.on("pageerror", (error) => diagnostics.push(`[pageerror] ${error.stack ?? error.message}`));
+        page.on("console", (message) => {
+          if (message.type() === "error" || message.type() === "warning") {
+            diagnostics.push(`[console:${message.type()}] ${message.text()}`);
+          }
+        });
+        page.on("crash", () => diagnostics.push(`[page-crash] ${page.url()}`));
+      };
+      app.on("window", observePage);
+      for (const page of app.windows()) observePage(page);
+      app.process().stderr?.on("data", (chunk: Buffer) => diagnostics.push(`[stderr] ${chunk.toString("utf8").trimEnd()}`));
+      app.process().stdout?.on("data", (chunk: Buffer) => diagnostics.push(`[stdout] ${chunk.toString("utf8").trimEnd()}`));
       try {
         await app.firstWindow();
       } catch (error) {
@@ -453,9 +487,15 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
       await use(app);
     } finally {
-      await closePreparedApplication(app);
-      archivePreparedDiagnostics(codeossHome, diagnostics);
-      await stopPreparedSupervisor(preparedTree, codeossHome);
+      try {
+        if (app) {
+          await closePreparedApplication(app);
+          archivePreparedDiagnostics(codeossHome, diagnostics);
+          await stopPreparedSupervisor(preparedTree, codeossHome);
+        }
+      } finally {
+        restoreWindowsProtocolRegistration(protocolRegistration);
+      }
     }
   }, { scope: "worker" }],
   codeossWindow: async ({ codeossApp }, use) => {
