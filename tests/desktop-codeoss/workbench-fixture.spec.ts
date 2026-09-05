@@ -398,8 +398,10 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     const slot = root.locator(PRIMARY_MOUNT_SELECTOR);
     const frameElement = root.locator(PRIMARY_FRAME_SELECTOR);
     await expect(slot).toHaveCount(1);
+    // A cold Windows pipe-helper attestation can consume most of the normal
+    // startup budget under Defender load; the oracle still requires the real frame.
+    await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 180_000 });
     await expect(frameElement).toHaveCount(1);
-    await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
     const slotId = await slot.getAttribute("id");
     expect(slotId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
     expect(slotId).toBe(await frameElement.getAttribute("name"));
@@ -645,7 +647,6 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "terminal");
     const input = codeossWindow.locator(".monaco-workbench .terminal-outer-container .xterm textarea");
     await expect(input).toBeFocused();
-    await input.click();
     const firstEvidence = join(codeossHome, "terminal-first.txt");
     if (process.platform === "win32") {
       await input.pressSequentially(`set "QDB_FIXTURE_PTY=preserved" && (echo %CD%& if defined QDEVBOT_CAPABILITY (echo set) else (echo unset)& if defined PYTHONPATH (echo set) else (echo unset)) > ${windowsCmdLiteral(firstEvidence)}`);
@@ -666,7 +667,6 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     await codeossWindow.locator("[data-qdevbot-advanced-terminal]").click();
     await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-state", "terminal");
     await expect(input).toBeFocused();
-    await input.click();
     const secondEvidence = join(codeossHome, "terminal-second.txt");
     await input.pressSequentially(process.platform === "win32"
       ? `<nul set /p "=%QDB_FIXTURE_PTY%" > ${windowsCmdLiteral(secondEvidence)}`

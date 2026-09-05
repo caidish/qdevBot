@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { _electron as electron, expect, test as base, type ElectronApplication, type Page } from "@playwright/test";
@@ -161,6 +161,23 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
+async function closePreparedApplication(app: ElectronApplication): Promise<void> {
+  let pid: number | undefined;
+  try {
+    pid = app.process()?.pid;
+  } catch {
+    // Playwright clears its process handle when Electron exits before teardown.
+  }
+  let closed = false;
+  await Promise.race([
+    app.close().then(() => { closed = true; }).catch(() => undefined),
+    sleep(15_000),
+  ]);
+  if (closed || !pid || !processExists(pid)) return;
+  process.kill(pid, "SIGKILL");
+  for (let attempt = 0; attempt < 40 && processExists(pid); attempt += 1) await sleep(50);
+}
+
 async function stopPreparedHomeProcesses(home: string): Promise<void> {
   if (process.platform !== "win32") return;
   const homeMarker = home.toLowerCase();
@@ -194,6 +211,20 @@ async function removePreparedHome(home: string): Promise<void> {
     }
   }
   throw lastError;
+}
+
+function archivePreparedDiagnostics(home: string, diagnostics: string[]): void {
+  const artifactDirectory = process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY;
+  if (!artifactDirectory) return;
+  const archive = join(artifactDirectory, `codeoss-user-logs-${home.split(/[\\/]/).at(-1) ?? "unknown"}`);
+  try {
+    mkdirSync(archive, { recursive: true, mode: 0o700 });
+    const logs = join(home, "user-data", "logs");
+    if (existsSync(logs)) cpSync(logs, join(archive, "logs"), { recursive: true, force: true });
+    writeFileSync(join(archive, "renderer-and-process.log"), `${diagnostics.join("\n")}\n`, { mode: 0o600 });
+  } catch (error) {
+    diagnostics.push(`[diagnostic-archive-error] ${String((error as Error).message ?? error)}`);
+  }
 }
 
 export function killPreparedExtensionHost(app: ElectronApplication): number {
@@ -360,6 +391,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   codeossHome: [async ({}, use) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-codeoss-fixture-")));
     mkdirSync(join(home, "tmp"), { mode: 0o700 });
+    // Windows Shell resolves the Desktop known folder from USERPROFILE. Keep
+    // that isolated target valid so jump-list refresh cannot open a modal.
+    if (process.platform === "win32") mkdirSync(join(home, "Desktop"), { mode: 0o700 });
     seedPreparedRestoreAndArgvCorpus(home);
     try {
       await use(home);
@@ -368,6 +402,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     }
   }, { scope: "worker" }],
   codeossApp: [async ({ preparedTree, codeossHome }, use) => {
+    const diagnostics: string[] = [];
     const app = await electron.launch({
       executablePath: electronExecutable(preparedTree),
       args: [
@@ -377,27 +412,49 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       ],
       env: preparedEnvironment(preparedTree, codeossHome),
     });
+    const observedPages = new WeakSet<Page>();
+    const observePage = (page: Page): void => {
+      if (observedPages.has(page)) return;
+      observedPages.add(page);
+      page.on("pageerror", (error) => diagnostics.push(`[pageerror] ${error.stack ?? error.message}`));
+      page.on("console", (message) => {
+        if (message.type() === "error" || message.type() === "warning") {
+          diagnostics.push(`[console:${message.type()}] ${message.text()}`);
+        }
+      });
+      page.on("crash", () => diagnostics.push(`[page-crash] ${page.url()}`));
+    };
+    app.on("window", observePage);
+    for (const page of app.windows()) observePage(page);
+    app.process().stderr?.on("data", (chunk: Buffer) => diagnostics.push(`[stderr] ${chunk.toString("utf8").trimEnd()}`));
+    app.process().stdout?.on("data", (chunk: Buffer) => diagnostics.push(`[stdout] ${chunk.toString("utf8").trimEnd()}`));
     try {
       try {
         await app.firstWindow();
       } catch (error) {
-        const diagnostics = await app.evaluate(({ app, BrowserWindow, webContents }) => ({
-          appPath: app.getAppPath(),
-          ready: app.isReady(),
-          windows: BrowserWindow.getAllWindows().map((window) => ({
-            destroyed: window.isDestroyed(),
-            visible: window.isVisible(),
-            url: window.webContents.getURL(),
-          })),
-          webContents: webContents.getAllWebContents().map((contents) => ({ type: contents.getType(), url: contents.getURL() })),
-          argv: process.argv,
-        }));
-        throw new Error(`Prepared Code OSS created no Playwright window: ${JSON.stringify(diagnostics)}`, { cause: error });
+        let diagnostics: unknown;
+        try {
+          diagnostics = await app.evaluate(({ app, BrowserWindow, webContents }) => ({
+            appPath: app.getAppPath(),
+            ready: app.isReady(),
+            windows: BrowserWindow.getAllWindows().map((window) => ({
+              destroyed: window.isDestroyed(),
+              visible: window.isVisible(),
+              url: window.webContents.getURL(),
+            })),
+            webContents: webContents.getAllWebContents().map((contents) => ({ type: contents.getType(), url: contents.getURL() })),
+            argv: process.argv,
+          }));
+        } catch (diagnosticError) {
+          diagnostics = { unavailable: String(diagnosticError) };
+        }
+        throw new Error(`Prepared Code OSS created no Playwright window: ${JSON.stringify(diagnostics)}; startup=${String(error)}`, { cause: error });
       }
       expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
       await use(app);
     } finally {
-      await app.close().catch(() => undefined);
+      await closePreparedApplication(app);
+      archivePreparedDiagnostics(codeossHome, diagnostics);
       await stopPreparedSupervisor(preparedTree, codeossHome);
     }
   }, { scope: "worker" }],

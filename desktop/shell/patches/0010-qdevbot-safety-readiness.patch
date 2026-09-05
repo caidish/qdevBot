@@ -32,7 +32,7 @@
  			await request('experiment.emergencyStop', target);
  			return refresh();
  		},
-@@ -145,12 +147,13 @@
+@@ -145,12 +147,18 @@
  		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
  		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
  	};
@@ -44,9 +44,15 @@
  	};
 +	render({ state: 'checking', projectId: null, experimentId: null });
  	const refresh = async (): Promise<void> => {
- 		try { render(await client.refresh()); } catch { render({ state: 'degraded', projectId: null, experimentId: null }); }
+-		try { render(await client.refresh()); } catch { render({ state: 'degraded', projectId: null, experimentId: null }); }
++		const retryDelays = [0, 250, 1_000];
++		for (const retryDelay of retryDelays) {
++			if (retryDelay > 0) await new Promise(resolve => setTimeout(resolve, retryDelay));
++			try { render(await client.refresh()); return; } catch { /* Retry transient supervisor reconnect failures. */ }
++		}
++		render({ state: 'degraded', projectId: null, experimentId: null });
  	};
-@@ -185,20 +188,24 @@
+@@ -185,20 +193,24 @@
  	stopDialog.addEventListener('close', () => {
  		activeDialog = null;
  		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);

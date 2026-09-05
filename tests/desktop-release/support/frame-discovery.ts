@@ -94,6 +94,21 @@ export async function discoverPrimaryWorkbenchFrame(
     if (Date.now() >= deadline) break;
     await pause(Math.min(pollInterval(options), Math.max(0, deadline - Date.now())));
   } while (Date.now() <= deadline);
+  try {
+    const host = page.locator(PRIMARY_ROOT_SELECTOR);
+    if (await host.count() === 1) {
+      const state = await host.getAttribute("data-qdevbot-state");
+      const bridge = await host.getAttribute("data-qdevbot-bridge-state");
+      const safetyChrome = await host.locator("[data-qdevbot-safety-chrome]").count();
+      const stockWorkbench = page.locator(".monaco-workbench");
+      const stockCount = await stockWorkbench.count();
+      const stockDisplay = stockCount === 1 ? await stockWorkbench.getAttribute("style") : null;
+      const fatal = (await host.locator("[data-qdevbot-fatal]").allTextContents()).join(" ").trim().slice(0, 500);
+      diagnostic += `; host state=${state ?? "unset"}; bridge state=${bridge ?? "unset"}; safety chrome=${safetyChrome}; stock workbench=${stockCount}; stock style=${stockDisplay ?? "unset"}${fatal ? `; fatal=${fatal}` : ""}`;
+    }
+  } catch {
+    // Preserve the last structural diagnostic if the page closed at timeout.
+  }
   throw new Error(`QDevBot body-level primary Workbench frame not found: ${diagnostic}`);
 }
 
