@@ -17,6 +17,7 @@ import {
 } from "./release-gate-lib.mjs";
 import { validateGlobalOracleTitleBindings, validateReleaseRegistry } from "./registry-lib.mjs";
 import { verifyDisposableGuiSession } from "./disposable-session.mjs";
+import { isolateSourceSuiteEnvironment } from "./suite-environment.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -27,6 +28,42 @@ function write(path, value, mode) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, value, { encoding: "utf8", ...(mode ? { mode } : {}) });
 }
+
+test("source release suites use isolated home, state, app-data, and temporary paths", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-release-environment-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const inherited = {
+    HOME: "/real/home",
+    USERPROFILE: "C:\\Users\\real",
+    APPDATA: "C:\\Users\\real\\AppData\\Roaming",
+    LOCALAPPDATA: "C:\\Users\\real\\AppData\\Local",
+    TEMP: "C:\\Users\\real\\AppData\\Local\\Temp",
+    PATH: "fixture-path",
+  };
+  const source = isolateSourceSuiteEnvironment({
+    environment: inherited,
+    suite: { id: "integration", packageRequired: false },
+    stateRoot: root,
+    platform: "win32",
+  });
+  const profile = resolve(root, "integration", "profile");
+  assert.equal(source.HOME, profile);
+  assert.equal(source.USERPROFILE, profile);
+  assert.equal(source.QDEVBOT_HOME, join(profile, ".qdevbot"));
+  assert.equal(source.APPDATA, join(profile, "AppData", "Roaming"));
+  assert.equal(source.LOCALAPPDATA, join(profile, "AppData", "Local"));
+  assert.equal(source.TEMP, join(profile, "tmp"));
+  assert.equal(source.TMP, join(profile, "tmp"));
+  assert.equal(source.PATH, inherited.PATH);
+
+  const packaged = isolateSourceSuiteEnvironment({
+    environment: inherited,
+    suite: { id: "native-package", packageRequired: true },
+    stateRoot: root,
+    platform: "win32",
+  });
+  assert.deepEqual(packaged, inherited);
+});
 
 function packageFixture(t, packagePlatform = "darwin") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-package-evidence-")));

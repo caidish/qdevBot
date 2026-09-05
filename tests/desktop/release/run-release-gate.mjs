@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +18,7 @@ import {
 import { verifyDisposableGuiSession } from "./disposable-session.mjs";
 import { verifyObservedProcessTree, verifyPackageEvidence } from "./package-evidence.mjs";
 import { CREDENTIAL_NAME, LEVELS, readReleaseRegistry } from "./registry-lib.mjs";
+import { isolateSourceSuiteEnvironment } from "./suite-environment.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -161,6 +163,7 @@ const injectionNames = new Set([
   "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "CONDA_PREFIX", "VIRTUAL_ENV",
   "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "ELECTRON_RUN_AS_NODE",
 ]);
+const sourceSuiteStateRoot = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-release-source-")));
 
 function environmentFor(suite, reportPath) {
   const environment = { ...process.env, ...(suite.environment ?? {}) };
@@ -180,7 +183,12 @@ function environmentFor(suite, reportPath) {
     environment[suite.optInEnvironment] = "1";
     for (const name of suite.requiredCredentials) environment[name] = credentialValue(name);
   }
-  return environment;
+  return isolateSourceSuiteEnvironment({
+    environment,
+    suite,
+    stateRoot: sourceSuiteStateRoot,
+    platform: hostPlatform,
+  });
 }
 
 function redact(value, suite) {
@@ -325,11 +333,20 @@ function executeSuite(suite) {
 }
 
 const results = [];
-for (const suite of suites) {
-  process.stdout.write(`[desktop-release] ${suite.level} ${suite.id}\n`);
-  const result = executeSuite(suite);
-  results.push(result);
-  if (!result.passed) break;
+let sourceStateCleanupError = null;
+try {
+  for (const suite of suites) {
+    process.stdout.write(`[desktop-release] ${suite.level} ${suite.id}\n`);
+    const result = executeSuite(suite);
+    results.push(result);
+    if (!result.passed) break;
+  }
+} finally {
+  try {
+    rmSync(sourceSuiteStateRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    sourceStateCleanupError = `isolated source-suite state cleanup failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
 }
 const summary = {
   schemaVersion: 1,
@@ -342,9 +359,10 @@ const summary = {
   packageEvidence: verifiedPackage,
   disposableSessionEvidence: verifiedDisposableSession,
   manualEvidence,
-  errors: manualEvidence?.errors ?? [],
+  errors: [...(manualEvidence?.errors ?? []), ...(sourceStateCleanupError ? [sourceStateCleanupError] : [])],
   results,
-  passed: results.length === suites.length && results.every((result) => result.passed) && (manualEvidence?.errors.length ?? 0) === 0,
+  passed: results.length === suites.length && results.every((result) => result.passed)
+    && (manualEvidence?.errors.length ?? 0) === 0 && sourceStateCleanupError === null,
 };
 writeFileSync(resolve(artifactDirectory, "result.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
 process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
