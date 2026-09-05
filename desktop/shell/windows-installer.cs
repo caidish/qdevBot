@@ -713,17 +713,33 @@ namespace QDevBotInstaller
             }
         }
 
+        private static string ProtocolCommand(string executable)
+        {
+            return Quote(executable) + " \"--open-url\" \"--\" \"%1\"";
+        }
+
+        private static string LegacyProtocolCommand(string executable)
+        {
+            return Quote(executable) + " --open-url -- \"%1\"";
+        }
+
+        private static bool IsOwnedProtocolCommand(string command, string executable)
+        {
+            return String.Equals(command, ProtocolCommand(executable), StringComparison.Ordinal) ||
+                String.Equals(command, LegacyProtocolCommand(executable), StringComparison.Ordinal);
+        }
+
         private static void RegisterProtocol(string root, InstallerManifest manifest)
         {
             string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
-            string command = Quote(executable) + " --open-url -- \"%1\"";
+            string command = ProtocolCommand(executable);
             string keyPath = "Software\\Classes\\" + manifest.urlProtocol;
             using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(keyPath))
             {
                 if (existing != null)
                 {
                     string prior = ReadRegistryString(existing, "shell\\open\\command", null);
-                    if (!String.IsNullOrEmpty(prior) && prior != command)
+                    if (!String.IsNullOrEmpty(prior) && !IsOwnedProtocolCommand(prior, executable))
                         throw new InvalidDataException("The qdevbot-desktop URL protocol is already owned by another command.");
                 }
             }
@@ -768,7 +784,7 @@ namespace QDevBotInstaller
         private static void ValidateRegistration(string root, InstallerManifest manifest)
         {
             string executable = Path.Combine(root, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
-            string command = Quote(executable) + " --open-url -- \"%1\"";
+            string command = ProtocolCommand(executable);
             string keyPath = "Software\\Classes\\" + manifest.urlProtocol;
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey(keyPath))
             {
@@ -849,12 +865,15 @@ namespace QDevBotInstaller
         private static void RemoveRegistration(string target, InstallerManifest manifest)
         {
             string executable = Path.Combine(target, manifest.applicationExecutable.Replace('/', Path.DirectorySeparatorChar));
-            string command = Quote(executable) + " --open-url -- \"%1\"";
             string keyPath = "Software\\Classes\\" + manifest.urlProtocol;
             using (RegistryKey existing = Registry.CurrentUser.OpenSubKey(keyPath))
             {
-                if (existing != null && ReadRegistryString(existing, "shell\\open\\command", null) != command)
-                    throw new InvalidDataException("Refusing to remove a URL protocol registration not owned by this installation.");
+                if (existing != null)
+                {
+                    string prior = ReadRegistryString(existing, "shell\\open\\command", null);
+                    if (!IsOwnedProtocolCommand(prior, executable))
+                        throw new InvalidDataException("Refusing to remove a URL protocol registration not owned by this installation.");
+                }
             }
             Registry.CurrentUser.DeleteSubKeyTree(keyPath, false);
             RemoveShortcut(ProgramsShortcut(manifest), executable, manifest, String.Empty);

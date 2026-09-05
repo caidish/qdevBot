@@ -258,7 +258,9 @@ describe("Windows Authenticode release signing", () => {
     expect(source).toContain('"INSTALL-STATE.json"');
     expect(source).toContain('"Software\\\\Classes\\\\" + manifest.urlProtocol');
     expect(source).toContain('AppUserModelIdKey');
-    expect(source).toContain(String.raw`--open-url -- \"%1\"`);
+    expect(source).toContain(String.raw`return Quote(executable) + " \"--open-url\" \"--\" \"%1\"";`);
+    expect(source).toContain(String.raw`return Quote(executable) + " --open-url -- \"%1\"";`);
+    expect(source).toContain("IsOwnedProtocolCommand(prior, executable)");
     expect(source).toContain('"Uninstall QDevBot Desktop.exe"');
     expect(source).toContain('private const string LongPathPrefix = @"\\\\?\\";');
     expect(source).toContain('AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false)');
