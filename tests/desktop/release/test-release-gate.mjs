@@ -18,6 +18,7 @@ import {
 import { validateGlobalOracleTitleBindings, validateReleaseRegistry } from "./registry-lib.mjs";
 import { verifyDisposableGuiSession } from "./disposable-session.mjs";
 import { isolateSourceSuiteEnvironment } from "./suite-environment.mjs";
+import { observedProcessSnapshot } from "./process-observer-lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -756,4 +757,23 @@ test("Windows process evidence accepts Electron children and a quoted managed Py
     ["codeoss-process-model", "adapter", "jupyterlab"],
   );
   assert.deepEqual(verified.processComponents, ["codeoss-process-model", "adapter", "jupyterlab"]);
+});
+
+test("process observation retains OS-activated package roots outside the runner descendant tree", () => {
+  const rows = [
+    { pid: 11, ppid: 10, uid: null, executable: "node.exe", command: "playwright" },
+    { pid: 21, ppid: 20, uid: null, executable: "QDevBot Desktop.exe", command: "QDevBot Desktop.exe" },
+    { pid: 22, ppid: 21, uid: null, executable: "QDevBot Desktop.exe", command: "QDevBot Desktop.exe --type=renderer" },
+    { pid: 31, ppid: 30, uid: null, executable: "other.exe", command: "other.exe" },
+  ];
+  const snapshot = observedProcessSnapshot(rows, {
+    runnerDescendants: new Set([11]),
+    packageLineage: new Set([21, 22]),
+    packageOwnedPids: new Set([21, 22]),
+    packageRootPids: new Set([21]),
+    uid: undefined,
+  });
+  assert.deepEqual(snapshot.map((row) => row.pid), [11, 21, 22]);
+  assert.deepEqual(snapshot.filter((row) => row.packageOwned).map((row) => row.pid), [21, 22]);
+  assert.deepEqual(snapshot.filter((row) => row.packageExecutableRoot).map((row) => row.pid), [21]);
 });

@@ -3,6 +3,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { observedProcessSnapshot } from "./process-observer-lib.mjs";
 
 const separator = process.argv.indexOf("--");
 if (separator !== 3 || process.argv.length < 5) {
@@ -113,11 +114,13 @@ function sample() {
   for (const pid of packageLineage) observedPackageOwnedPids.add(pid);
   samples.push({
     at: Date.now(),
-    processes: all.filter((row) => descendants.has(row.pid) && (uid === undefined || row.uid === uid)).map((row) => ({
-      ...row,
-      packageOwned: observedPackageOwnedPids.has(row.pid),
-      packageExecutableRoot: observedPackageRootPids.has(row.pid),
-    })),
+    processes: observedProcessSnapshot(all, {
+      runnerDescendants: descendants,
+      packageLineage,
+      packageOwnedPids: observedPackageOwnedPids,
+      packageRootPids: observedPackageRootPids,
+      uid,
+    }),
   });
 }
 
