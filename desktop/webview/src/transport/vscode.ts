@@ -29,9 +29,13 @@ export interface VsCodeTransport extends DesktopTransport {
   onNavigation(listener: (target: "home" | "stations" | "settings") => void): void;
   /** Focus the host-authoritative Stop control without activating it. */
   focusNativeStop(): void;
+  /** Mirror protected navigation into the native window's accessible title. */
+  setNativeNavigationState(state: NativeNavigationState): void;
   /** Host/supervisor connection state changes. */
   onConnectionIssue(listener: (issue: DesktopConnectionIssue) => void): () => void;
 }
+
+export type NativeNavigationState = "clear" | "invalid-link" | "not-found";
 
 export function createVsCodeTransport(): VsCodeTransport {
   const api = getVsCodeApi();
@@ -158,6 +162,9 @@ export function createVsCodeTransport(): VsCodeTransport {
     },
     focusNativeStop() {
       api.postMessage({ channel: "native-stop-focus" });
+    },
+    setNativeNavigationState(state) {
+      api.postMessage({ channel: "native-navigation-state", state });
     },
   };
 }

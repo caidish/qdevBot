@@ -121,7 +121,7 @@ Normal-mode invariants:
 - `.monaco-workbench` is hidden, inert, `aria-hidden`, absent from the
   accessibility tree, and unable to receive focus.
 
-## 3. Pinned Code OSS base and nineteen-patch queue
+## 3. Pinned Code OSS base and twenty-one-patch queue
 
 ### 3.1 Immutable upstream identity
 
@@ -193,7 +193,7 @@ Patch application is fail-closed:
   unexpected modified file fails preparation;
 - every existing modified file has a per-patch preimage and postimage hash;
 - every new file has a final hash;
-- the stamp records the nineteen-entry series, patch hashes, per-file hashes,
+- the stamp records the twenty-one-entry series, patch hashes, per-file hashes,
   product overlay hash, and final prepared-tree hash; and
 - package integrity records the prepared source, compiled primary host,
   main-process safety/notification modules, WebApp, extension, adapter, and
@@ -448,7 +448,7 @@ Planned fast files:
 | ID | Exact oracle |
 |---|---|
 | `WB-PIN-01` | Tag, commit, tarball hash, Electron version, and audited anchor hashes equal section 3. |
-| `WB-PATCH-01` | Series equals the ordered nineteen-patch list; patch application permits zero fuzz/offset and records every pre/post/new-file hash. |
+| `WB-PATCH-01` | Series equals the ordered twenty-one-patch list; patch application permits zero fuzz/offset and records every pre/post/new-file hash. |
 | `WB-PATCH-02` | Tampered preimage, reordered patch, extra modified file, changed overlay, or altered prepared byte invalidates the stamp and fails closed. |
 | `WB-MOUNT-01` | One body-direct primary root and one distinct descendant mount slot are constructed. |
 | `WB-MOUNT-02` | `mountTo` receives only the slot; simulated upstream ID overwrite leaves outer ID/data unchanged and appends one iframe. |
@@ -466,6 +466,7 @@ Planned fast files:
 | `WB-PICK-01` | Picker requests use `IFileDialogService`; cancellation, type filters, canonicalization, symlink escape, root/HOME/private-workspace rejection are deterministic. |
 | `WB-DEEP-01` | URL parser accepts only the registered scheme, allowlisted routes/keys, bounded identifiers, and exact percent-decoding; traversal, credentials, fragments, duplicate ambiguity, and oversized input reject. |
 | `WB-DEEP-SRC-02` | Electron main routes rejected OS URLs only through the payload-free branded safe-state channel. |
+| `WB-DEEP-SRC-03` | Protected navigation maps only fixed, identifier-free states into the native window title and restores the product title when cleared. |
 | `WB-RESTORE-01` | Stock/editor restore is cleared; old serialized `qdevbot.workspace` state migrates to QDevBot state without restoring a tab, placeholder, or editor. |
 | `WB-NOTIFY-01` | Approval/completion/failure/safety events map once to redacted native notifications and activation deep links without iframe/extension dependencies. |
 | `WB-NOTIFY-SRC-01` | Electron main owns the direct supervisor subscription and opens notification activation through the registered URL service. |
@@ -524,7 +525,7 @@ Planned support and spec locations:
 
 | ID | Exact oracle |
 |---|---|
-| `WB-PKG-IDENT-01` | Launch actual packaged executable; bundle ID, product identity, Code OSS commit, six patches, built-in allowlist, module hashes, managed runtime, and WebApp/extension/adapter hashes match the manifest. |
+| `WB-PKG-IDENT-01` | Launch actual packaged executable; bundle ID, product identity, Code OSS commit, twenty-one patches, built-in allowlist, module hashes, managed runtime, and WebApp/extension/adapter hashes match the manifest. |
 | `WB-PKG-DOM-01` | One body-direct primary root, one slot, one genuine internal webview iframe outside Monaco, no QDevBot editor/tab/view/panel, and no duplicate bridge/router. |
 | `WB-PKG-FIRSTFRAME-01` | NSWindow/compositor recording contains zero blank or stock-splash frames before branded skeleton; fatal injection never reveals stock Welcome/editor. |
 | `WB-PKG-STOCK-01` | All prohibited shortcuts, menu inspection, argv corpora, restore corpora, and drag/drop/open-file attempts fail to expose stock UI or open external content. |
@@ -681,8 +682,8 @@ the old architecture.
 | `tests/desktop-ui/test-extension-security.ts` | Replace “production opens workspace panel” with command-only router, no panel/view activation, token, and denial assertions. |
 | `tests/desktop-ui/test-child-bridge.ts` | Replace `WebviewRouter`/multiple-panel/picker ownership cases with Workbench command-router limits/isolation; native picker proof moves to package tests. |
 | `tests/desktop-ui/test-notifications.ts` | Replace attached-Webview fanout as authority with main-process notification mapping/redaction tests. |
-| `tests/desktop-ui/test-shell-prepare.ts` | Enforce the exact nineteen-entry series, real-anchor hashes, zero-fuzz/offset, per-patch preimage, and final/new-file hash failures. Keep the tiny fixture only for prepare mechanics. |
-| `tests/desktop-ui/test-macos-package.ts` | Require primary-host, main safety, background notification, WebApp, extension, adapter, runtime, and nineteen-patch integrity. |
+| `tests/desktop-ui/test-shell-prepare.ts` | Enforce the exact twenty-one-entry series, real-anchor hashes, zero-fuzz/offset, per-patch preimage, and final/new-file hash failures. Keep the tiny fixture only for prepare mechanics. |
+| `tests/desktop-ui/test-macos-package.ts` | Require primary-host, main safety, background notification, WebApp, extension, adapter, runtime, and twenty-one-patch integrity. |
 | `tests/desktop/release/test-native-release-support.ts` | Change frame and support contracts from WebviewPanel/editor ancestry to primary-root/internal-webview ancestry and evidence classes. |
 | `tests/desktop/test-native-app-release-support.ts` | Apply the same primary-host and final-product evidence requirements. |
 | `tests/desktop-release/support/frame-discovery.ts` | Discover one body-level QDevBot internal webview outside Monaco and its nested attested Jupyter frame; reject editor/panel ancestry and Vite pages. |

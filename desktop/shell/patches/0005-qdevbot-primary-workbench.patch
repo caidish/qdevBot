@@ -1,6 +1,6 @@
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -62,6 +62,16 @@
+@@ -62,6 +62,12 @@
  // Code - OSS interprets this as disabling non-built-in extensions. The
  // packaged built-in directory is independently reduced to our allowlist.
  args['disable-extensions'] = true;
@@ -10,17 +10,13 @@
 +args['diff'] = false;
 +args['merge'] = false;
 +args['add'] = false;
-+// Embedded QDevBot content must join the Windows UI Automation tree from its first renderer.
-+if (process.platform === 'win32' && product.applicationName === 'qdevbot-desktop') {
-+	app.commandLine.appendSwitch('force-renderer-accessibility');
-+}
  // Configure static command line arguments
  const argvConfig = configureCommandlineSwitchesSync(args);
  // Enable sandbox globally unless
-@@ -174,5 +180,8 @@
+@@ -174,5 +176,8 @@
  // Load our code once ready
  app.once('ready', function () {
-+	// Expose QDevBot safety and navigation controls to Windows UI Automation from the first frame.
++	// Expose the native QDevBot window and its safety controls to Windows UI Automation.
 +	if (process.platform === 'win32' && product.applicationName === 'qdevbot-desktop') app.setAccessibilitySupportEnabled(true);
 +
  	if (args['trace']) {

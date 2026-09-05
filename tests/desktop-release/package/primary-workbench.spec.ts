@@ -337,7 +337,7 @@ test("WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-
   await documentRoot.dispose();
 });
 
-test("WB-PKG-IDENT-01 attests the twenty-patch host, safety, notification, WebApp, extension, adapter, and runtime", async () => {
+test("WB-PKG-IDENT-01 attests the twenty-one-patch host, safety, notification, WebApp, extension, adapter, and runtime", async () => {
   const appPath = resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!);
   const appRoot = packagedAppRoot(appPath);
   const product = JSON.parse(readFileSync(join(appRoot, "product.json"), "utf8"));
@@ -371,6 +371,7 @@ test("WB-PKG-IDENT-01 attests the twenty-patch host, safety, notification, WebAp
     "0018-qdevbot-zoom-viewport-width.patch",
     "0019-qdevbot-ultracompact-safety-labels.patch",
     "0020-qdevbot-main-supervisor-windows-pipe-proxy.patch",
+    "0021-qdevbot-native-navigation-state.patch",
   ]);
   for (const field of [
     "primaryWorkbenchSha256",

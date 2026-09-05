@@ -724,6 +724,27 @@ describe("primary Workbench executable source architecture", () => {
     expect(literalStrings(host).filter((value) => value === "deep-link-safe-state")).toHaveLength(1);
   });
 
+  it("WB-DEEP-SRC-03 exposes only fixed, identifier-free navigation states in the native window title", () => {
+    const host = sourceFile(hostPath);
+    const source = host.getFullText();
+    const webviewMain = readFileSync(join(repositoryRoot, "desktop/webview/src/app/main.tsx"), "utf8");
+    const webviewTransport = readFileSync(join(repositoryRoot, "desktop/webview/src/transport/vscode.ts"), "utf8");
+    expect(source).toContain("type NativeNavigationState = 'clear' | 'invalid-link' | 'not-found'");
+    expect(source).toContain("if (state !== 'clear' && state !== 'invalid-link' && state !== 'not-found') return;");
+    expect(source).toContain("desiredProductTitle = nativeNavigationTitles[state]");
+    expect(source).toContain("if (document.title !== desiredProductTitle) document.title = desiredProductTitle");
+    expect(source).toContain("clear: productTitle");
+    expect(source).toContain("'invalid-link': `${productTitle} - invalid link - safe state`");
+    expect(source).toContain("'not-found': `${productTitle} - item not found - safe state`");
+    expect(webviewMain).toContain('const state = store.getState().deepLinkSafeState ?? "clear"');
+    expect(webviewMain).toContain("transport.setNativeNavigationState(state)");
+    expect(webviewMain).toContain("store.subscribe(syncNativeNavigationState)");
+    expect(webviewTransport).toContain('api.postMessage({ channel: "native-navigation-state", state })');
+    expect(source).not.toContain("missing-cold-project");
+    expect(source).not.toContain("missing-cold-experiment");
+    expect(source).not.toContain("missing-cold-session");
+  });
+
   it("WB-CSP-SRC-01 emits the exact nonce policy and explicit form-capable content options", () => {
     const host = sourceFile(hostPath);
     const webviewCalls = calls(host, "createWebviewElement");

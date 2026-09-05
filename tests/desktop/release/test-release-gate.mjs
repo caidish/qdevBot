@@ -252,7 +252,7 @@ function fixtureWindowsSignatureEvidence(fixture) {
 test("the checked-in release registry is valid and complete", () => {
   const result = validateReleaseRegistry(registry, repoRoot);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.counts, { requirements: 50, suites: 22, files: 117, oracles: 86 });
+  assert.deepEqual(result.counts, { requirements: 50, suites: 22, files: 117, oracles: 87 });
 });
 
 test("registry validation fails closed on a missing registered file", () => {

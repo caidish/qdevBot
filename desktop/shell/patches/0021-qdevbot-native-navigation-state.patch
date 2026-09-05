@@ -1,0 +1,39 @@
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -37,7 +37,19 @@
+ async function startQdevbotWorkbench(): Promise<void> {
++	type NativeNavigationState = 'clear' | 'invalid-link' | 'not-found';
+ 	const productTitle = 'QDevBot Desktop';
++	const nativeNavigationTitles: Record<NativeNavigationState, string> = {
++		clear: productTitle,
++		'invalid-link': `${productTitle} - invalid link - safe state`,
++		'not-found': `${productTitle} - item not found - safe state`,
++	};
++	let desiredProductTitle = nativeNavigationTitles.clear;
+ 	const enforceProductTitle = (): void => {
+-		if (document.title !== productTitle) document.title = productTitle;
++		if (document.title !== desiredProductTitle) document.title = desiredProductTitle;
++	};
++	const setNativeNavigationState = (state: unknown): void => {
++		if (state !== 'clear' && state !== 'invalid-link' && state !== 'not-found') return;
++		desiredProductTitle = nativeNavigationTitles[state];
++		enforceProductTitle();
+ 	};
+ 	enforceProductTitle();
+ 	new MutationObserver(enforceProductTitle).observe(document.head, { childList: true, characterData: true, subtree: true });
+@@ -390,3 +402,3 @@
+ 			async onMessage(message: unknown, send: (message: unknown) => Promise<boolean>) {
+-				const inbound = message as { channel?: unknown; request?: Record<string, unknown>; nonce?: unknown; title?: unknown; filters?: unknown };
++				const inbound = message as { channel?: unknown; request?: Record<string, unknown>; nonce?: unknown; title?: unknown; filters?: unknown; state?: unknown };
+ 				if (inbound.channel === 'webview-ready') {
+@@ -421,6 +433,10 @@
+ 				if (inbound.channel === 'native-stop-focus') {
+ 					nativeChrome.querySelector<HTMLButtonElement>('[data-qdevbot-native-stop]')?.focus();
+ 					return;
+ 				}
++				if (inbound.channel === 'native-navigation-state') {
++					setNativeNavigationState(inbound.state);
++					return;
++				}
+ 				if (inbound.channel === 'pick-directory' && typeof inbound.nonce === 'string') {
+ 					await send({ channel: 'pick-result', nonce: inbound.nonce, path: await services.pickDirectory(String(inbound.title ?? 'Choose a folder')) });

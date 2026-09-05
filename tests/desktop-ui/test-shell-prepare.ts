@@ -41,6 +41,7 @@ const expectedSeries = [
   "0018-qdevbot-zoom-viewport-width.patch",
   "0019-qdevbot-ultracompact-safety-labels.patch",
   "0020-qdevbot-main-supervisor-windows-pipe-proxy.patch",
+  "0021-qdevbot-native-navigation-state.patch",
 ];
 
 const auditedAnchors = {
@@ -278,7 +279,7 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(readFileSync(prepared, "utf8")).toBe("patched\n");
   });
 
-  test("WB-PATCH-01 uses exactly the ordered twenty-patch queue", async () => {
+  test("WB-PATCH-01 uses exactly the ordered twenty-one-patch queue", async () => {
     await steppedTest.step("the release queue and every patch file are exact", () => {
       expect(seriesEntries()).toEqual(expectedSeries);
       for (const entry of expectedSeries) {

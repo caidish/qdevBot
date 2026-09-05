@@ -530,7 +530,7 @@
   ],
   "oracles": [
     { "id": "WB-PIN-01", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PIN-01 pins the exact source, Electron runtime, and audited anchors" },
-    { "id": "WB-PATCH-01", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PATCH-01 uses exactly the ordered twenty-patch queue" },
+    { "id": "WB-PATCH-01", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PATCH-01 uses exactly the ordered twenty-one-patch queue" },
     { "id": "WB-PATCH-02", "suite": "contracts", "file": "tests/desktop-ui/test-shell-prepare.ts", "test": "WB-PATCH-02 fails a tampered preimage and reordered dependent queue" },
     { "id": "WB-MOUNT-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-MOUNT-01 constructs one body-direct primary root and one distinct descendant mount slot" },
     { "id": "WB-MOUNT-02", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-MOUNT-02 passes only the distinct slot to upstream mountTo before its ID overwrite" },
@@ -559,6 +559,7 @@
     { "id": "WB-SAFE-UNIT-01", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-SAFE-UNIT-01 binds sender/owner/revision/expiry and deduplicates operation IDs" },
     { "id": "WB-NOTIFY-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-NOTIFY-SRC-01 subscribes Electron main directly and delivers validated notification clicks through the fixed native channel" },
     { "id": "WB-DEEP-SRC-02", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-DEEP-SRC-02 sends rejected OS URLs only to the fixed branded safe-state channel" },
+    { "id": "WB-DEEP-SRC-03", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-DEEP-SRC-03 exposes only fixed, identifier-free navigation states in the native window title" },
     { "id": "WB-CSP-INV-01", "suite": "contracts", "file": "tests/desktop-ui/test-workbench-csp-inventory.ts", "test": "WB-CSP-INV-01 AST-audits the exact seven styles, fifteen forms, and unconditional submit cancellation" },
     { "id": "WB-CSP-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-CSP-SRC-01 emits the exact nonce policy and explicit form-capable content options" },
 
@@ -574,7 +575,7 @@
     { "id": "WB-CSP-FIX-01", "suite": "codeoss-fixture", "file": "tests/desktop-codeoss/workbench-fixture.spec.ts", "test": "WB-CSP-FIX-01 enforces the exact Electron 32.2.6 policy with one deliberate violation" },
     { "id": "WB-CSP-FIX-02", "suite": "codeoss-fixture", "file": "tests/desktop-codeoss/workbench-fixture.spec.ts", "test": "WB-CSP-FIX-02 uses an identical _defaultStyles nonce, form-capable sandbox, and zero unexpected violations" },
 
-    { "id": "WB-PKG-IDENT-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-IDENT-01 attests the twenty-patch host, safety, notification, WebApp, extension, adapter, and runtime" },
+    { "id": "WB-PKG-IDENT-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-IDENT-01 attests the twenty-one-patch host, safety, notification, WebApp, extension, adapter, and runtime" },
     { "id": "WB-PKG-DOM-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco" },
     { "id": "WB-PKG-FIRSTFRAME-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a real fatal fault" },
     { "id": "WB-PKG-STOCK-01", "suite": "native-package", "file": "tests/desktop-release/package/primary-workbench.spec.ts", "test": "WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-menu product" },

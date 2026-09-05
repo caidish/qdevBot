@@ -11,7 +11,7 @@ import "../design/tokens.css";
 import "../design/app.css";
 import { DesktopClient } from "../transport/client";
 import { DesktopStore, StoreProvider } from "../state/desktop-store";
-import { createVsCodeTransport } from "../transport/vscode";
+import { createVsCodeTransport, type NativeNavigationState } from "../transport/vscode";
 import { App } from "./App";
 
 function renderFatal(message: string): void {
@@ -28,7 +28,17 @@ function renderFatal(message: string): void {
 }
 
 try {
-  const store = new DesktopStore(new DesktopClient(createVsCodeTransport()));
+  const transport = createVsCodeTransport();
+  const store = new DesktopStore(new DesktopClient(transport));
+  let lastNativeNavigationState: NativeNavigationState | undefined;
+  const syncNativeNavigationState = (): void => {
+    const state = store.getState().deepLinkSafeState ?? "clear";
+    if (state === lastNativeNavigationState) return;
+    lastNativeNavigationState = state;
+    transport.setNativeNavigationState(state);
+  };
+  syncNativeNavigationState();
+  store.subscribe(syncNativeNavigationState);
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <StoreProvider value={store}>
