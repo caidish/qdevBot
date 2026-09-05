@@ -203,6 +203,10 @@ function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }
   return JSON.parse(block.text);
 }
 
+function pythonPathLiteral(path: string): string {
+  return JSON.stringify(path.replaceAll("\\", "/"));
+}
+
 function qcodesValue(result: { content: Array<{ type: string; text?: string }> }, label: string): unknown {
   const payload = mcpTextJson(result, label);
   assert.ok(Array.isArray(payload), `${label} must return the detailed QCoDeS batch envelope`);
@@ -638,13 +642,13 @@ async function run(): Promise<void> {
     const activeCellCode = [
       "import pathlib",
       "from PyQt5.QtCore import QThread",
-      `pathlib.Path(${JSON.stringify(activeStartedPath)}).write_text('started')`,
-      `while not pathlib.Path(${JSON.stringify(gatePath)}).exists(): QThread.msleep(10)`,
+      `pathlib.Path(${pythonPathLiteral(activeStartedPath)}).write_text('started')`,
+      `while not pathlib.Path(${pythonPathLiteral(gatePath)}).exists(): QThread.msleep(10)`,
       "try:",
       "    demo_gate.dac1(0.72)",
-      `    pathlib.Path(${JSON.stringify(activeResultPath)}).write_text('accepted')`,
+      `    pathlib.Path(${pythonPathLiteral(activeResultPath)}).write_text('accepted')`,
       "except Exception as error:",
-      `    pathlib.Path(${JSON.stringify(activeResultPath)}).write_text('rejected:' + str(error))`,
+      `    pathlib.Path(${pythonPathLiteral(activeResultPath)}).write_text('rejected:' + str(error))`,
     ].join("\n");
     await bounded(toolClient.callUnfiltered("notebook_add_cell", {
       cell_type: "code",
@@ -875,9 +879,9 @@ async function run(): Promise<void> {
       "import pathlib",
       "try:",
       "    demo_gate.dac1(0.85)",
-      `    pathlib.Path(${JSON.stringify(postRevokeActiveResultPath)}).write_text('accepted')`,
+      `    pathlib.Path(${pythonPathLiteral(postRevokeActiveResultPath)}).write_text('accepted')`,
       "except Exception as error:",
-      `    pathlib.Path(${JSON.stringify(postRevokeActiveResultPath)}).write_text('rejected:' + str(error))`,
+      `    pathlib.Path(${pythonPathLiteral(postRevokeActiveResultPath)}).write_text('rejected:' + str(error))`,
     ].join("\n");
     await bounded(toolClient.callUnfiltered("notebook_add_cell", {
       cell_type: "code",
