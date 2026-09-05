@@ -1,9 +1,13 @@
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -62,6 +62,12 @@
+@@ -62,6 +62,16 @@
  // Code - OSS interprets this as disabling non-built-in extensions. The
  // packaged built-in directory is independently reduced to our allowlist.
  args['disable-extensions'] = true;
++// Keep QDevBot safety and navigation controls available to Windows assistive
++// technologies from the first frame, including a cold URL activation.
++if (process.platform === 'win32') app.setAccessibilitySupportEnabled(true);
++
 +// QDevBot owns its Project lifecycle. Positional file/folder/workspace input
 +// must never become a stock editor restore or an alternate application root.
 +args._ = args._.filter(value => value.startsWith(`${product.urlProtocol}://`));

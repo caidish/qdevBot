@@ -287,13 +287,17 @@ describe("Windows packaged release evidence helpers", () => {
   });
 
   it("reads the real Windows process, environment, performance, accessibility, SID, and notification-host boundaries", () => {
+    const windowsShellSource = readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8");
+    expect(windowsShellSource).toContain("$applicationWindows = @($windows | Where-Object");
+    expect(windowsShellSource).toContain("windowCount = $applicationWindows.Count");
+    expect(readFileSync(new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url), "utf8"))
+      .toContain("app.setAccessibilitySupportEnabled(true)");
     if (process.platform !== "win32") {
-      const source = readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8");
-      expect(source).toContain("Win32_PerfFormattedData_PerfProc_Process");
-      expect(source).toContain("windowsProcessSecurityInventory");
-      expect(source).toContain("$observerPid = [int]$PID");
-      expect(source).toContain("const retryRows = rows.filter");
-      expect(source).toContain("UIAutomationClient");
+      expect(windowsShellSource).toContain("Win32_PerfFormattedData_PerfProc_Process");
+      expect(windowsShellSource).toContain("windowsProcessSecurityInventory");
+      expect(windowsShellSource).toContain("$observerPid = [int]$PID");
+      expect(windowsShellSource).toContain("const retryRows = rows.filter");
+      expect(windowsShellSource).toContain("UIAutomationClient");
       return;
     }
     expect(windowsCurrentUserSid()).toMatch(/^S-1-/);

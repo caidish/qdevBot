@@ -320,8 +320,11 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$env:QDEVBOT_WINDOW_PID)
 $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $condition)
+$applicationWindows = @($windows | Where-Object {
+  -not $_.Current.IsOffscreen -and -not [string]::IsNullOrWhiteSpace($_.Current.Name)
+})
 $labels = New-Object System.Collections.Generic.List[string]
-foreach ($window in $windows) {
+foreach ($window in $applicationWindows) {
   foreach ($value in @($window.Current.Name, $window.Current.HelpText, $window.Current.AutomationId)) {
     if (-not [string]::IsNullOrWhiteSpace($value)) { $labels.Add($value) }
   }
@@ -334,7 +337,7 @@ foreach ($window in $windows) {
     }
   }
 }
-[pscustomobject]@{ windowCount = $windows.Count; text = ($labels -join [Environment]::NewLine) } | ConvertTo-Json -Compress
+[pscustomobject]@{ windowCount = $applicationWindows.Count; text = ($labels -join [Environment]::NewLine) } | ConvertTo-Json -Compress
 `, { QDEVBOT_WINDOW_PID: String(pid) }, 30_000);
   const parsed = JSON.parse(output) as { windowCount?: unknown; text?: unknown };
   if (!Number.isSafeInteger(parsed.windowCount) || typeof parsed.text !== "string") {

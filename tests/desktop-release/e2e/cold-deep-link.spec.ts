@@ -136,8 +136,12 @@ test("WB-PKG-DEEP-01 cold installed URL opens the exact package once in a clean 
     const snapshot = await waitFor(() => {
       const value = axWindowSnapshot(root.pid);
       if (value.windowCount > 1) throw new Error(`cold URL opened ${value.windowCount} QDevBot windows`);
-      return value.windowCount === 1 && /QDevBot Desktop/i.test(value.text) ? value : null;
-    }, 60_000, "one branded QDevBot cold-launch window");
+      return value.windowCount === 1
+        && /QDevBot Desktop/i.test(value.text)
+        && /not found|unavailable|could not be opened|unable to open|safe state/i.test(value.text)
+        ? value
+        : null;
+    }, 60_000, "one branded QDevBot cold-launch window in the safe not-found state");
 
     expect(applicationRoots(executable)).toHaveLength(1);
     expect(snapshot.windowCount).toBe(1);
