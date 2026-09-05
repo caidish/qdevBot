@@ -337,11 +337,15 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
   }
   const descriptor = outputPointer(descriptorOutput, "ConvertStringSecurityDescriptorToSecurityDescriptorW");
   try {
+    const changeOwner = !before.ownedByCurrentUser;
     const ownerOutput: unknown[] = [null];
-    if (!api.convertStringSidToSid(before.currentUserSid, ownerOutput)) {
-      throw new Error(`ConvertStringSidToSidW failed with Windows error ${api.getLastError()}.`);
+    let owner: unknown | null = null;
+    if (changeOwner) {
+      if (!api.convertStringSidToSid(before.currentUserSid, ownerOutput)) {
+        throw new Error(`ConvertStringSidToSidW failed with Windows error ${api.getLastError()}.`);
+      }
+      owner = outputPointer(ownerOutput, "ConvertStringSidToSidW");
     }
-    const owner = outputPointer(ownerOutput, "ConvertStringSidToSidW");
     const daclPresent: Array<number | null> = [0];
     const daclOutput: unknown[] = [null];
     const daclDefaulted: Array<number | null> = [0];
@@ -352,7 +356,7 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
       const result = api.setNamedSecurityInfo(
         securityPath,
         SE_FILE_OBJECT,
-        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        (changeOwner ? OWNER_SECURITY_INFORMATION : 0) | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
         owner,
         null,
         outputPointer(daclOutput, "GetSecurityDescriptorDacl"),
@@ -360,7 +364,7 @@ export function applyWindowsPrivateAcl(path: string, inheritToChildren: boolean)
       );
       if (result !== 0) throw new Error(`SetNamedSecurityInfoW failed for ${path} with Windows error ${result}.`);
     } finally {
-      api.localFree(owner);
+      if (owner !== null) api.localFree(owner);
     }
   } finally {
     api.localFree(descriptor);
