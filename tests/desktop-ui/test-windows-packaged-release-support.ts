@@ -290,8 +290,10 @@ describe("Windows packaged release evidence helpers", () => {
     const windowsShellSource = readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8");
     expect(windowsShellSource).toContain("$applicationWindows = @($windows | Where-Object");
     expect(windowsShellSource).toContain("windowCount = $applicationWindows.Count");
-    expect(readFileSync(new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url), "utf8"))
-      .toContain("app.setAccessibilitySupportEnabled(true)");
+    const primaryPatch = readFileSync(new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url), "utf8");
+    expect(primaryPatch).toContain(" app.once('ready', function () {\n+\t// Expose QDevBot safety and navigation controls");
+    expect(primaryPatch).toContain("product.applicationName === 'qdevbot-desktop') app.setAccessibilitySupportEnabled(true)");
+    expect(primaryPatch).not.toContain("+if (process.platform === 'win32') app.setAccessibilitySupportEnabled(true);");
     if (process.platform !== "win32") {
       expect(windowsShellSource).toContain("Win32_PerfFormattedData_PerfProc_Process");
       expect(windowsShellSource).toContain("windowsProcessSecurityInventory");
