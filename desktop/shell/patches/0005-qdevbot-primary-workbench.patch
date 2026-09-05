@@ -1,6 +1,6 @@
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -62,6 +62,12 @@
+@@ -62,6 +62,16 @@
  // Code - OSS interprets this as disabling non-built-in extensions. The
  // packaged built-in directory is independently reduced to our allowlist.
  args['disable-extensions'] = true;
@@ -10,6 +10,10 @@
 +args['diff'] = false;
 +args['merge'] = false;
 +args['add'] = false;
++// Embedded QDevBot content must join the Windows UI Automation tree from its first renderer.
++if (process.platform === 'win32' && product.applicationName === 'qdevbot-desktop') {
++	app.commandLine.appendSwitch('force-renderer-accessibility');
++}
  // Configure static command line arguments
  const argvConfig = configureCommandlineSwitchesSync(args);
  // Enable sandbox globally unless

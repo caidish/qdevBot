@@ -291,6 +291,7 @@ describe("Windows packaged release evidence helpers", () => {
     expect(windowsShellSource).toContain("$applicationWindows = @($windows | Where-Object");
     expect(windowsShellSource).toContain("windowCount = $applicationWindows.Count");
     const primaryPatch = readFileSync(new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url), "utf8");
+    expect(primaryPatch).toContain("app.commandLine.appendSwitch('force-renderer-accessibility')");
     expect(primaryPatch).toContain(" app.once('ready', function () {\n+\t// Expose QDevBot safety and navigation controls");
     expect(primaryPatch).toContain("product.applicationName === 'qdevbot-desktop') app.setAccessibilitySupportEnabled(true)");
     expect(primaryPatch).not.toContain("+if (process.platform === 'win32') app.setAccessibilitySupportEnabled(true);");
