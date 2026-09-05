@@ -3540,17 +3540,19 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const bindingNonce = randomBytes(16).toString("hex");
       const frontendAttestationNonce = randomBytes(16).toString("hex");
       await this.getDeviceWriteBroker().setNormalWritesAuthorized(false);
+      // Python adds a PID and random suffix for atomic writes. Keep the base
+      // names short enough for that temporary path to stay below MAX_PATH.
       const startupStatusPath = join(
         this.runtimePath,
-        `control-startup-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
+        `control-startup-${bindingNonce}.json`,
       );
       const observabilityPath = join(
         this.runtimePath,
-        `control-observability-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
+        `control-observability-${bindingNonce}.json`,
       );
       const consentPath = join(
         this.runtimePath,
-        `control-consent-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${bindingNonce}.json`,
+        `control-consent-${bindingNonce}.json`,
       );
       rmSync(startupStatusPath, { force: true });
       rmSync(observabilityPath, { force: true });
