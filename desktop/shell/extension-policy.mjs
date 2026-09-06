@@ -103,11 +103,10 @@ export function verifyPreparedHostPolicy(tree, policy) {
     throw new Error("Prepared Code-OSS host does not force user extensions off.");
   }
   for (const statement of [
-    "delete args['file-uri']",
-    "delete args['folder-uri']",
-    "delete args['profile']",
-    "delete args['profile-temp']",
-    "args['goto'] = false",
+    "qdevbotArgumentsWithValues = new Set(['--file-uri', '--folder-uri', '--profile'])",
+    "qdevbotArgumentsWithoutValues = new Set(['--profile-temp', '--goto', '--diff', '--merge', '--add'])",
+    "process.argv.splice(0, process.argv.length, ...qdevbotSanitizedArgv)",
+    "argument.startsWith(`${product.urlProtocol}://`)",
   ]) {
     if (!source.includes(statement)) throw new Error(`Prepared Code-OSS host startup policy is missing ${statement}.`);
   }

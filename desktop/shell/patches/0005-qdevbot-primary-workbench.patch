@@ -1,24 +1,39 @@
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -62,6 +62,17 @@
+@@ -38,5 +38,4 @@ const portable = configurePortable(product);
+ 
+-const args = parseCLIArgs();
+ // qdevbot-extension-policy: user extensions disabled
+ const qdevbotForbiddenExtensionArguments = [
+ 	'--extensions-dir',
+@@ -59,6 +58,26 @@
+ 	app.exit(64);
+ 	throw new Error(message);
+ }
++// Code OSS parses process.argv again inside its main bundle. Sanitize that
++// canonical source before either parser can restore stock editor inputs.
++const qdevbotArgumentsWithValues = new Set(['--file-uri', '--folder-uri', '--profile']);
++const qdevbotArgumentsWithoutValues = new Set(['--profile-temp', '--goto', '--diff', '--merge', '--add']);
++const qdevbotSanitizedArgv = process.argv.slice(0, 1);
++for (let index = 1; index < process.argv.length; index++) {
++	const argument = process.argv[index];
++	const equals = argument.indexOf('=');
++	const flag = equals === -1 ? argument : argument.slice(0, equals);
++	if (qdevbotArgumentsWithValues.has(flag)) {
++		if (equals === -1) index++;
++		continue;
++	}
++	if (qdevbotArgumentsWithoutValues.has(flag)) continue;
++	if (argument.startsWith('-') || argument.startsWith(`${product.urlProtocol}://`)) {
++		qdevbotSanitizedArgv.push(argument);
++	}
++}
++process.argv.splice(0, process.argv.length, ...qdevbotSanitizedArgv);
++const args = parseCLIArgs();
  // Code - OSS interprets this as disabling non-built-in extensions. The
  // packaged built-in directory is independently reduced to our allowlist.
  args['disable-extensions'] = true;
-+// QDevBot owns its Project lifecycle. Positional file/folder/workspace input
-+// must never become a stock editor restore or an alternate application root.
-+args._ = args._.filter(value => value.startsWith(`${product.urlProtocol}://`));
-+delete args['file-uri'];
-+delete args['folder-uri'];
-+delete args['profile'];
-+delete args['profile-temp'];
-+args['goto'] = false;
-+args['diff'] = false;
-+args['merge'] = false;
-+args['add'] = false;
- // Configure static command line arguments
- const argvConfig = configureCommandlineSwitchesSync(args);
- // Enable sandbox globally unless
-@@ -174,5 +181,8 @@
+@@ -174,5 +193,8 @@
  // Load our code once ready
  app.once('ready', function () {
 +	// Expose the native QDevBot window and its safety controls to Windows UI Automation.

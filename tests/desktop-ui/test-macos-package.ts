@@ -117,11 +117,10 @@ function fixture() {
         "--disable-extension",
       ].map((flag) => `'${flag}'`),
       "args['disable-extensions'] = true;",
-      "delete args['file-uri'];",
-      "delete args['folder-uri'];",
-      "delete args['profile'];",
-      "delete args['profile-temp'];",
-      "args['goto'] = false;",
+      "qdevbotArgumentsWithValues = new Set(['--file-uri', '--folder-uri', '--profile']);",
+      "qdevbotArgumentsWithoutValues = new Set(['--profile-temp', '--goto', '--diff', '--merge', '--add']);",
+      "process.argv.splice(0, process.argv.length, ...qdevbotSanitizedArgv);",
+      "argument.startsWith(`${product.urlProtocol}://`);",
     ].join("\n"),
   );
   write(

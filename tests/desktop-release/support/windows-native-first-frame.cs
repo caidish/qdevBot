@@ -14,10 +14,51 @@ using System.Windows.Automation;
 internal static class QDevBotWindowsFrameCapture
 {
     private const uint DwmExtendedFrameBounds = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x00002000;
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    private static Process StartedProcess;
+    private static IntPtr LifetimeJob = IntPtr.Zero;
+    private static long NextAccessibilitySampleNs;
+    private static string LastAccessibilityText = String.Empty;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicLimitInformation
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectExtendedLimitInformation
+    {
+        public JobObjectBasicLimitInformation BasicLimitInformation;
+        public IoCounters IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
 
     private sealed class Frame
     {
@@ -68,6 +109,18 @@ internal static class QDevBotWindowsFrameCapture
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out Rect value, int size);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(IntPtr job, int informationClass, IntPtr information, uint informationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr value);
+
     private static long UnixMs() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
 
     private static long MonotonicNs()
@@ -79,6 +132,93 @@ internal static class QDevBotWindowsFrameCapture
     {
         Console.Out.WriteLine(Json.Serialize(value));
         Console.Out.Flush();
+    }
+
+    private static void ReportError(string stage, Exception error)
+    {
+        try
+        {
+            var type = error == null || error.GetType() == null ? "unknown" : error.GetType().FullName;
+            var message = error == null ? "unknown error" : error.Message;
+            Console.Error.WriteLine("Windows compositor " + stage + " failed: " + type + " (0x" +
+                (error == null ? 0 : error.HResult).ToString("X8") + "): " + message);
+            if (error != null && !String.IsNullOrWhiteSpace(error.StackTrace)) Console.Error.WriteLine(error.StackTrace);
+        }
+        catch
+        {
+            Console.Error.WriteLine("Windows compositor " + stage + " failed and its exception metadata was unavailable.");
+        }
+    }
+
+    private static void AttachLifetimeJob(Process process)
+    {
+        var job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not create the capture lifetime job.");
+        var information = new JobObjectExtendedLimitInformation();
+        information.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+        var size = Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation));
+        var buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(information, buffer, false);
+            if (!SetInformationJobObject(job, 9, buffer, (uint)size))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not configure the capture lifetime job.");
+            if (!AssignProcessToJobObject(job, process.Handle))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not bind the target application to the capture lifetime job.");
+            LifetimeJob = job;
+            job = IntPtr.Zero;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+            if (job != IntPtr.Zero) CloseHandle(job);
+        }
+    }
+
+    private static void CleanupStartedProcess()
+    {
+        var process = StartedProcess;
+        if (process != null)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.CloseMainWindow();
+                    process.WaitForExit(5000);
+                }
+            }
+            catch (Exception error) { ReportError("graceful cleanup", error); }
+        }
+        if (LifetimeJob != IntPtr.Zero)
+        {
+            CloseHandle(LifetimeJob);
+            LifetimeJob = IntPtr.Zero;
+        }
+        if (process != null)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    var taskkill = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "taskkill.exe");
+                    using (var killer = Process.Start(new ProcessStartInfo(taskkill, "/PID " + process.Id + " /T /F") {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    }))
+                    {
+                        if (killer != null) killer.WaitForExit(10000);
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                ReportError("forced cleanup", error);
+                try { if (!process.HasExited) process.Kill(); } catch { }
+            }
+            process.Dispose();
+            StartedProcess = null;
+        }
     }
 
     private static IntPtr FindWindow(int processId)
@@ -107,20 +247,35 @@ internal static class QDevBotWindowsFrameCapture
         {
             var root = AutomationElement.FromHandle(window);
             var labels = new List<string>();
+            var seen = new HashSet<string>();
+            var characters = 0;
             Action<AutomationElement> add = delegate(AutomationElement element)
             {
                 foreach (var value in new[] { element.Current.Name, element.Current.HelpText, element.Current.AutomationId })
                 {
-                    if (!String.IsNullOrWhiteSpace(value) && !labels.Contains(value)) labels.Add(value);
+                    if (String.IsNullOrWhiteSpace(value) || seen.Contains(value) || characters + value.Length > 16384) continue;
+                    seen.Add(value);
+                    labels.Add(value);
+                    characters += value.Length;
                 }
             };
             add(root);
             var nodes = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
-            var count = Math.Min(nodes.Count, 4000);
+            var count = Math.Min(nodes.Count, 512);
             for (var index = 0; index < count; index++) add(nodes[index]);
             return String.Join("\n", labels.ToArray());
         }
         catch { return String.Empty; }
+    }
+
+    private static string SampleAccessibilityText(IntPtr window)
+    {
+        var now = MonotonicNs();
+        if (now < NextAccessibilitySampleNs) return LastAccessibilityText;
+        var sample = AccessibilityText(window);
+        if (!String.IsNullOrWhiteSpace(sample)) LastAccessibilityText = sample;
+        NextAccessibilitySampleNs = now + 100000000L;
+        return LastAccessibilityText;
     }
 
     private static PixelEvidence Analyse(Bitmap bitmap, bool rendered)
@@ -179,12 +334,13 @@ internal static class QDevBotWindowsFrameCapture
                 evidence = Analyse(bitmap, rendered);
                 captureMethod = "foreground-dwm-bounds";
             }
+            if (evidence.blank) throw new InvalidOperationException("The exact target window capture remained blank.");
             return new Frame {
                 ordinal = ordinal,
                 capturedAtUnixMs = UnixMs(),
                 capturedAtMonotonicNs = MonotonicNs(),
                 windowNumber = window.ToInt64(),
-                visualText = AccessibilityText(window),
+                visualText = SampleAccessibilityText(window),
                 pixelVariance = evidence.variance,
                 sampledColors = evidence.sampledColors,
                 blank = evidence.blank,
@@ -209,7 +365,7 @@ internal static class QDevBotWindowsFrameCapture
         return output.ToString();
     }
 
-    public static int Main(string[] arguments)
+    private static int Run(string[] arguments)
     {
         if (arguments.Length < 6) return 64;
         var maxFrames = Int32.Parse(arguments[0]);
@@ -230,9 +386,12 @@ internal static class QDevBotWindowsFrameCapture
             RedirectStandardError = true,
         };
         var process = new Process { StartInfo = start };
-        process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs item) { if (item.Data != null) Console.Error.WriteLine(item.Data); };
-        process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs item) { if (item.Data != null) Console.Error.WriteLine(item.Data); };
+        process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs item) { try { if (item.Data != null) Console.Error.WriteLine(item.Data); } catch { } };
+        process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs item) { try { if (item.Data != null) Console.Error.WriteLine(item.Data); } catch { } };
         if (!process.Start()) return 66;
+        StartedProcess = process;
+        try { AttachLifetimeJob(process); }
+        catch (Exception error) { ReportError("lifetime-job setup", error); }
         process.BeginOutputReadLine(); process.BeginErrorReadLine();
         var launchedAtMonotonicNs = MonotonicNs();
         Emit(new { kind = "launched", unixMs = UnixMs(), monotonicNs = launchedAtMonotonicNs, pid = process.Id });
@@ -240,35 +399,58 @@ internal static class QDevBotWindowsFrameCapture
         var deadline = launchedAtMonotonicNs + timeoutMs * 1000000L;
         var window = IntPtr.Zero;
         while (MonotonicNs() < deadline && window == IntPtr.Zero) { window = FindWindow(process.Id); if (window == IntPtr.Zero) Thread.Sleep(1); }
-        if (window == IntPtr.Zero) { if (!process.HasExited) process.Kill(); return 67; }
+        if (window == IntPtr.Zero) return 67;
         var filterAt = MonotonicNs();
         Emit(new { kind = "window-filter", unixMs = UnixMs(), monotonicNs = filterAt, windowNumber = window.ToInt64() });
 
-        var frames = new List<Frame>();
+        var frameCount = 0;
+        var captureFailures = 0;
         long firstFrameAt = 0;
-        while (MonotonicNs() < deadline && frames.Count < maxFrames)
+        long lastFrameAt = 0;
+        while (MonotonicNs() < deadline && frameCount < maxFrames)
         {
             if (DwmFlush() != 0) break;
-            var frame = Capture(window, frames.Count);
-            frames.Add(frame);
+            Frame frame;
+            try { frame = Capture(window, frameCount); }
+            catch (Exception error)
+            {
+                captureFailures++;
+                if (captureFailures == 1 || captureFailures % 100 == 0) ReportError("frame capture", error);
+                if (process.HasExited) break;
+                Thread.Sleep(10);
+                continue;
+            }
             if (firstFrameAt == 0) firstFrameAt = frame.capturedAtMonotonicNs;
+            lastFrameAt = frame.capturedAtMonotonicNs;
+            Emit(new {
+                kind = "frame",
+                ordinal = frame.ordinal,
+                capturedAtUnixMs = frame.capturedAtUnixMs,
+                capturedAtMonotonicNs = frame.capturedAtMonotonicNs,
+                windowNumber = frame.windowNumber,
+                visualText = frame.visualText,
+                pixelVariance = frame.pixelVariance,
+                sampledColors = frame.sampledColors,
+                blank = frame.blank,
+                captureMethod = frame.captureMethod,
+            });
+            frameCount++;
             if (frame.capturedAtMonotonicNs - firstFrameAt >= minimumCaptureMs * 1000000L) break;
             Thread.Sleep(1);
         }
         Emit(new { kind = "capture-stop", unixMs = UnixMs(), monotonicNs = MonotonicNs() });
-        foreach (var frame in frames) Emit(new {
-            kind = "frame",
-            ordinal = frame.ordinal,
-            capturedAtUnixMs = frame.capturedAtUnixMs,
-            capturedAtMonotonicNs = frame.capturedAtMonotonicNs,
-            windowNumber = frame.windowNumber,
-            visualText = frame.visualText,
-            pixelVariance = frame.pixelVariance,
-            sampledColors = frame.sampledColors,
-            blank = frame.blank,
-            captureMethod = frame.captureMethod,
-        });
-        if (!process.HasExited) { process.CloseMainWindow(); if (!process.WaitForExit(5000)) process.Kill(); }
-        return frames.Count == 0 ? 68 : 0;
+        if (frameCount == 0) return 68;
+        return lastFrameAt - firstFrameAt >= minimumCaptureMs * 1000000L ? 0 : 69;
+    }
+
+    public static int Main(string[] arguments)
+    {
+        try { return Run(arguments); }
+        catch (Exception error)
+        {
+            ReportError("helper", error);
+            return 70;
+        }
+        finally { CleanupStartedProcess(); }
     }
 }

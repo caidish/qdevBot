@@ -274,6 +274,8 @@ describe("Windows packaged release evidence helpers", () => {
       expect(readFileSync(environmentSource, "utf8")).toContain("NtQueryInformationProcess");
       expect(readFileSync(frameSource, "utf8")).toContain("DwmFlush");
       expect(readFileSync(frameSource, "utf8")).toContain("PrintWindow");
+      expect(readFileSync(frameSource, "utf8")).toContain("JobObjectLimitKillOnJobClose");
+      expect(readFileSync(frameSource, "utf8")).toContain("ReportError(\"helper\", error)");
       expect(readFileSync(new URL("../desktop-release/support/windows-native-first-frame.ts", import.meta.url), "utf8"))
         .toContain("windowsFrameworkAssemblyPath");
       expect(readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8"))
