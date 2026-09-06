@@ -102,6 +102,15 @@ export function verifyPreparedHostPolicy(tree, policy) {
   if (!source.includes("args['disable-extensions'] = true")) {
     throw new Error("Prepared Code-OSS host does not force user extensions off.");
   }
+  for (const statement of [
+    "delete args['file-uri']",
+    "delete args['folder-uri']",
+    "delete args['profile']",
+    "delete args['profile-temp']",
+    "args['goto'] = false",
+  ]) {
+    if (!source.includes(statement)) throw new Error(`Prepared Code-OSS host startup policy is missing ${statement}.`);
+  }
   for (const flag of policy.forbiddenCliFlags) {
     if (!source.includes(`'${flag}'`)) throw new Error(`Prepared Code-OSS host policy is missing ${flag}.`);
   }

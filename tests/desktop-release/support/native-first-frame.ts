@@ -14,7 +14,7 @@ export type NativeFrameObservation = {
   pixelVariance: number;
   sampledColors: number;
   blank: boolean;
-  discoveredBy: "screencapturekit-stream" | "dwm-printwindow-stream";
+  discoveredBy: "screencapturekit-stream" | "dwm-printwindow-stream" | "dwm-window-bounds-stream";
 };
 
 export type NativeFrameCapture = {

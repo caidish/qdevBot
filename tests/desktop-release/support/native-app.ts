@@ -315,6 +315,22 @@ export async function terminateIsolatedSupervisor(
 ): Promise<void> {
   const supervisor = readIsolatedSupervisorProcess(releaseHome, expectedApplicationPath);
   if (!supervisor) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync(windowsSystemExecutable("System32\\taskkill.exe"), ["/PID", String(supervisor.pid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: 15_000,
+      });
+    } catch {
+      if (processExists(supervisor.pid)) {
+        throw new Error(`Verified Desktop supervisor tree did not terminate: ${supervisor.pid}`);
+      }
+    }
+    if (!await waitForExit(supervisor.pid, 5_000)) {
+      throw new Error(`Verified Desktop supervisor remained live after taskkill: ${supervisor.pid}`);
+    }
+    return;
+  }
   process.kill(supervisor.pid, "SIGTERM");
   if (await waitForExit(supervisor.pid, 10_000)) return;
 
@@ -476,6 +492,9 @@ export const test = base.extend<NativeFixtures>({
     try {
       await use(app);
     } finally {
+      // The main process waits for its detached Desktop supervisor during
+      // shutdown, so reap the supervisor before awaiting Electron teardown.
+      await terminateIsolatedSupervisor(releaseHome);
       await app.close().catch(() => undefined);
     }
   },

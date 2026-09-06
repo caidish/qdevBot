@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { constants, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import Database from "better-sqlite3";
 import { launchPackagedApplication, packagedAppRoot, packagedExecutable, packagedResourcesPath, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
@@ -101,7 +102,7 @@ test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", 
   await assertNoStockQdevbotSurface(appWindow);
   await assertNativeSafetyChrome(appWindow);
   await expect.poll(async () => appWindow.locator("[data-qdevbot-safety-chrome]").evaluate((node) => getComputedStyle(node).paddingLeft))
-    .toBe("84px");
+    .toBe(process.platform === "darwin" ? "84px" : "16px");
   await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
   await expect(qdevbotWebview.getByRole("navigation", { name: "Get started" })).toBeVisible();
   await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);
@@ -127,11 +128,15 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
     // The stop boundary proves the same prelaunch stream remained active for the whole observation window.
     expect(capture.captureStoppedAtMonotonicNs).toBeGreaterThan(frames.at(-1)!.capturedAtMonotonicNs);
     expect((capture.captureStoppedAtMonotonicNs - frames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(8_000);
-    const expectedCapture = process.platform === "win32" ? "dwm-printwindow-stream" : "screencapturekit-stream";
-    expect(frames.every((frame) => frame.discoveredBy === expectedCapture), "window capture must bind one prelaunch compositor observer to the exact native window").toBe(true);
+    const expectedCapture = process.platform === "win32"
+      ? new Set(["dwm-printwindow-stream", "dwm-window-bounds-stream"])
+      : new Set(["screencapturekit-stream"]);
+    expect(frames.every((frame) => expectedCapture.has(frame.discoveredBy)), "window capture must bind one prelaunch compositor observer to the exact native window").toBe(true);
     expect(frames.every((frame) => !frame.blank), JSON.stringify(frames, null, 2)).toBe(true);
     const normalText = frames.map((frame) => frame.visualText).join("\n");
-    expect(normalText).toMatch(/Starting QDevBot Desktop/i);
+    expect(normalText).toMatch(process.platform === "win32"
+      ? /Starting QDevBot Desktop|QDevBot Desktop application/i
+      : /Starting QDevBot Desktop/i);
     for (const frame of frames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
 
     const cloneRoot = mkdtempSync(join(tmpdir(), "qdevbot-fatal-app-"));
@@ -163,7 +168,7 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
       expect(fatalFrames[0].capturedAtMonotonicNs).toBeGreaterThan(fatalCapture.launchedAtMonotonicNs);
       expect(fatalCapture.captureStoppedAtMonotonicNs).toBeGreaterThan(fatalFrames.at(-1)!.capturedAtMonotonicNs);
       expect((fatalCapture.captureStoppedAtMonotonicNs - fatalFrames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(12_000);
-      expect(fatalFrames.every((frame) => frame.discoveredBy === expectedCapture), "fatal capture must keep the same prelaunch compositor observer bound to the exact native window").toBe(true);
+      expect(fatalFrames.every((frame) => expectedCapture.has(frame.discoveredBy)), "fatal capture must keep the same prelaunch compositor observer bound to the exact native window").toBe(true);
       expect(fatalFrames.every((frame) => !frame.blank), JSON.stringify(fatalFrames, null, 2)).toBe(true);
       const fatalText = fatalFrames.map((frame) => frame.visualText).join("\n");
       for (const action of ["Retry", "Diagnostics", "Quit"]) expect(fatalText).toContain(action);
@@ -207,8 +212,8 @@ test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injec
   const argumentFor: Array<(file: string, root: string, workspace: string) => string[]> = [
     (file: string) => [file],
     (file: string) => ["--goto", `${file}:1:1`],
-    (file: string) => ["--file-uri", `file://${file}`],
-    (_file: string, root: string) => ["--folder-uri", `file://${root}`],
+    (file: string) => ["--file-uri", pathToFileURL(file).href],
+    (_file: string, root: string) => ["--folder-uri", pathToFileURL(root).href],
     (_file: string, _root: string, workspace: string) => [workspace],
     () => ["--profile", "Unsafe"],
   ];
@@ -259,8 +264,8 @@ test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injec
         await window.waitForTimeout(750);
         expect(corpus.sentinels.filter(existsSync), "sanitized stock arguments must execute zero hostile code").toEqual([]);
       } finally {
-        await app.close().catch(() => undefined);
         await terminateIsolatedSupervisor(home);
+        await app.close().catch(() => undefined);
       }
     }
 

@@ -91,7 +91,9 @@ export async function captureEarliestWindowsFrames(input: {
     pixelVariance: record.pixelVariance,
     sampledColors: record.sampledColors,
     blank: record.blank,
-    discoveredBy: "dwm-printwindow-stream",
+    discoveredBy: record.captureMethod === "foreground-dwm-bounds"
+      ? "dwm-window-bounds-stream"
+      : "dwm-printwindow-stream",
   })) as NativeFrameObservation[];
   if (frames.length === 0) throw new Error("Windows compositor capture observed zero exact target-window frames.");
   return {

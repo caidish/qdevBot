@@ -14,7 +14,6 @@ using System.Windows.Automation;
 internal static class QDevBotWindowsFrameCapture
 {
     private const uint DwmExtendedFrameBounds = 9;
-    private const uint PrintWindowRenderFullContent = 2;
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
 
     [StructLayout(LayoutKind.Sequential)]
@@ -30,6 +29,14 @@ internal static class QDevBotWindowsFrameCapture
         public double pixelVariance;
         public int sampledColors;
         public bool blank;
+        public string captureMethod;
+    }
+
+    private sealed class PixelEvidence
+    {
+        public double variance;
+        public int sampledColors;
+        public bool blank;
     }
 
     private delegate bool EnumWindowsCallback(IntPtr window, IntPtr value);
@@ -42,6 +49,12 @@ internal static class QDevBotWindowsFrameCapture
 
     [DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PrintWindow(IntPtr window, IntPtr deviceContext, uint flags);
@@ -110,6 +123,35 @@ internal static class QDevBotWindowsFrameCapture
         catch { return String.Empty; }
     }
 
+    private static PixelEvidence Analyse(Bitmap bitmap, bool rendered)
+    {
+        using (var sample = new Bitmap(256, 192, PixelFormat.Format32bppArgb))
+        using (var sampleGraphics = Graphics.FromImage(sample))
+        {
+            sampleGraphics.DrawImage(bitmap, 0, 0, sample.Width, sample.Height);
+            var colors = new HashSet<int>();
+            double sum = 0;
+            double squares = 0;
+            for (var y = 0; y < sample.Height; y++)
+            for (var x = 0; x < sample.Width; x++)
+            {
+                var pixel = sample.GetPixel(x, y);
+                colors.Add(pixel.ToArgb());
+                var luminance = 0.2126 * pixel.R + 0.7152 * pixel.G + 0.0722 * pixel.B;
+                sum += luminance;
+                squares += luminance * luminance;
+            }
+            var count = sample.Width * sample.Height;
+            var mean = sum / count;
+            var variance = Math.Max(0, squares / count - mean * mean);
+            return new PixelEvidence {
+                variance = variance,
+                sampledColors = colors.Count,
+                blank = !rendered || colors.Count < 4 || variance < 2,
+            };
+        }
+    }
+
     private static Frame Capture(IntPtr window, int ordinal)
     {
         Rect bounds;
@@ -123,38 +165,31 @@ internal static class QDevBotWindowsFrameCapture
         {
             var device = graphics.GetHdc();
             bool rendered;
-            try { rendered = PrintWindow(window, device, PrintWindowRenderFullContent); }
+            try { rendered = PrintWindow(window, device, 0); }
             finally { graphics.ReleaseHdc(device); }
-            using (var sample = new Bitmap(256, 192, PixelFormat.Format32bppArgb))
-            using (var sampleGraphics = Graphics.FromImage(sample))
+            var evidence = Analyse(bitmap, rendered);
+            var captureMethod = "print-window";
+            if (evidence.blank)
             {
-                sampleGraphics.DrawImage(bitmap, 0, 0, sample.Width, sample.Height);
-                var colors = new HashSet<int>();
-                double sum = 0;
-                double squares = 0;
-                for (var y = 0; y < sample.Height; y++)
-                for (var x = 0; x < sample.Width; x++)
-                {
-                    var pixel = sample.GetPixel(x, y);
-                    colors.Add(pixel.ToArgb());
-                    var luminance = 0.2126 * pixel.R + 0.7152 * pixel.G + 0.0722 * pixel.B;
-                    sum += luminance;
-                    squares += luminance * luminance;
-                }
-                var count = sample.Width * sample.Height;
-                var mean = sum / count;
-                var variance = Math.Max(0, squares / count - mean * mean);
-                return new Frame {
-                    ordinal = ordinal,
-                    capturedAtUnixMs = UnixMs(),
-                    capturedAtMonotonicNs = MonotonicNs(),
-                    windowNumber = window.ToInt64(),
-                    visualText = AccessibilityText(window),
-                    pixelVariance = variance,
-                    sampledColors = colors.Count,
-                    blank = !rendered || colors.Count < 4 || variance < 2,
-                };
+                SetForegroundWindow(window);
+                if (DwmFlush() != 0 || GetForegroundWindow() != window)
+                    throw new InvalidOperationException("Could not bind the DWM bounds fallback to the exact foreground target window.");
+                graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                rendered = true;
+                evidence = Analyse(bitmap, rendered);
+                captureMethod = "foreground-dwm-bounds";
             }
+            return new Frame {
+                ordinal = ordinal,
+                capturedAtUnixMs = UnixMs(),
+                capturedAtMonotonicNs = MonotonicNs(),
+                windowNumber = window.ToInt64(),
+                visualText = AccessibilityText(window),
+                pixelVariance = evidence.variance,
+                sampledColors = evidence.sampledColors,
+                blank = evidence.blank,
+                captureMethod = captureMethod,
+            };
         }
     }
 
@@ -231,6 +266,7 @@ internal static class QDevBotWindowsFrameCapture
             pixelVariance = frame.pixelVariance,
             sampledColors = frame.sampledColors,
             blank = frame.blank,
+            captureMethod = frame.captureMethod,
         });
         if (!process.HasExited) { process.CloseMainWindow(); if (!process.WaitForExit(5000)) process.Kill(); }
         return frames.Count == 0 ? 68 : 0;

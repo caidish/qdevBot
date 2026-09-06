@@ -1,19 +1,24 @@
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -62,6 +62,12 @@
+@@ -62,6 +62,17 @@
  // Code - OSS interprets this as disabling non-built-in extensions. The
  // packaged built-in directory is independently reduced to our allowlist.
  args['disable-extensions'] = true;
 +// QDevBot owns its Project lifecycle. Positional file/folder/workspace input
 +// must never become a stock editor restore or an alternate application root.
 +args._ = args._.filter(value => value.startsWith(`${product.urlProtocol}://`));
++delete args['file-uri'];
++delete args['folder-uri'];
++delete args['profile'];
++delete args['profile-temp'];
++args['goto'] = false;
 +args['diff'] = false;
 +args['merge'] = false;
 +args['add'] = false;
  // Configure static command line arguments
  const argvConfig = configureCommandlineSwitchesSync(args);
  // Enable sandbox globally unless
-@@ -174,5 +176,8 @@
+@@ -174,5 +181,8 @@
  // Load our code once ready
  app.once('ready', function () {
 +	// Expose the native QDevBot window and its safety controls to Windows UI Automation.

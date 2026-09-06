@@ -117,6 +117,11 @@ function fixture() {
         "--disable-extension",
       ].map((flag) => `'${flag}'`),
       "args['disable-extensions'] = true;",
+      "delete args['file-uri'];",
+      "delete args['folder-uri'];",
+      "delete args['profile'];",
+      "delete args['profile-temp'];",
+      "args['goto'] = false;",
     ].join("\n"),
   );
   write(
