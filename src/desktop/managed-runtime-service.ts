@@ -92,6 +92,18 @@ function manifestHash(manifest: DesktopManagedRuntimeManifest): string {
   return createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
 }
 
+export function managedRuntimeReleaseDirectoryName(
+  runtimeId: string,
+  hash: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  // Keep the interpreter-facing Windows prefix short enough for packages with
+  // valid paths near MAX_PATH. The full manifest is still verified on reuse.
+  return targetPlatform === "win32"
+    ? BigInt(`0x${hash.slice(0, 16)}`).toString(36).padStart(13, "0")
+    : `${runtimeId}-${hash.slice(0, 16)}`;
+}
+
 function validateRelativePath(value: string, label: string): string {
   if (!value || isAbsolute(value) || value.includes("\0")) throw new Error(`${label} must be a safe relative path.`);
   const normalized = value.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -270,7 +282,7 @@ export class DesktopManagedRuntimeService {
   constructor(options: ManagedRuntimeOptions = {}) {
     this.managedPath = resolve(options.managedPath ?? join(homedir(), ".qdevbot", "runtime", "managed"));
     this.runtimeRoot = dirname(this.managedPath);
-    this.releasesPath = join(this.runtimeRoot, "releases");
+    this.releasesPath = join(this.runtimeRoot, process.platform === "win32" ? "r" : "releases");
     this.lockPath = join(this.runtimeRoot, "managed-runtime.lock");
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? dirname(process.execPath);
     this.manifestPath = resolve(
@@ -420,7 +432,7 @@ export class DesktopManagedRuntimeService {
   }
 
   private releasePath(manifest: DesktopManagedRuntimeManifest, hash: string): string {
-    return join(this.releasesPath, `${manifest.runtimeId}-${hash.slice(0, 16)}`);
+    return join(this.releasesPath, managedRuntimeReleaseDirectoryName(manifest.runtimeId, hash));
   }
 
   private async verifyRelease(releasePath: string, manifest: DesktopManagedRuntimeManifest): Promise<Record<string, string>> {

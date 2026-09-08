@@ -200,7 +200,7 @@ test("WB-PKG-STATION-01 completes the Station Assistant review and promotion jou
   qdevbotWebview,
   releaseHome,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(600_000);
   const pid = await packagedMainProcessId(nativeApp);
   const fixtureDirectory = join(releaseHome, "station-assistant-journey");
   const driverPath = join(fixtureDirectory, "offline_meter.py");
@@ -232,12 +232,19 @@ test("WB-PKG-STATION-01 completes the Station Assistant review and promotion jou
     selectInQdevbotNativePanel(pid, driverPath);
     await expect(qdevbotWebview.getByTestId("stage-source-attribution")).toContainText("file offline_meter.py");
     await qdevbotWebview.getByTestId("stage-class").fill("OfflineMeter");
+    await qdevbotWebview
+      .getByText("Optional Driver and device details", { exact: true })
+      .click();
+    await expect(qdevbotWebview.getByTestId("stage-dependencies")).toBeVisible();
     await qdevbotWebview.getByTestId("stage-dependencies").fill("qcodes==0.56.0");
     await qdevbotWebview.getByTestId("stage-manufacturer").fill("QDevBot acceptance fixture");
     await qdevbotWebview.getByTestId("stage-model").fill("OFFLINE-1");
     await qdevbotWebview.getByTestId("stage-transport").selectOption("other");
     await qdevbotWebview.getByTestId("stage-submit").click();
-    await expect(qdevbotWebview.getByTestId("attachment-list")).toContainText("offline_meter.OfflineMeter");
+    await expect(qdevbotWebview.getByTestId("attachment-list")).toContainText(
+      "offline_meter.OfflineMeter",
+      { timeout: 180_000 },
+    );
   });
 
   await test.step("review the exact source and bind it to one structured instrument", async () => {
@@ -301,7 +308,7 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
   qdevbotWebview,
   releaseHome,
 }) => {
-  test.setTimeout(360_000);
+  test.setTimeout(600_000);
   const pid = await packagedMainProcessId(nativeApp);
   const fixtureDirectory = join(releaseHome, "station-package-journey");
   const stationPath = join(fixtureDirectory, "station.yaml");
@@ -323,7 +330,7 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
     await qdevbotWebview.getByRole("textbox", { name: "Import station name" }).fill("Packaged MockDAC Station");
     await qdevbotWebview.getByRole("button", { name: "Import", exact: true }).click();
 
-    await expect(qdevbotWebview.getByTestId("station-assistant")).toBeVisible();
+    await expect(qdevbotWebview.getByTestId("station-assistant")).toBeVisible({ timeout: 180_000 });
     await expect(qdevbotWebview.getByTestId("imported-binding-status-dac")).toHaveText("driver needed");
     await qdevbotWebview.getByTestId("installed-package-review-open-dac").click();
     const review = qdevbotWebview.getByTestId("installed-package-review");

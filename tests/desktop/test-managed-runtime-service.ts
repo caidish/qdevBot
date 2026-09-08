@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DesktopManagedRuntimeService,
+  managedRuntimeReleaseDirectoryName,
   type DesktopManagedRuntimeManifest,
   type DesktopManagedRuntimeProgress,
 } from "../../src/desktop/managed-runtime-service.js";
@@ -132,6 +133,16 @@ function makeFixture(options: {
 }
 
 describe("DesktopManagedRuntimeService", () => {
+  it("keeps Windows release names below the legacy interpreter path budget", () => {
+    const runtimeId = "qdevbot-runtime-win32-x64-py3.12.12-" + "a".repeat(64);
+    const hash = "b".repeat(64);
+
+    expect(managedRuntimeReleaseDirectoryName(runtimeId, hash, "win32")).toBe(
+      BigInt(`0x${hash.slice(0, 16)}`).toString(36).padStart(13, "0"),
+    );
+    expect(managedRuntimeReleaseDirectoryName(runtimeId, hash, "darwin")).toBe(`${runtimeId}-${hash.slice(0, 16)}`);
+  });
+
   it("yields after publishing progress before starting the next blocking phase", async () => {
     const fixture = makeFixture();
 
@@ -156,6 +167,9 @@ describe("DesktopManagedRuntimeService", () => {
     expect(installed.versions.python).toBe("3.13.5");
     expect(lstatSync(fixture.managedPath).isSymbolicLink()).toBe(true);
     expect(realpathSync(fixture.managedPath)).toBe(installed.releasePath);
+    expect(dirname(installed.releasePath!)).toBe(
+      join(dirname(fixture.managedPath), process.platform === "win32" ? "r" : "releases"),
+    );
     expect(fixture.progress.map((event) => event.phase)).toEqual(["verify", "extract", "probe", "activate", "complete"]);
     expect(await fixture.service.install()).toMatchObject({ state: "ready", releasePath: installed.releasePath });
   });
