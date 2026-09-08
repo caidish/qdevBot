@@ -9,7 +9,7 @@ import { readIsolatedOperationLedger, terminalSafetyOperationsSince } from "../d
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../desktop-release/support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../desktop-release/support/tutorial-journey.js";
 import { suiteEnvironment } from "../desktop/suite-python.js";
-import { killPreparedExtensionHost, launchPreparedSecondary, test, expect } from "./support/prepared-codeoss.js";
+import { killPreparedExtensionHost, launchPreparedSecondary, preparedCodeOssGlobalStorageDatabase, test, expect } from "./support/prepared-codeoss.js";
 
 function cspDirectives(content: string): Map<string, string[]> {
   return new Map(content.split(";").map((part) => part.trim()).filter(Boolean).map((part) => {
@@ -470,9 +470,19 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       expect(menu.filter((label) => label === required)).toHaveLength(1);
     }
     expect(menu.join("\n")).not.toMatch(/Open (?:File|Folder|Workspace)|Profiles|Extensions|Command Palette|Developer|Tasks|^Run$|^Go$|^View$/m);
-    await expect(codeossWindow.locator('.monaco-workbench [title*="forbidden.txt"], .monaco-workbench [title*="forbidden.code-workspace"]')).toHaveCount(0);
-    await expect(codeossWindow.locator(".monaco-workbench .editor-instance:visible, .monaco-workbench .welcomePage:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
-    const state = new Database(join(codeossHome, "user-data", "User", "globalStorage", "state.vscdb"), { readonly: true });
+    const argvWindows = codeossApp.windows();
+    expect(argvWindows.length, "the original product window must remain open after secondary argv delivery").toBeGreaterThan(0);
+    for (const window of argvWindows) {
+      await expect(window.locator(PRIMARY_ROOT_SELECTOR)).toBeVisible();
+      await assertNormalMonacoIsInert(window);
+      await expect(window.locator('.monaco-workbench [title*="forbidden.txt"], .monaco-workbench [title*="forbidden.code-workspace"]')).toHaveCount(0);
+      await expect(window.locator(".monaco-workbench .editor-instance:visible, .monaco-workbench .welcomePage:visible, .monaco-workbench .panel:visible")).toHaveCount(0);
+    }
+    for (const window of argvWindows) {
+      if (window !== codeossWindow) await window.close();
+    }
+    await expect.poll(() => codeossApp.windows().length).toBe(1);
+    const state = new Database(preparedCodeOssGlobalStorageDatabase(codeossHome), { readonly: true });
     try {
       const restored = state.prepare("SELECT key FROM ItemTable WHERE key=?")
         .get("qdevbot.primaryWorkbench.restore");
@@ -577,7 +587,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       expect(await extensionBarrier.reached).toEqual({ method: "GET", url: "/v1/models" });
       expect(records.filter((record) => outgoingRequestId(record) === extensionRequestId)).toHaveLength(1);
       const killRecordIndex = records.length;
-      expect(killPreparedExtensionHost(codeossApp)).toBeGreaterThan(1);
+      expect(await killPreparedExtensionHost(codeossApp)).toBeGreaterThan(1);
       await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.chrome)).toBeVisible();
       await expect.poll(() => records.slice(killRecordIndex).filter(isPriorityBridgeFailure).length, { timeout: 30_000 }).toBeGreaterThan(0);
       const afterExtensionRecovery = await waitForLifecycle(records, "extension-host-recovery", observed.lifecycle.generation);

@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 360
     env:
       QDEVBOT_WINDOWS_RELEASE_LEVEL: ${{ inputs.level }}
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\ms-playwright
 
     steps:
       - uses: actions/checkout@v7
@@ -62,6 +63,7 @@ jobs:
         shell: pwsh
         run: |
           npm ci
+          npx playwright install chromium
           python -m pip install --disable-pip-version-check -c desktop/runtime/managed-runtime.constraints.txt instrmcp==2.4.3 jupyterlab==4.6.2 qcodes==0.56.0 qmeasure==1.2.7 ruamel-yaml==0.19.1
           python -m pip check
           $python = (python -c "import sys; print(sys.executable)").Trim()

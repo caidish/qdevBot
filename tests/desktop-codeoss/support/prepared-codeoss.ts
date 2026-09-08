@@ -246,13 +246,22 @@ async function removePreparedHome(home: string): Promise<void> {
   throw lastError;
 }
 
+function preparedCodeOssUserDataPath(home: string): string {
+  // VSCODE_DEV fixes the product directory to code-oss-dev under VSCODE_APPDATA.
+  return join(home, "code-oss-dev");
+}
+
+export function preparedCodeOssGlobalStorageDatabase(home: string): string {
+  return join(preparedCodeOssUserDataPath(home), "User", "globalStorage", "state.vscdb");
+}
+
 function archivePreparedDiagnostics(home: string, diagnostics: string[]): void {
   const artifactDirectory = process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY;
   if (!artifactDirectory) return;
   const archive = join(artifactDirectory, `codeoss-user-logs-${home.split(/[\\/]/).at(-1) ?? "unknown"}`);
   try {
     mkdirSync(archive, { recursive: true, mode: 0o700 });
-    const logs = join(home, "user-data", "logs");
+    const logs = join(preparedCodeOssUserDataPath(home), "logs");
     if (existsSync(logs)) cpSync(logs, join(archive, "logs"), { recursive: true, force: true });
     writeFileSync(join(archive, "renderer-and-process.log"), `${diagnostics.join("\n")}\n`, { mode: 0o600 });
   } catch (error) {
@@ -260,23 +269,34 @@ function archivePreparedDiagnostics(home: string, diagnostics: string[]): void {
   }
 }
 
-export function killPreparedExtensionHost(app: ElectronApplication): number {
+export async function killPreparedExtensionHost(app: ElectronApplication): Promise<number> {
   const rootPid = app.process().pid;
   if (!rootPid) throw new Error("Prepared Code OSS application PID is unavailable");
   const owner = preparedProcessOwner();
-  const rows = process.platform === "win32"
-    ? windowsProcessSecurityInventory(rootPid).map((row) => ({
-        pid: row.pid,
-        ppid: row.ppid,
-        owner: row.sid,
-        command: row.command,
-        environment: row.environment,
-      }))
-    : preparedProcessRows();
-  const targets = selectPreparedExtensionHosts(rows, rootPid, owner, process.platform);
-  if (targets.length !== 1) throw new Error(`Expected one prepared Code OSS extension host, found ${targets.length}`);
-  process.kill(targets[0].pid, "SIGKILL");
-  return targets[0].pid;
+  let observedTargets = 0;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rows = process.platform === "win32"
+      ? windowsProcessSecurityInventory(rootPid).map((row) => ({
+          pid: row.pid,
+          ppid: row.ppid,
+          owner: row.sid,
+          command: row.command,
+          environment: row.environment,
+        }))
+      : preparedProcessRows();
+    const targets = selectPreparedExtensionHosts(rows, rootPid, owner, process.platform);
+    observedTargets = targets.length;
+    if (targets.length === 1) {
+      try {
+        process.kill(targets[0].pid, "SIGKILL");
+        return targets[0].pid;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+    if (attempt < 2) await sleep(250);
+  }
+  throw new Error(`Expected one stable prepared Code OSS extension host, last observed ${observedTargets}`);
 }
 
 export async function crashPreparedWebviewRenderer(app: ElectronApplication): Promise<number> {
@@ -354,6 +374,7 @@ function preparedEnvironment(tree: string, home: string): Record<string, string>
     QDEVBOT_CAPABILITY: "qdevbot-secret-canary-must-not-reach-terminal",
     VSCODE_DEV: "1",
     VSCODE_CWD: tree,
+    VSCODE_APPDATA: home,
     QDEVBOT_HOME: join(home, ".qdevbot"),
   };
   return process.platform === "win32"
@@ -388,10 +409,8 @@ export function launchPreparedSecondary(tree: string, home: string, args: string
 }
 
 function seedPreparedRestoreAndArgvCorpus(home: string): void {
-  const userData = join(home, "user-data");
-  const globalStorage = join(userData, "User", "globalStorage");
-  mkdirSync(globalStorage, { recursive: true, mode: 0o700 });
-  const database = join(globalStorage, "state.vscdb");
+  const database = preparedCodeOssGlobalStorageDatabase(home);
+  mkdirSync(dirname(database), { recursive: true, mode: 0o700 });
   const state = new Database(database);
   try {
     state.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
