@@ -264,6 +264,7 @@ describe("native Code OSS release support", () => {
 
   it("attests a continuous first-frame stream without treating an unchanged display as a missing frame", () => {
     const captureSource = readFileSync(new URL("../../desktop-release/support/native-first-frame.ts", import.meta.url), "utf8");
+    const windowsCaptureSource = readFileSync(new URL("../../desktop-release/support/windows-native-first-frame.cs", import.meta.url), "utf8");
     const packagedSpec = readFileSync(new URL("../../desktop-release/package/primary-workbench.spec.ts", import.meta.url), "utf8");
     expect(captureSource).toContain('{ kind: "capture-stop"; unixMs: number; monotonicNs: number }');
     expect(captureSource).toContain('emit(["kind": "capture-stop"');
@@ -272,6 +273,8 @@ describe("native Code OSS release support", () => {
     expect(packagedSpec).toContain("capture.captureStoppedAtMonotonicNs");
     expect(packagedSpec).toContain('"webview-ui", "assets", "index.js"');
     expect(packagedSpec).not.toContain("maxInterFrameGapMs");
+    expect(windowsCaptureSource).toContain("return stoppedAt - firstFrameAt >= minimumCaptureMs * 1000000L ? 0 : 69;");
+    expect(windowsCaptureSource).not.toContain("lastFrameAt - firstFrameAt");
   });
 
   it("waits for the native picker's locale-independent enabled confirmation instead of racing filesystem navigation", () => {

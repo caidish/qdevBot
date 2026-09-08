@@ -525,7 +525,6 @@ internal static class QDevBotWindowsFrameCapture
         var frameCount = 0;
         var captureFailures = 0;
         long firstFrameAt = 0;
-        long lastFrameAt = 0;
         while (MonotonicNs() < deadline && frameCount < maxFrames)
         {
             if (DwmFlush() != 0) break;
@@ -553,7 +552,6 @@ internal static class QDevBotWindowsFrameCapture
                 continue;
             }
             if (firstFrameAt == 0) firstFrameAt = frame.capturedAtMonotonicNs;
-            lastFrameAt = frame.capturedAtMonotonicNs;
             Emit(new {
                 kind = "frame",
                 ordinal = frame.ordinal,
@@ -570,9 +568,10 @@ internal static class QDevBotWindowsFrameCapture
             if (frame.capturedAtMonotonicNs - firstFrameAt >= minimumCaptureMs * 1000000L) break;
             Thread.Sleep(1);
         }
-        Emit(new { kind = "capture-stop", unixMs = UnixMs(), monotonicNs = MonotonicNs() });
+        var stoppedAt = MonotonicNs();
+        Emit(new { kind = "capture-stop", unixMs = UnixMs(), monotonicNs = stoppedAt });
         if (frameCount == 0) return 68;
-        return lastFrameAt - firstFrameAt >= minimumCaptureMs * 1000000L ? 0 : 69;
+        return stoppedAt - firstFrameAt >= minimumCaptureMs * 1000000L ? 0 : 69;
     }
 
     public static int Main(string[] arguments)
