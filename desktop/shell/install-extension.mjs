@@ -150,6 +150,18 @@ function adapterDependencyManifestFiles(manifest) {
   return files.length > 0 ? files : null;
 }
 
+function treeEntryOrder(left, right) {
+  // Match treeEntries(): sort each directory's names by UTF-16, then descend.
+  const leftParts = left.path.split("/");
+  const rightParts = right.path.split("/");
+  const sharedLength = Math.min(leftParts.length, rightParts.length);
+  for (let index = 0; index < sharedLength; index += 1) {
+    if (leftParts[index] === rightParts[index]) continue;
+    return leftParts[index] < rightParts[index] ? -1 : 1;
+  }
+  return leftParts.length - rightParts.length;
+}
+
 function manifestFilesForStaging(staging, previousAdapterDependencyFiles) {
   if (!previousAdapterDependencyFiles) return treeEntries(staging);
   const files = [
@@ -157,7 +169,7 @@ function manifestFilesForStaging(staging, previousAdapterDependencyFiles) {
       exclude: (path) => path === ADAPTER_DEPENDENCIES_PREFIX || path.startsWith(`${ADAPTER_DEPENDENCIES_PREFIX}/`),
     }),
     ...previousAdapterDependencyFiles,
-  ].sort((left, right) => left.path.localeCompare(right.path));
+  ].sort(treeEntryOrder);
   return files;
 }
 

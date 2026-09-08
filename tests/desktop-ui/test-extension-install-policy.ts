@@ -75,6 +75,9 @@ function fixture() {
   }
   writeFileSync(join(workspaceTemplate, "AGENTS.md"), "# Packaged workspace\n");
   writeFileSync(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = 1;\n");
+  mkdirSync(join(adapterNodeModulesPath, "mixed-order", "build"), { recursive: true });
+  writeFileSync(join(adapterNodeModulesPath, "mixed-order", "LICENSE"), "fixture license\n");
+  writeFileSync(join(adapterNodeModulesPath, "mixed-order", "build", "index.js"), "module.exports = 3;\n");
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool"), { recursive: true });
   mkdirSync(join(adapterNodeModulesPath, "nested", "node_modules", ".bin"), { recursive: true });
   writeFileSync(join(adapterNodeModulesPath, "nested", "node_modules", "tool", "index.js"), "module.exports = 2;\n");
