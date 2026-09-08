@@ -358,14 +358,9 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
     await expect(qdevbotWebview.getByTestId("assistant-import-migration-status")).toContainText("ready");
   });
 
-  await test.step("prepare, commit, and promote the immutable package-backed Station revision", async () => {
-    await qdevbotWebview.getByTestId("assistant-continue").click();
-    await expect(qdevbotWebview.getByTestId("model-editor")).toBeVisible();
-    await qdevbotWebview.getByTestId("assistant-continue").click();
-    await expect(qdevbotWebview.getByTestId("capability-package-reviewed-dac")).toBeVisible();
-    await expect(qdevbotWebview.getByTestId("capability-progress")).toContainText("1 of 1 instruments reviewed");
-    await qdevbotWebview.getByTestId("assistant-continue").click();
-    await expect(qdevbotWebview.getByTestId("preview-panel")).toBeVisible();
+  await test.step("await automatic preparation, then commit and promote the immutable package-backed Station revision", async () => {
+    await expect(qdevbotWebview.getByTestId("preview-panel")).toBeVisible({ timeout: 180_000 });
+    await expect(qdevbotWebview.getByTestId("assistant-model-candidate-restored")).toBeVisible();
     await qdevbotWebview.getByTestId("preview-generate").click();
     await expect(qdevbotWebview.getByTestId("preview-result")).toBeVisible({ timeout: 120_000 });
     await expect(qdevbotWebview.getByTestId("preview-result")).toContainText("missing-safety");

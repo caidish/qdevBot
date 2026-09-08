@@ -30,6 +30,11 @@ describe("method-aware request deadlines", () => {
     expect(desktopRequestTimeout({ method: "tutorial.create" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "experiment.stop" })).toBe(10 * 60_000);
     expect(desktopRequestTimeout({ method: "station.health" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "station.assistant.import.migration.get" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "station.assistant.import.migration.apply" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "station.assistant.profile.preview" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "station.assistant.revision.commit" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "station.revision.promote" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "station.assistant.driver.capability.inspect" })).toBe(2 * 60_000);
     expect(desktopRequestTimeout({ method: "station.assistant.driver.package.capability.inspect" })).toBe(2 * 60_000);
     expect(desktopRequestTimeout({ method: "config.get" })).toBe(30_000);

@@ -78,6 +78,15 @@ export function desktopRequestTimeout(request: Record<string, unknown>): number 
     case "station.health":
     case "station.resource.discover":
       return 5 * 60_000;
+    case "station.assistant.import.migration.get":
+    case "station.assistant.import.migration.apply":
+    case "station.assistant.profile.preview":
+    case "station.assistant.revision.commit":
+    case "station.revision.promote":
+      // Imported Station authority is re-derived from immutable source and the
+      // selected runtime. Windows distribution fingerprints can exceed the
+      // interactive deadline while still making steady, bounded progress.
+      return 5 * 60_000;
     case "station.assistant.driver.capability.inspect":
     case "station.assistant.driver.package.capability.inspect":
       // The sandbox itself remains capped at 30s. Leave transport headroom for
