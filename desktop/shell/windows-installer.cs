@@ -356,6 +356,7 @@ namespace QDevBotInstaller
         private static int Main(string[] args)
         {
             EnableLongPathSupport();
+            bool interactive = args.Length == 0;
             bool cleanup = args.Length > 0 && args[0] == "--cleanup";
             bool verifyOnly = args.Length == 1 && args[0] == "--verify";
             bool verifyInstalled = args.Length == 1 && args[0] == "--verify-installed";
@@ -376,7 +377,7 @@ namespace QDevBotInstaller
                         if (args.Length == 0 || (args.Length == 1 && args[0] == "--install"))
                         {
                             Install(self, manifest, HashBytes(manifestBytes));
-                            MessageBoxW(IntPtr.Zero, "QDevBot Desktop was installed successfully.", "QDevBot Desktop", 0x40);
+                            if (interactive) MessageBoxW(IntPtr.Zero, "QDevBot Desktop was installed successfully.", "QDevBot Desktop", 0x40);
                             return 0;
                         }
                         if (args.Length == 1 && args[0] == "--verify")
@@ -403,7 +404,7 @@ namespace QDevBotInstaller
                         if (args.Length == 1 && args[0] == "--uninstall")
                         {
                             Uninstall(self, manifest, HashBytes(manifestBytes));
-                            MessageBoxW(IntPtr.Zero, "QDevBot Desktop was removed. Projects, experiments, logs, and user settings were not deleted.", "QDevBot Desktop", 0x40);
+                            if (interactive) MessageBoxW(IntPtr.Zero, "QDevBot Desktop was removed. Projects, experiments, logs, and user settings were not deleted.", "QDevBot Desktop", 0x40);
                             return 0;
                         }
                         throw new ArgumentException("Usage: installer [--install|--verify|--verify-installed|--uninstall]");
@@ -414,7 +415,7 @@ namespace QDevBotInstaller
             catch (Exception error)
             {
                 Console.Error.WriteLine(error.ToString());
-                if (!cleanup && !verifyOnly && !verifyInstalled) MessageBoxW(IntPtr.Zero, error.Message, "QDevBot Desktop installer failed", 0x10);
+                if (interactive) MessageBoxW(IntPtr.Zero, error.Message, "QDevBot Desktop installer failed", 0x10);
                 return 1;
             }
         }

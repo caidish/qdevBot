@@ -51,6 +51,25 @@ describe("DesktopProjectStore", () => {
     expect(existsSync(join(escaped, ".qdevbot", "project.json"))).toBe(false);
   });
 
+  it("rejects explicitly isolated HOME and QDevBot state boundaries", () => {
+    const isolatedHome = tempProject();
+    const isolatedState = join(tempProject(), "private-state");
+    const previousHome = process.env.HOME;
+    const previousQdevbotHome = process.env.QDEVBOT_HOME;
+    mkdirSync(join(isolatedState, "workspace"), { recursive: true });
+    try {
+      process.env.HOME = isolatedHome;
+      process.env.QDEVBOT_HOME = isolatedState;
+      expect(() => validateDesktopProjectPath(isolatedHome)).toThrow(/root or HOME/i);
+      expect(() => validateDesktopProjectPath(join(isolatedState, "workspace"))).toThrow(/private state/i);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      if (previousQdevbotHome === undefined) delete process.env.QDEVBOT_HOME;
+      else process.env.QDEVBOT_HOME = previousQdevbotHome;
+    }
+  });
+
   it("creates a bound notebook with one usable initial code cell", () => {
     const path = tempProject();
     const store = DesktopProjectStore.create(path, "Project");

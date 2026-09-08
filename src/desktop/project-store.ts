@@ -56,6 +56,16 @@ function pathContains(parent: string, child: string): boolean {
   return remainder === "" || (remainder !== ".." && !remainder.startsWith(`..${sep}`) && !isAbsolute(remainder));
 }
 
+function samePath(left: string, right: string): boolean {
+  return relative(left, right) === "";
+}
+
+function canonicalConfiguredBoundary(path: string | undefined): string | null {
+  if (!path || !isAbsolute(path)) return null;
+  const requested = resolve(path);
+  return existsSync(requested) ? realpathSync(requested) : requested;
+}
+
 function trustedDarwinSystemAlias(path: string): boolean {
   if (process.platform !== "darwin") return false;
   if (path === "/var") return realpathSync(path) === "/private/var";
@@ -82,12 +92,19 @@ export function validateDesktopProjectPath(projectPath: string): string {
   const existing = existsSync(requested);
   if (existing && !lstatSync(requested).isDirectory()) throw new Error("Project path must be a directory.");
   const canonical = existing ? realpathSync(requested) : requested;
-  const canonicalHome = realpathSync(resolve(homedir()));
-  const privateState = resolve(canonicalHome, ".qdevbot");
-  if (canonical === parse(canonical).root || canonical === canonicalHome) {
+  const homes = [...new Set([
+    canonicalConfiguredBoundary(homedir()),
+    canonicalConfiguredBoundary(process.env.HOME),
+    canonicalConfiguredBoundary(process.platform === "win32" ? process.env.USERPROFILE : undefined),
+  ].filter((path): path is string => path !== null))];
+  const privateStates = [...new Set([
+    ...homes.map((home) => canonicalConfiguredBoundary(join(home, ".qdevbot"))),
+    canonicalConfiguredBoundary(process.env.QDEVBOT_HOME),
+  ].filter((path): path is string => path !== null))];
+  if (samePath(canonical, parse(canonical).root) || homes.some((home) => samePath(canonical, home))) {
     throw new Error("Project directory cannot be the filesystem root or HOME directory.");
   }
-  if (pathContains(privateState, canonical)) {
+  if (privateStates.some((privateState) => pathContains(privateState, canonical))) {
     throw new Error("Project directory cannot be inside QDevBot private state.");
   }
   if (existing) {

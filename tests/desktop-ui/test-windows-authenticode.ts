@@ -269,6 +269,9 @@ describe("Windows Authenticode release signing", () => {
     expect(source).toContain("Directory.GetFiles(ExtendedPath(path)).Select(NormalPath).ToArray()");
     expect(source).toContain("Console.Error.WriteLine(error.ToString())");
     expect(source).toContain('bool verifyOnly = args.Length == 1 && args[0] == "--verify";');
+    expect(source).toContain("bool interactive = args.Length == 0;");
+    expect(source).toContain('if (interactive) MessageBoxW(IntPtr.Zero, "QDevBot Desktop was installed successfully.');
+    expect(source).toContain('if (interactive) MessageBoxW(IntPtr.Zero, error.Message, "QDevBot Desktop installer failed"');
     expect(source).toContain("IPropertyStore store = (IPropertyStore)link");
     expect(source).toContain("ContainsUtf16String(linkPath, appUserModelId)");
     expect(source).toContain("if (FileExists(link)) DeleteFile(link);");

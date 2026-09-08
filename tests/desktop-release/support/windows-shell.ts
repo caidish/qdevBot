@@ -655,8 +655,19 @@ function AttestedPackageProcessIds {
     throw 'The supplied QDevBot main process is unavailable or has no executable identity.'
   }
   $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $mainOwner = Invoke-CimMethod -InputObject $main[0] -MethodName GetOwnerSid -ErrorAction Stop
-  if ([string]$mainOwner.Sid -ne $currentSid) { throw 'The supplied QDevBot main process is not owned by the current user.' }
+  function ProcessOwnerSid($process, [int]$processId) {
+    try {
+      $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+      return [string]$owner.Sid
+    } catch {
+      $live = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $processId) -ErrorAction Stop
+      if ($null -eq $live) { return $null }
+      throw
+    }
+  }
+  $mainOwnerSid = ProcessOwnerSid $main[0] $mainPid
+  if ($null -eq $mainOwnerSid) { throw 'The supplied QDevBot main process exited during owner attestation.' }
+  if ($mainOwnerSid -ne $currentSid) { throw 'The supplied QDevBot main process is not owned by the current user.' }
   $expectedExecutable = [IO.Path]::GetFullPath([string]$main[0].ExecutablePath)
   $allowed = New-Object 'System.Collections.Generic.HashSet[int]'
   [void]$allowed.Add($mainPid)
@@ -667,8 +678,9 @@ function AttestedPackageProcessIds {
       if ($allowed.Contains($candidatePid) -or -not $allowed.Contains([int]$process.ParentProcessId)) { continue }
       if ([string]::IsNullOrWhiteSpace([string]$process.ExecutablePath) -or
           -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$process.ExecutablePath), $expectedExecutable)) { continue }
-      $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
-      if ([string]$owner.Sid -ne $currentSid) { throw 'A QDevBot descendant process is not owned by the current user.' }
+      $ownerSid = ProcessOwnerSid $process $candidatePid
+      if ($null -eq $ownerSid) { continue }
+      if ($ownerSid -ne $currentSid) { throw 'A QDevBot descendant process is not owned by the current user.' }
       [void]$allowed.Add($candidatePid)
       $added = $true
     }

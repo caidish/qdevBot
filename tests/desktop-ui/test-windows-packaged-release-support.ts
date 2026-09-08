@@ -298,6 +298,9 @@ describe("Windows packaged release evidence helpers", () => {
     expect(primaryPatch).toContain("product.applicationName === 'qdevbot-desktop') app.setAccessibilitySupportEnabled(true)");
     expect(primaryPatch).not.toContain("+if (process.platform === 'win32') app.setAccessibilitySupportEnabled(true);");
     expect(windowsShellSource).toContain("function AttestedPackageProcessIds");
+    expect(windowsShellSource).toContain("function ProcessOwnerSid");
+    expect(windowsShellSource).toContain('Get-CimInstance Win32_Process -Filter ("ProcessId=" + $processId)');
+    expect(windowsShellSource).toContain("if ($null -eq $ownerSid) { continue }");
     expect(windowsShellSource).toContain("$allowed.Contains([int]$process.ParentProcessId)");
     expect(windowsShellSource).toContain("SetSelectedPath($dialog, $dialogOwner");
     if (process.platform !== "win32") {
