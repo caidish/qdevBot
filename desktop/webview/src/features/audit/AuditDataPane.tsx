@@ -25,6 +25,18 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
+function projectRelativePickedPath(projectPath: string, pickedPath: string): string | null {
+  const root = projectPath.replace(/[\\/]+$/, "");
+  const comparableRoot = root.replace(/\\/g, "/");
+  const comparablePicked = pickedPath.replace(/\\/g, "/");
+  const windowsPath = /^[A-Za-z]:\//.test(comparableRoot) || comparableRoot.startsWith("//");
+  const prefix = `${comparableRoot}/`;
+  const inside = windowsPath
+    ? comparablePicked.toLowerCase().startsWith(prefix.toLowerCase())
+    : comparablePicked.startsWith(prefix);
+  return inside ? pickedPath.slice(root.length).replace(/^[\\/]+/, "") : null;
+}
+
 /**
  * Audit & Data tab. The audit timeline calls the real audit.list for the
  * selected Experiment (loading/empty/error/pagination via `next`), renders
@@ -308,13 +320,13 @@ export function AuditDataPane() {
             onClick={async () => {
               const picked = await store.pickFile("Choose a Project-owned output");
               if (!picked || !project) return;
-              const projectRoot = project.path.replace(/\/+$/, "");
-              if (!picked.startsWith(`${projectRoot}/`)) {
+              const relativePath = projectRelativePickedPath(project.path, picked);
+              if (!relativePath) {
                 setOutputPickerError("Choose a file inside the current Project.");
                 return;
               }
               setOutputPickerError(null);
-              setOutputPath(picked.slice(projectRoot.length + 1));
+              setOutputPath(relativePath);
             }}
           >
             Browse…

@@ -157,6 +157,11 @@ describe("SET: Settings information architecture", () => {
     await waitFor(() => expect((screen.getByTestId("diagnostics-export-path") as HTMLInputElement).value).toBe(
       "/tmp/qdevbot-diagnostics/qdevbot-diagnostics.json.gz",
     ));
+    transport.nextPickedPath = "C:\\Users\\release\\diagnostics";
+    fireEvent.click(screen.getByTestId("diagnostics-export-browse"));
+    await waitFor(() => expect((screen.getByTestId("diagnostics-export-path") as HTMLInputElement).value).toBe(
+      "C:\\Users\\release\\diagnostics\\qdevbot-diagnostics.json.gz",
+    ));
     fireEvent.change(await screen.findByTestId("diagnostics-export-path"), { target: { value: "/tmp/qdevbot-diagnostics.json.gz" } });
     fireEvent.click(screen.getByTestId("diagnostics-export"));
     const result = await screen.findByTestId("diagnostics-export-result");

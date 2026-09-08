@@ -4,6 +4,12 @@ import { RuntimeSetupSection } from "./RuntimeSetupSection";
 import { SafetyProviderPackagesSection } from "./SafetyProviderPackagesSection";
 import { DESKTOP_SCHEMA_VERSION } from "../../transport/types";
 
+function diagnosticsExportPath(directory: string): string {
+  const root = directory.replace(/[\\/]+$/, "");
+  const separator = /^[A-Za-z]:[\\/]/.test(root) || root.startsWith("\\\\") ? "\\" : "/";
+  return `${root}${separator}qdevbot-diagnostics.json.gz`;
+}
+
 const EFFORT_LEVELS: DesktopThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 /**
@@ -392,7 +398,7 @@ export function SettingsScreen() {
               type="button"
               onClick={async () => {
                 const directory = await store.pickDirectory("Choose a diagnostics export directory");
-                if (directory) setDiagnosticsPath(`${directory.replace(/\/+$/, "")}/qdevbot-diagnostics.json.gz`);
+                if (directory) setDiagnosticsPath(diagnosticsExportPath(directory));
               }}
               data-testid="diagnostics-export-browse"
             >

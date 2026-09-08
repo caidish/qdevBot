@@ -599,12 +599,22 @@ public static class QDevBotNativeFileDialog {
     return result;
   }
 
-  public static IntPtr[] Find(int processId) {
+  private static bool OwnedBy(IntPtr window, int processId) {
+    uint owner;
+    GetWindowThreadProcessId(window, out owner);
+    return owner == (uint)processId;
+  }
+
+  public static IntPtr[] Find(int[] processIds) {
+    var allowed = new HashSet<uint>();
+    foreach (var processId in processIds) {
+      if (processId > 1) allowed.Add((uint)processId);
+    }
     var matches = new List<IntPtr>();
     EnumWindowProc callback = delegate(IntPtr candidate, IntPtr unused) {
       uint owner;
       GetWindowThreadProcessId(candidate, out owner);
-      if (owner == processId && ClassName(candidate) == "#32770" && IsWindowVisible(candidate)
+      if (allowed.Contains(owner) && ClassName(candidate) == "#32770" && IsWindowVisible(candidate)
           && FindControl(candidate, 1, "Button") != IntPtr.Zero && FindControl(candidate, 2, "Button") != IntPtr.Zero) {
         matches.Add(candidate);
       }
@@ -614,36 +624,77 @@ public static class QDevBotNativeFileDialog {
     return matches.ToArray();
   }
 
-  public static bool SetSelectedPath(IntPtr dialog, string path) {
-    var edit = FindControl(dialog, 1148, "Edit");
-    if (edit == IntPtr.Zero) edit = FindControl(dialog, 1152, "Edit");
-    return edit != IntPtr.Zero && SendMessage(edit, SetText, IntPtr.Zero, path) != IntPtr.Zero;
+  public static int Owner(IntPtr dialog) {
+    uint owner;
+    GetWindowThreadProcessId(dialog, out owner);
+    return (int)owner;
   }
 
-  public static bool Invoke(IntPtr dialog, int id) {
+  public static bool SetSelectedPath(IntPtr dialog, int processId, string path) {
+    if (!OwnedBy(dialog, processId)) return false;
+    var edit = FindControl(dialog, 1148, "Edit");
+    if (edit == IntPtr.Zero) edit = FindControl(dialog, 1152, "Edit");
+    return OwnedBy(dialog, processId) && edit != IntPtr.Zero && SendMessage(edit, SetText, IntPtr.Zero, path) != IntPtr.Zero;
+  }
+
+  public static bool Invoke(IntPtr dialog, int processId, int id) {
+    if (!OwnedBy(dialog, processId)) return false;
     var button = FindControl(dialog, id, "Button");
-    return button != IntPtr.Zero && PostMessage(button, ButtonClick, IntPtr.Zero, IntPtr.Zero);
+    return OwnedBy(dialog, processId) && button != IntPtr.Zero && PostMessage(button, ButtonClick, IntPtr.Zero, IntPtr.Zero);
   }
 
   public static bool Exists(IntPtr dialog) { return IsWindow(dialog); }
 }
 '@
 
+function AttestedPackageProcessIds {
+  $mainPid = [int]$env:QDEVBOT_WINDOW_PID
+  $rows = @(Get-CimInstance Win32_Process -Filter "Name='QDevBot Desktop.exe'")
+  $main = @($rows | Where-Object { [int]$_.ProcessId -eq $mainPid })
+  if ($main.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$main[0].ExecutablePath)) {
+    throw 'The supplied QDevBot main process is unavailable or has no executable identity.'
+  }
+  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $mainOwner = Invoke-CimMethod -InputObject $main[0] -MethodName GetOwnerSid -ErrorAction Stop
+  if ([string]$mainOwner.Sid -ne $currentSid) { throw 'The supplied QDevBot main process is not owned by the current user.' }
+  $expectedExecutable = [IO.Path]::GetFullPath([string]$main[0].ExecutablePath)
+  $allowed = New-Object 'System.Collections.Generic.HashSet[int]'
+  [void]$allowed.Add($mainPid)
+  do {
+    $added = $false
+    foreach ($process in $rows) {
+      $candidatePid = [int]$process.ProcessId
+      if ($allowed.Contains($candidatePid) -or -not $allowed.Contains([int]$process.ParentProcessId)) { continue }
+      if ([string]::IsNullOrWhiteSpace([string]$process.ExecutablePath) -or
+          -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$process.ExecutablePath), $expectedExecutable)) { continue }
+      $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+      if ([string]$owner.Sid -ne $currentSid) { throw 'A QDevBot descendant process is not owned by the current user.' }
+      [void]$allowed.Add($candidatePid)
+      $added = $true
+    }
+  } while ($added)
+  $allowed | ForEach-Object { [int]$_ }
+}
+
+$attestedPids = [int[]]@(AttestedPackageProcessIds)
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 do {
-  $dialogs = @([QDevBotNativeFileDialog]::Find([int]$env:QDEVBOT_WINDOW_PID))
+  $dialogs = @([QDevBotNativeFileDialog]::Find($attestedPids))
   if ($dialogs.Count -gt 1) { throw 'More than one exact QDevBot native file dialog was visible.' }
   if ($dialogs.Count -eq 1) { $dialog = $dialogs[0]; break }
   Start-Sleep -Milliseconds 50
 } while ([DateTime]::UtcNow -lt $deadline)
-if ($null -eq $dialog) { throw 'The exact QDevBot native Windows file dialog did not appear.' }
+if ($null -eq $dialog) { throw 'The exact QDevBot native Windows file dialog did not appear in the attested package process tree.' }
+$dialogOwner = [QDevBotNativeFileDialog]::Owner($dialog)
+$attestedPids = [int[]]@(AttestedPackageProcessIds)
+if ($attestedPids -notcontains $dialogOwner) { throw 'The exact QDevBot native Windows file dialog changed process ownership.' }
 
 if ($env:QDEVBOT_UIA_MODE -eq 'select-path' -and
-    -not [QDevBotNativeFileDialog]::SetSelectedPath($dialog, $env:QDEVBOT_UIA_PATH)) {
+    -not [QDevBotNativeFileDialog]::SetSelectedPath($dialog, $dialogOwner, $env:QDEVBOT_UIA_PATH)) {
   throw 'The exact QDevBot native Windows file dialog did not accept the selected path.'
 }
 $button = if ($env:QDEVBOT_UIA_MODE -eq 'cancel') { 2 } else { 1 }
-if (-not [QDevBotNativeFileDialog]::Invoke($dialog, $button)) {
+if (-not [QDevBotNativeFileDialog]::Invoke($dialog, $dialogOwner, $button)) {
   throw 'The exact QDevBot native Windows file dialog button could not be invoked.'
 }
 $deadline = [DateTime]::UtcNow.AddSeconds(10)

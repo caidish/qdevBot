@@ -113,7 +113,7 @@ describe("AUD: audit timeline and data browsing", () => {
   });
 
   it("AUD-6b uses native file pickers and keeps recorded outputs inside the current Project", async () => {
-    const { transport } = await renderWorkspace();
+    const { store, transport } = await renderWorkspace();
     const picks = [
       "/Volumes/instrument/run-43.csv",
       "/Users/scientist/Projects/auto-tip/data/squid-tip-vi-sweep-a1b2c3d4/run-43.db",
@@ -136,6 +136,11 @@ describe("AUD: audit timeline and data browsing", () => {
     expect((screen.getByTestId("output-path") as HTMLInputElement).value).toBe(
       "data/squid-tip-vi-sweep-a1b2c3d4/run-43.db",
     );
+
+    Object.assign(store.getState().project!, { path: "C:\\Users\\Release\\Projects\\auto-tip" });
+    picks.push("c:\\users\\release\\Projects\\auto-tip\\data\\run-44.db");
+    fireEvent.click(screen.getByTestId("record-output-browse"));
+    await waitFor(() => expect((screen.getByTestId("output-path") as HTMLInputElement).value).toBe("data\\run-44.db"));
   });
 
   it("AUD-7 browses redacted per-component raw logs for the selected Experiment", async () => {

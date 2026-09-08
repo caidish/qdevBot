@@ -6,7 +6,9 @@ import { packagedMainProcessId, test, expect } from "../support/native-app.js";
 import { cancelQdevbotNativePanel, selectInQdevbotNativePanel } from "../support/macos-native-dialog.js";
 
 async function expectNativePath(field: Locator, expected: string): Promise<void> {
-  const comparable = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
+  const comparable = (value: string): string => process.platform === "win32"
+    ? value.replace(/\//g, "\\").toLowerCase()
+    : value;
   await expect.poll(async () => comparable(await field.inputValue())).toBe(comparable(expected));
 }
 
