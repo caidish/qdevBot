@@ -152,13 +152,14 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
     try {
       const packagedApp = resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!);
       const clonedExecutable = join(clone, relative(packagedApp, packagedExecutable()));
+      const fatalMinimumCaptureMs = process.platform === "win32" ? 30_000 : 12_000;
       const fatalCapture = await captureEarliestNativeFrames({
         executable: clonedExecutable,
         home: fatalHome,
         userData: join(fatalHome, "u"),
         maxFrames: 900,
-        timeoutMs: 30_000,
-        minimumCaptureMs: 12_000,
+        timeoutMs: process.platform === "win32" ? 45_000 : 30_000,
+        minimumCaptureMs: fatalMinimumCaptureMs,
       });
       const fatalFrames = fatalCapture.frames;
       expect(fatalCapture.captureStartedAtUnixMs).toBeLessThan(fatalCapture.launchedAtUnixMs);
@@ -171,7 +172,7 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
       else expect(fatalFrames.every((frame) => frame.windowNumber === fatalCapture.targetWindowNumber)).toBe(true);
       expect(fatalFrames[0].capturedAtMonotonicNs).toBeGreaterThan(fatalCapture.launchedAtMonotonicNs);
       expect(fatalCapture.captureStoppedAtMonotonicNs).toBeGreaterThan(fatalFrames.at(-1)!.capturedAtMonotonicNs);
-      expect((fatalCapture.captureStoppedAtMonotonicNs - fatalFrames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(12_000);
+      expect((fatalCapture.captureStoppedAtMonotonicNs - fatalFrames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(fatalMinimumCaptureMs);
       expect(fatalFrames.every((frame) => expectedCapture.has(frame.discoveredBy)), "fatal capture must keep the same prelaunch compositor observer bound to the exact native window").toBe(true);
       expect(fatalFrames.every((frame) => !frame.blank), JSON.stringify(fatalFrames, null, 2)).toBe(true);
       const fatalText = fatalFrames.map((frame) => frame.visualText).join("\n");
