@@ -21,6 +21,11 @@ describe("method-aware request deadlines", () => {
   it("keeps paid turns and runtime operations beyond the interactive deadline", () => {
     expect(desktopRequestTimeout({ method: "prompt" })).toBe(6 * 60 * 60_000);
     expect(desktopRequestTimeout({ method: "runtime.managed.install" })).toBe(30 * 60_000);
+    expect(desktopRequestTimeout({ method: "runtime.managed.status" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "runtime.environment.list" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "runtime.environment.probe" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "runtime.environment.select" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "runtime.environment.fingerprint" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "project.open" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "tutorial.create" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "experiment.stop" })).toBe(10 * 60_000);

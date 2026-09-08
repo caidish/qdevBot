@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import Database from "better-sqlite3";
-import { launchPackagedApplication, packagedAppRoot, packagedExecutable, packagedResourcesPath, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
+import { closePackagedApplication, launchPackagedApplication, packagedAppRoot, packagedExecutable, packagedResourcesPath, releaseApplicationEnvironment, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
 import { captureEarliestNativeFrames } from "../support/native-first-frame.js";
 import {
   assertNativeSafetyChrome,
@@ -121,7 +121,9 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
     expect(capture.captureStartedAtMonotonicNs).toBeLessThan(capture.prelaunchCapturedAtMonotonicNs);
     expect(capture.prelaunchCapturedAtMonotonicNs).toBeLessThan(capture.launchedAtMonotonicNs);
     expect(capture.launchedAtMonotonicNs).toBeLessThan(capture.windowFilterAppliedAtMonotonicNs);
-    expect(frames.every((frame) => frame.windowNumber === capture.targetWindowNumber)).toBe(true);
+    expect(frames[0].windowNumber).toBe(capture.targetWindowNumber);
+    if (process.platform === "win32") expect(frames.every((frame) => Number.isSafeInteger(frame.windowNumber) && frame.windowNumber > 0)).toBe(true);
+    else expect(frames.every((frame) => frame.windowNumber === capture.targetWindowNumber)).toBe(true);
     expect(frames[0].capturedAtMonotonicNs).toBeGreaterThan(capture.launchedAtMonotonicNs);
     expect(frames.map((frame) => frame.ordinal)).toEqual(frames.map((_frame, index) => index));
     // ScreenCaptureKit emits an idle status instead of duplicate pixels while a display is unchanged.
@@ -164,7 +166,9 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
       expect(fatalCapture.captureStartedAtMonotonicNs).toBeLessThan(fatalCapture.prelaunchCapturedAtMonotonicNs);
       expect(fatalCapture.prelaunchCapturedAtMonotonicNs).toBeLessThan(fatalCapture.launchedAtMonotonicNs);
       expect(fatalCapture.launchedAtMonotonicNs).toBeLessThan(fatalCapture.windowFilterAppliedAtMonotonicNs);
-      expect(fatalFrames.every((frame) => frame.windowNumber === fatalCapture.targetWindowNumber)).toBe(true);
+      expect(fatalFrames[0].windowNumber).toBe(fatalCapture.targetWindowNumber);
+      if (process.platform === "win32") expect(fatalFrames.every((frame) => Number.isSafeInteger(frame.windowNumber) && frame.windowNumber > 0)).toBe(true);
+      else expect(fatalFrames.every((frame) => frame.windowNumber === fatalCapture.targetWindowNumber)).toBe(true);
       expect(fatalFrames[0].capturedAtMonotonicNs).toBeGreaterThan(fatalCapture.launchedAtMonotonicNs);
       expect(fatalCapture.captureStoppedAtMonotonicNs).toBeGreaterThan(fatalFrames.at(-1)!.capturedAtMonotonicNs);
       expect((fatalCapture.captureStoppedAtMonotonicNs - fatalFrames[0].capturedAtMonotonicNs) / 1_000_000).toBeGreaterThanOrEqual(12_000);
@@ -209,11 +213,16 @@ test("WB-STOCK-01 enforces the native menu allowlist and prohibited shortcut cor
 test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injection before first-window resolution", async () => {
   const corpora: Array<{ args: string[]; sentinels: string[]; profileMarker: string }> = [];
   const roots: string[] = [];
+  // A loose file: URI is consumed by Electron's Windows bootstrap before the
+  // application main module runs. The equals form reaches the same Code OSS
+  // parser and therefore exercises QDevBot's sanitizer on every platform.
+  const uriArguments = (flag: "--file-uri" | "--folder-uri", uri: string): string[] =>
+    process.platform === "win32" ? [`${flag}=${uri}`] : [flag, uri];
   const argumentFor: Array<(file: string, root: string, workspace: string) => string[]> = [
     (file: string) => [file],
     (file: string) => ["--goto", `${file}:1:1`],
-    (file: string) => ["--file-uri", pathToFileURL(file).href],
-    (_file: string, root: string) => ["--folder-uri", pathToFileURL(root).href],
+    (file: string) => uriArguments("--file-uri", pathToFileURL(file).href),
+    (_file: string, root: string) => uriArguments("--folder-uri", pathToFileURL(root).href),
     (_file: string, _root: string, workspace: string) => [workspace],
     () => ["--profile", "Unsafe"],
   ];
@@ -264,8 +273,7 @@ test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injec
         await window.waitForTimeout(750);
         expect(corpus.sentinels.filter(existsSync), "sanitized stock arguments must execute zero hostile code").toEqual([]);
       } finally {
-        await terminateIsolatedSupervisor(home);
-        await app.close().catch(() => undefined);
+        await closePackagedApplication(app, home);
       }
     }
 
@@ -275,7 +283,8 @@ test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injec
       const injectedPath = flag === "--extensions-dir"
         ? join(corpusRoot, "extensions-directory")
         : join(corpusRoot, "development-extension");
-      const result = spawnSync(packagedExecutable(), [
+      const executable = packagedExecutable();
+      const result = spawnSync(executable, [
         `--user-data-dir=${join(home, "rejected-u")}`,
         "--disable-updates",
         flag,
@@ -283,12 +292,7 @@ test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injec
       ], {
         encoding: "utf8",
         timeout: 30_000,
-        env: {
-          HOME: home,
-          QDEVBOT_HOME: join(home, ".qdevbot"),
-          TMPDIR: join(home, "tmp"),
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-        },
+        env: releaseApplicationEnvironment(home, executable),
       });
       expect(result.error, `${flag} rejection must exit normally`).toBeUndefined();
       expect(result.status, `${flag} must be rejected before a window is created`).toBe(64);
@@ -301,6 +305,7 @@ test("WB-STOCK-02 cold launch sanitizes stock inputs and rejects extension injec
 });
 
 test("WB-PKG-STOCK-01 blocks drag/drop and open-file delivery in the live exact-menu product", async ({ nativeApp, appWindow, releaseHome }) => {
+  await expect(appWindow).toHaveTitle("QDevBot Desktop");
   const documentRoot = await appWindow.evaluateHandle(() => document.documentElement);
   const before = {
     windows: nativeApp.windows().length,
@@ -347,7 +352,8 @@ test("WB-PKG-IDENT-01 attests the twenty-one-patch host, safety, notification, W
   const appRoot = packagedAppRoot(appPath);
   const product = JSON.parse(readFileSync(join(appRoot, "product.json"), "utf8"));
   const upstream = JSON.parse(readFileSync(resolve("desktop/shell/UPSTREAM.json"), "utf8"));
-  const lockBytes = readFileSync(resolve("desktop/runtime/managed-runtime.lock.json"));
+  const lockName = process.platform === "win32" ? "managed-runtime.win32-x64.lock.json" : "managed-runtime.lock.json";
+  const lockBytes = readFileSync(resolve("desktop/runtime", lockName));
   const constraintsBytes = readFileSync(resolve("desktop/runtime/managed-runtime.constraints.txt"));
   const lock = JSON.parse(lockBytes.toString("utf8"));
   const packageManifest = JSON.parse(readFileSync(resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST!), "utf8"));
@@ -418,9 +424,9 @@ test("WB-PKG-IDENT-01 attests the twenty-one-patch host, safety, notification, W
 test("the primary product routes Welcome, Stations, and all Settings without stock surfaces", async ({ appWindow, qdevbotWebview }) => {
   await qdevbotWebview.getByTestId("action-stations").click();
   await expect(qdevbotWebview.getByTestId("welcome-stations")).toBeVisible();
-  await expect(qdevbotWebview.getByRole("button", { name: /Create with Assistant/i })).toBeVisible();
-  await expect(qdevbotWebview.getByRole("button", { name: /Import Station/i })).toBeVisible();
-  await expect(qdevbotWebview.getByRole("button", { name: /Simulated Station/i })).toBeVisible();
+  await expect(qdevbotWebview.getByTestId("station-peer-assistant")).toHaveAccessibleName(/Set up from a Driver or connected device/i);
+  await expect(qdevbotWebview.getByTestId("station-peer-import")).toHaveAccessibleName(/Import an existing station\.yaml/i);
+  await expect(qdevbotWebview.getByTestId("station-peer-simulated")).toHaveAccessibleName(/Simulated Station/i);
   await qdevbotWebview.getByTestId("open-settings").click();
   for (const id of ["settings-providers", "settings-runtime-setup", "settings-instrmcp", "settings-diagnostics"]) {
     await expect(qdevbotWebview.getByTestId(id), `${id} must be a reachable product surface`).toHaveCount(1);

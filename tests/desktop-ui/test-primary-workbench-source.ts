@@ -18,6 +18,7 @@ const desktopStartupPath = join(preparedRoot, "src/vs/workbench/electron-sandbox
 const webviewElementPath = join(preparedRoot, "src/vs/workbench/contrib/webview/browser/webviewElement.ts");
 const workbenchServicesPath = join(preparedRoot, "src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts");
 const menubarPath = join(preparedRoot, "src/vs/platform/menubar/electron-main/menubar.ts");
+const electronUrlListenerPath = join(preparedRoot, "src/vs/platform/url/electron-main/electronUrlListener.ts");
 const windowsPath = join(preparedRoot, "src/vs/platform/windows/electron-main/windows.ts");
 const windowImplPath = join(preparedRoot, "src/vs/platform/windows/electron-main/windowImpl.ts");
 const extensionManifestPath = join(repositoryRoot, "desktop/extension/package.json");
@@ -565,6 +566,12 @@ describe("primary Workbench executable source architecture", () => {
     expect(implementation.getText()).toContain("this.applyState(this.windowState, hasMultipleDisplays, productService.applicationName !== 'qdevbot-desktop')");
     expect(setReady?.getText(implementation)).toContain("this.productService.applicationName === 'qdevbot-desktop'");
     expect(setReady?.getText(implementation)).toContain("this._win.show()");
+  });
+
+  it("WB-PROTOCOL-SRC-01 leaves the verified Windows URL registration under installer ownership", () => {
+    const listener = sourceFile(electronUrlListenerPath).getText();
+    expect(listener).toContain("isWindows && productService.applicationName !== 'qdevbot-desktop'");
+    expect(listener).toContain("app.setAsDefaultProtocolClient(productService.urlProtocol, process.execPath, windowsParameters)");
   });
 
   it("WB-MENU-SRC-01 gives the safe Quit action a stable native menu identity", () => {

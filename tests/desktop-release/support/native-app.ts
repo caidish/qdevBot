@@ -186,7 +186,13 @@ export type IsolatedSupervisorProcess = {
  * on Win32_Process, the owner behind that class's GetOwner method — so both are
  * fetched through CIM and returned in the same shape the caller already used.
  */
-function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: string } | null {
+type AttestedProcess = {
+  ownedByCurrentUser: boolean;
+  command: string;
+  executablePath?: string;
+};
+
+function attestedProcess(pid: number): AttestedProcess | null {
   if (process.platform === "win32") {
     const script = [
       // PowerShell writes stdout in the console code page, and this host's
@@ -200,7 +206,7 @@ function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: s
       // display form that varies with language and can be ambiguous.
       "$sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid",
       "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-      "[pscustomobject]@{ owned = ($sid -eq $me); command = $p.CommandLine } | ConvertTo-Json -Compress",
+      "[pscustomobject]@{ owned = ($sid -eq $me); command = $p.CommandLine; executable = $p.ExecutablePath } | ConvertTo-Json -Compress",
     ].join("; ");
     let stdout: string;
     try {
@@ -216,6 +222,7 @@ function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: s
     return {
       ownedByCurrentUser: reported.owned === true,
       command: typeof reported.command === "string" ? reported.command : "",
+      executablePath: typeof reported.executable === "string" ? reported.executable : undefined,
     };
   }
   let processLine: string;
@@ -230,6 +237,91 @@ function attestedProcess(pid: number): { ownedByCurrentUser: boolean; command: s
     ownedByCurrentUser: typeof process.getuid !== "function" || Number(match[1]) === process.getuid(),
     command: match[2],
   };
+}
+
+function attestedPackagedWindowsProcesses(expectedApplicationPath: string): Array<AttestedProcess & { pid: number }> {
+  const executable = packagedWindowsExecutable(realpathSync(resolve(expectedApplicationPath)));
+  const script = [
+    "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+    "$expected = [IO.Path]::GetFullPath($env:QDEVBOT_TEST_EXECUTABLE)",
+    "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='QDevBot Desktop.exe'\" -ErrorAction Stop | ForEach-Object {",
+    "  if ($_.ExecutablePath -and [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($_.ExecutablePath), $expected)) {",
+    "    $sid = (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid",
+    "    [pscustomobject]@{ pid = [int]$_.ProcessId; owned = ($sid -eq $me); command = $_.CommandLine; executable = $_.ExecutablePath }",
+    "  }",
+    "})",
+    "ConvertTo-Json -InputObject $rows -Compress",
+  ].join("; ");
+  const stdout = execFileSync(
+    windowsSystemExecutable("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      encoding: "utf8",
+      env: { ...process.env, QDEVBOT_TEST_EXECUTABLE: executable },
+      timeout: 15_000,
+    },
+  );
+  const reported: unknown = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
+  if (!Array.isArray(reported)) throw new Error("Packaged Windows process attestation did not return an array");
+  return reported.map((entry: unknown) => {
+    if (!entry || typeof entry !== "object") throw new Error("Packaged Windows process attestation returned an invalid row");
+    const row = entry as Record<string, unknown>;
+    if (!Number.isSafeInteger(row.pid) || Number(row.pid) <= 1
+      || typeof row.command !== "string" || typeof row.executable !== "string") {
+      throw new Error("Packaged Windows process attestation returned an invalid row");
+    }
+    return {
+      pid: Number(row.pid),
+      ownedByCurrentUser: row.owned === true,
+      command: row.command,
+      executablePath: row.executable,
+    };
+  });
+}
+
+async function waitForStablePackagedWindowsExit(
+  expectedApplicationPath: string,
+  timeoutMs: number,
+  stableMs = 750,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  let zeroSince: number | null = null;
+  while (Date.now() < deadline) {
+    if (attestedPackagedWindowsProcesses(expectedApplicationPath).length === 0) {
+      zeroSince ??= Date.now();
+      if (Date.now() - zeroSince >= stableMs) return true;
+    } else {
+      zeroSince = null;
+    }
+    await delay(100);
+  }
+  return false;
+}
+
+function terminateAttestedPackagedWindowsProcesses(expectedApplicationPath: string): void {
+  const executable = packagedWindowsExecutable(realpathSync(resolve(expectedApplicationPath)));
+  const expectedExecutable = executable.toLowerCase();
+  for (const processInfo of attestedPackagedWindowsProcesses(expectedApplicationPath)) {
+    // Re-attest each PID immediately before taskkill so PID reuse cannot turn a
+    // package-scoped cleanup into termination of an unrelated Windows process.
+    const current = attestedProcess(processInfo.pid);
+    if (!current) continue;
+    if (!current.ownedByCurrentUser || current.executablePath?.toLowerCase() !== expectedExecutable) {
+      throw new Error(`Refusing to force-close unattested packaged Electron PID ${processInfo.pid}`);
+    }
+    try {
+      execFileSync(windowsSystemExecutable("System32\\taskkill.exe"), ["/PID", String(processInfo.pid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: 15_000,
+      });
+    } catch {
+      const afterFailure = attestedProcess(processInfo.pid);
+      if (afterFailure?.ownedByCurrentUser && afterFailure.executablePath?.toLowerCase() === expectedExecutable) {
+        throw new Error(`Verified packaged Electron process did not terminate: ${processInfo.pid}`);
+      }
+    }
+  }
 }
 
 export function readIsolatedSupervisorProcess(
@@ -355,6 +447,76 @@ export async function terminateIsolatedSupervisor(
   if (!await waitForExit(stillOwned.pid, 5_000)) {
     throw new Error(`Verified Desktop supervisor did not exit after SIGKILL: ${stillOwned.pid}`);
   }
+}
+
+export async function closePackagedApplication(
+  app: ElectronApplication,
+  releaseHome: string,
+  expectedApplicationPath = packagedApplicationPath(),
+): Promise<void> {
+  if (process.platform !== "win32") {
+    await terminateIsolatedSupervisor(releaseHome, expectedApplicationPath);
+    await app.close().catch(() => undefined);
+    return;
+  }
+
+  const pid = app.process().pid;
+  if (!Number.isSafeInteger(pid) || !pid || pid <= 1) throw new Error("Packaged Electron process has no safe PID");
+  let closeSettled = false;
+  const closing = app.close()
+    .catch(() => undefined)
+    .finally(() => { closeSettled = true; });
+
+  // Shutdown and detached-supervisor startup can race. Start closing the main
+  // process first, then reap any supervisor that appears while it exits.
+  for (const pauseMs of [100, 500, 1_000]) {
+    await delay(pauseMs);
+    await terminateIsolatedSupervisor(releaseHome, expectedApplicationPath);
+    if (closeSettled) break;
+  }
+  if (!closeSettled) await Promise.race([closing, delay(10_000)]);
+
+  if (!closeSettled) {
+    const executable = packagedWindowsExecutable(realpathSync(resolve(expectedApplicationPath)));
+    const processEvidence = attestedProcess(pid);
+    if (processEvidence) {
+      const command = processEvidence.command.toLowerCase();
+      const prefix = `"${executable}"`.toLowerCase();
+      if (!processEvidence.ownedByCurrentUser || processEvidence.executablePath?.toLowerCase() !== executable.toLowerCase()
+        || (command !== prefix && !command.startsWith(`${prefix} `))) {
+        throw new Error(`Refusing to force-close unattested packaged Electron PID ${pid}`);
+      }
+      execFileSync(windowsSystemExecutable("System32\\taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        timeout: 15_000,
+      });
+    }
+  }
+  await terminateIsolatedSupervisor(releaseHome, expectedApplicationPath);
+  await Promise.race([closing, delay(5_000)]);
+  if (processExists(pid)) throw new Error(`Packaged Electron process remained live after bounded close: ${pid}`);
+
+  if (await waitForStablePackagedWindowsExit(expectedApplicationPath, 3_000)) return;
+  terminateAttestedPackagedWindowsProcesses(expectedApplicationPath);
+  if (!await waitForStablePackagedWindowsExit(expectedApplicationPath, 5_000)) {
+    const pids = attestedPackagedWindowsProcesses(expectedApplicationPath).map((processInfo) => processInfo.pid);
+    throw new Error(`Packaged Electron processes remained live after bounded close: ${pids.join(", ")}`);
+  }
+}
+
+export async function packagedMainProcessId(app: ElectronApplication): Promise<number> {
+  const pid = process.platform === "win32"
+    ? await app.evaluate(() => process.pid)
+    : app.process().pid;
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Packaged Electron main process has an unsafe PID: ${pid}`);
+  if (process.platform === "win32") {
+    const expectedExecutable = packagedExecutable().toLowerCase();
+    const evidence = attestedProcess(pid);
+    if (!evidence?.ownedByCurrentUser || evidence.executablePath?.toLowerCase() !== expectedExecutable) {
+      throw new Error(`Packaged Electron main process PID ${pid} failed executable and owner attestation`);
+    }
+  }
+  return pid;
 }
 
 export async function launchPackagedApplication(releaseHome: string, extraArguments: string[] = []): Promise<ElectronApplication> {
@@ -492,10 +654,7 @@ export const test = base.extend<NativeFixtures>({
     try {
       await use(app);
     } finally {
-      // The main process waits for its detached Desktop supervisor during
-      // shutdown, so reap the supervisor before awaiting Electron teardown.
-      await terminateIsolatedSupervisor(releaseHome);
-      await app.close().catch(() => undefined);
+      await closePackagedApplication(app, releaseHome);
     }
   },
   appWindow: async ({ nativeApp }, use) => {

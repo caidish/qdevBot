@@ -553,12 +553,117 @@ throw 'Unknown Windows UI Automation operation.'
   return output ? JSON.parse(output) : null;
 }
 
+function windowsNativeFileDialog(mode: "cancel" | "select-path", pid: number, path?: string): void {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  runWindowsPowerShell(String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class QDevBotNativeFileDialog {
+  private const uint ButtonClick = 0x00F5;
+  private const uint SetText = 0x000C;
+  private delegate bool EnumWindowProc(IntPtr window, IntPtr state);
+
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowProc callback, IntPtr state);
+  [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindowProc callback, IntPtr state);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder value, int maximum);
+  [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
+  [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr window);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+  [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string value);
+
+  private static string ClassName(IntPtr window) {
+    var value = new StringBuilder(128);
+    GetClassName(window, value, value.Capacity);
+    return value.ToString();
+  }
+
+  private static IntPtr FindControl(IntPtr root, int id, string className) {
+    var result = IntPtr.Zero;
+    EnumWindowProc callback = delegate(IntPtr candidate, IntPtr unused) {
+      if (GetDlgCtrlID(candidate) == id && ClassName(candidate) == className && IsWindowVisible(candidate) && IsWindowEnabled(candidate)) {
+        result = candidate;
+        return false;
+      }
+      return true;
+    };
+    EnumChildWindows(root, callback, IntPtr.Zero);
+    return result;
+  }
+
+  public static IntPtr[] Find(int processId) {
+    var matches = new List<IntPtr>();
+    EnumWindowProc callback = delegate(IntPtr candidate, IntPtr unused) {
+      uint owner;
+      GetWindowThreadProcessId(candidate, out owner);
+      if (owner == processId && ClassName(candidate) == "#32770" && IsWindowVisible(candidate)
+          && FindControl(candidate, 1, "Button") != IntPtr.Zero && FindControl(candidate, 2, "Button") != IntPtr.Zero) {
+        matches.Add(candidate);
+      }
+      return true;
+    };
+    EnumWindows(callback, IntPtr.Zero);
+    return matches.ToArray();
+  }
+
+  public static bool SetSelectedPath(IntPtr dialog, string path) {
+    var edit = FindControl(dialog, 1148, "Edit");
+    if (edit == IntPtr.Zero) edit = FindControl(dialog, 1152, "Edit");
+    return edit != IntPtr.Zero && SendMessage(edit, SetText, IntPtr.Zero, path) != IntPtr.Zero;
+  }
+
+  public static bool Invoke(IntPtr dialog, int id) {
+    var button = FindControl(dialog, id, "Button");
+    return button != IntPtr.Zero && PostMessage(button, ButtonClick, IntPtr.Zero, IntPtr.Zero);
+  }
+
+  public static bool Exists(IntPtr dialog) { return IsWindow(dialog); }
+}
+'@
+
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+do {
+  $dialogs = @([QDevBotNativeFileDialog]::Find([int]$env:QDEVBOT_WINDOW_PID))
+  if ($dialogs.Count -gt 1) { throw 'More than one exact QDevBot native file dialog was visible.' }
+  if ($dialogs.Count -eq 1) { $dialog = $dialogs[0]; break }
+  Start-Sleep -Milliseconds 50
+} while ([DateTime]::UtcNow -lt $deadline)
+if ($null -eq $dialog) { throw 'The exact QDevBot native Windows file dialog did not appear.' }
+
+if ($env:QDEVBOT_UIA_MODE -eq 'select-path' -and
+    -not [QDevBotNativeFileDialog]::SetSelectedPath($dialog, $env:QDEVBOT_UIA_PATH)) {
+  throw 'The exact QDevBot native Windows file dialog did not accept the selected path.'
+}
+$button = if ($env:QDEVBOT_UIA_MODE -eq 'cancel') { 2 } else { 1 }
+if (-not [QDevBotNativeFileDialog]::Invoke($dialog, $button)) {
+  throw 'The exact QDevBot native Windows file dialog button could not be invoked.'
+}
+$deadline = [DateTime]::UtcNow.AddSeconds(10)
+while ([QDevBotNativeFileDialog]::Exists($dialog) -and [DateTime]::UtcNow -lt $deadline) {
+  Start-Sleep -Milliseconds 50
+}
+if ([QDevBotNativeFileDialog]::Exists($dialog)) { throw 'The exact QDevBot native Windows file dialog did not close.' }
+`, {
+    QDEVBOT_WINDOW_PID: String(pid),
+    QDEVBOT_UIA_MODE: mode,
+    ...(path === undefined ? {} : { QDEVBOT_UIA_PATH: path }),
+  }, 30_000);
+}
+
 export function cancelWindowsNativePanel(pid: number): void {
-  windowsAutomation("cancel", pid);
+  windowsNativeFileDialog("cancel", pid);
 }
 
 export function selectWindowsNativePanelPath(pid: number, path: string): void {
-  windowsAutomation("select-path", pid, { QDEVBOT_UIA_PATH: path });
+  windowsNativeFileDialog("select-path", pid, path);
 }
 
 export function windowsNativeAlertButtons(pid: number): string[] {

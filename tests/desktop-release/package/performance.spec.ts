@@ -7,7 +7,7 @@ import type { ElectronApplication, Frame, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import { startHeldProviderEndpoint } from "../support/held-provider-endpoint.js";
 import { findPackagedExtensionHost, killPackagedExtensionHost } from "../support/native-faults.js";
-import { launchPackagedApplication, packagedAppRoot, rejectDevelopmentWindow, terminateIsolatedSupervisor, test, expect } from "../support/native-app.js";
+import { closePackagedApplication, launchPackagedApplication, packagedAppRoot, rejectDevelopmentWindow, test, expect } from "../support/native-app.js";
 import { windowsProcessPerformanceTable } from "../support/windows-shell.js";
 
 function percentile95(samples: number[]): number {
@@ -33,8 +33,7 @@ function makeHome(): string {
 }
 
 async function cleanApp(app: ElectronApplication, home: string): Promise<void> {
-  await app.close().catch(() => undefined);
-  await terminateIsolatedSupervisor(home);
+  await closePackagedApplication(app, home);
   rmSync(checkedTemporaryHome(home), { recursive: true, force: true });
 }
 

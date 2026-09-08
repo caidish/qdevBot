@@ -15,11 +15,20 @@ internal static class QDevBotWindowsFrameCapture
 {
     private const uint DwmExtendedFrameBounds = 9;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+    private const uint SetWindowPositionNoSize = 0x0001;
+    private const uint SetWindowPositionNoMove = 0x0002;
+    private const uint SetWindowPositionNoActivate = 0x0010;
+    private const uint SetWindowPositionShowWindow = 0x0040;
+    private const int ShowWindowRestore = 9;
+    private static readonly IntPtr TopmostWindow = new IntPtr(-1);
+    private static readonly IntPtr NotTopmostWindow = new IntPtr(-2);
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     private static Process StartedProcess;
     private static IntPtr LifetimeJob = IntPtr.Zero;
     private static long NextAccessibilitySampleNs;
     private static string LastAccessibilityText = String.Empty;
+    private static bool PrintWindowAvailable = true;
+    private static string LastObscurer = String.Empty;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
@@ -92,10 +101,16 @@ internal static class QDevBotWindowsFrameCapture
     private static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr GetForegroundWindow();
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder value, int maximum);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr window);
+    private static extern bool ShowWindowAsync(IntPtr window, int command);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool PrintWindow(IntPtr window, IntPtr deviceContext, uint flags);
@@ -117,6 +132,9 @@ internal static class QDevBotWindowsFrameCapture
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr value);
@@ -221,15 +239,30 @@ internal static class QDevBotWindowsFrameCapture
         }
     }
 
+    private static bool BelongsToLaunchedTree(IntPtr window, int processId)
+    {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner == processId) return true;
+        if (owner <= 1 || LifetimeJob == IntPtr.Zero) return false;
+        try
+        {
+            using (var candidate = Process.GetProcessById((int)owner))
+            {
+                bool belongs;
+                return IsProcessInJob(candidate.Handle, LifetimeJob, out belongs) && belongs;
+            }
+        }
+        catch { return false; }
+    }
+
     private static IntPtr FindWindow(int processId)
     {
         var best = IntPtr.Zero;
         long bestArea = 0;
         EnumWindows(delegate(IntPtr candidate, IntPtr unused)
         {
-            uint owner;
-            GetWindowThreadProcessId(candidate, out owner);
-            if (owner != processId || !IsWindowVisible(candidate)) return true;
+            if (!BelongsToLaunchedTree(candidate, processId) || !IsWindowVisible(candidate)) return true;
             Rect bounds;
             if (!GetWindowRect(candidate, out bounds)) return true;
             var width = bounds.Right - bounds.Left;
@@ -259,10 +292,25 @@ internal static class QDevBotWindowsFrameCapture
                     characters += value.Length;
                 }
             };
-            add(root);
-            var nodes = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
-            var count = Math.Min(nodes.Count, 512);
-            for (var index = 0; index < count; index++) add(nodes[index]);
+            var queue = new Queue<AutomationElement>();
+            queue.Enqueue(root);
+            var queued = 1;
+            var visited = 0;
+            var walker = TreeWalker.ControlViewWalker;
+            while (queue.Count > 0 && visited < 512)
+            {
+                var node = queue.Dequeue();
+                visited++;
+                try { add(node); } catch { }
+                AutomationElement child = null;
+                try { child = walker.GetFirstChild(node); } catch { }
+                while (child != null && queued < 512)
+                {
+                    queue.Enqueue(child);
+                    queued++;
+                    try { child = walker.GetNextSibling(child); } catch { child = null; }
+                }
+            }
             return String.Join("\n", labels.ToArray());
         }
         catch { return String.Empty; }
@@ -274,7 +322,7 @@ internal static class QDevBotWindowsFrameCapture
         if (now < NextAccessibilitySampleNs) return LastAccessibilityText;
         var sample = AccessibilityText(window);
         if (!String.IsNullOrWhiteSpace(sample)) LastAccessibilityText = sample;
-        NextAccessibilitySampleNs = now + 100000000L;
+        NextAccessibilitySampleNs = MonotonicNs() + 2000000000L;
         return LastAccessibilityText;
     }
 
@@ -307,32 +355,103 @@ internal static class QDevBotWindowsFrameCapture
         }
     }
 
-    private static Frame Capture(IntPtr window, int ordinal)
+    private static bool IsUnobscured(IntPtr window, int processId, Rect bounds)
     {
+        var reachedTarget = false;
+        var clear = true;
+        LastObscurer = String.Empty;
+        EnumWindows(delegate(IntPtr candidate, IntPtr unused)
+        {
+            if (candidate == window) { reachedTarget = true; return false; }
+            if (!IsWindowVisible(candidate) || IsIconic(candidate)) return true;
+            if (BelongsToLaunchedTree(candidate, processId)) return true;
+            uint owner;
+            GetWindowThreadProcessId(candidate, out owner);
+            Rect candidateBounds;
+            if (!GetWindowRect(candidate, out candidateBounds)) return true;
+            var intersects = Math.Max(bounds.Left, candidateBounds.Left) < Math.Min(bounds.Right, candidateBounds.Right)
+                && Math.Max(bounds.Top, candidateBounds.Top) < Math.Min(bounds.Bottom, candidateBounds.Bottom);
+            if (intersects)
+            {
+                var title = new StringBuilder(256);
+                GetWindowText(candidate, title, title.Capacity);
+                LastObscurer = "HWND=" + candidate.ToInt64() + " PID=" + owner + " title=" + title;
+                clear = false;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return reachedTarget && clear;
+    }
+
+    private static Frame Capture(IntPtr window, int processId, int ordinal)
+    {
+        if (!BelongsToLaunchedTree(window, processId) || !IsWindowVisible(window))
+            throw new InvalidOperationException("The exact target window identity changed before capture.");
         Rect bounds;
-        if (DwmGetWindowAttribute(window, DwmExtendedFrameBounds, out bounds, Marshal.SizeOf(typeof(Rect))) != 0
-            && !GetWindowRect(window, out bounds)) throw new Win32Exception("Could not resolve the exact target window bounds.");
+        var dwmBounds = DwmGetWindowAttribute(window, DwmExtendedFrameBounds, out bounds, Marshal.SizeOf(typeof(Rect))) == 0;
         var width = bounds.Right - bounds.Left;
         var height = bounds.Bottom - bounds.Top;
+        // DWM can transiently return a successful zero-sized extended frame
+        // while Electron updates its non-client area. The Win32 window bounds
+        // remain valid and refer to the same already-attested HWND.
+        if ((!dwmBounds || width < 200 || height < 200) && GetWindowRect(window, out bounds))
+        {
+            width = bounds.Right - bounds.Left;
+            height = bounds.Bottom - bounds.Top;
+        }
+        if (width < 200 || height < 200)
+        {
+            ShowWindowAsync(window, ShowWindowRestore);
+            Thread.Sleep(25);
+            DwmFlush();
+            dwmBounds = DwmGetWindowAttribute(window, DwmExtendedFrameBounds, out bounds, Marshal.SizeOf(typeof(Rect))) == 0;
+            width = bounds.Right - bounds.Left;
+            height = bounds.Bottom - bounds.Top;
+            if ((!dwmBounds || width < 200 || height < 200) && GetWindowRect(window, out bounds))
+            {
+                width = bounds.Right - bounds.Left;
+                height = bounds.Bottom - bounds.Top;
+            }
+        }
         if (width < 200 || height < 200) throw new InvalidOperationException("The exact target window became too small to attest.");
         using (var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb))
         using (var graphics = Graphics.FromImage(bitmap))
         {
-            var device = graphics.GetHdc();
-            bool rendered;
-            try { rendered = PrintWindow(window, device, 0); }
-            finally { graphics.ReleaseHdc(device); }
+            var rendered = false;
+            if (PrintWindowAvailable)
+            {
+                var device = graphics.GetHdc();
+                try { rendered = PrintWindow(window, device, 0); }
+                finally { graphics.ReleaseHdc(device); }
+            }
             var evidence = Analyse(bitmap, rendered);
             var captureMethod = "print-window";
             if (evidence.blank)
             {
-                SetForegroundWindow(window);
-                if (DwmFlush() != 0 || GetForegroundWindow() != window)
-                    throw new InvalidOperationException("Could not bind the DWM bounds fallback to the exact foreground target window.");
-                graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                // Electron's DirectComposition surface is not available through
+                // WM_PRINT. Do not invoke the synchronous API again after it has
+                // returned an empty frame: a later renderer transition can make
+                // that call block for the remainder of the evidence window.
+                PrintWindowAvailable = false;
+                var positionFlags = SetWindowPositionNoSize | SetWindowPositionNoMove
+                    | SetWindowPositionNoActivate | SetWindowPositionShowWindow;
+                if (!SetWindowPos(window, TopmostWindow, 0, 0, 0, 0, positionFlags))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not raise the exact target window for bounds capture.");
+                try
+                {
+                    if (DwmFlush() != 0) throw new InvalidOperationException("DWM did not flush the exact target window before bounds capture.");
+                    if (!BelongsToLaunchedTree(window, processId) || !IsWindowVisible(window) || !IsUnobscured(window, processId, bounds))
+                        throw new InvalidOperationException("The raised target window could not be re-attested before bounds capture: " + LastObscurer);
+                    graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                }
+                finally
+                {
+                    SetWindowPos(window, NotTopmostWindow, 0, 0, 0, 0, positionFlags);
+                }
                 rendered = true;
                 evidence = Analyse(bitmap, rendered);
-                captureMethod = "foreground-dwm-bounds";
+                captureMethod = "raised-dwm-bounds";
             }
             if (evidence.blank) throw new InvalidOperationException("The exact target window capture remained blank.");
             return new Frame {
@@ -411,12 +530,25 @@ internal static class QDevBotWindowsFrameCapture
         {
             if (DwmFlush() != 0) break;
             Frame frame;
-            try { frame = Capture(window, frameCount); }
+            try { frame = Capture(window, process.Id, frameCount); }
             catch (Exception error)
             {
                 captureFailures++;
                 if (captureFailures == 1 || captureFailures % 100 == 0) ReportError("frame capture", error);
                 if (process.HasExited) break;
+                var replacement = FindWindow(process.Id);
+                if (replacement != IntPtr.Zero && replacement != window)
+                {
+                    var previous = window;
+                    window = replacement;
+                    Emit(new {
+                        kind = "window-rebind",
+                        unixMs = UnixMs(),
+                        monotonicNs = MonotonicNs(),
+                        previousWindowNumber = previous.ToInt64(),
+                        windowNumber = window.ToInt64(),
+                    });
+                }
                 Thread.Sleep(10);
                 continue;
             }

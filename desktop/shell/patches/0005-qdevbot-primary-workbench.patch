@@ -1785,3 +1785,17 @@
  		this.readyState = ReadyState.READY;
  
  		// inform all waiting promises that we are ready now
+
+--- a/src/vs/platform/url/electron-main/electronUrlListener.ts
++++ b/src/vs/platform/url/electron-main/electronUrlListener.ts
+@@ -49,7 +49,9 @@ export class ElectronURLListener extends Disposable {
+ 		}
+ 
+ 		// Windows: install as protocol handler
+-		if (isWindows) {
++		// QDevBot's verified user installer owns this registration. Re-registering
++		// from Electron changes its attested metadata after every application launch.
++		if (isWindows && productService.applicationName !== 'qdevbot-desktop') {
+ 			const windowsParameters = environmentMainService.isBuilt ? [] : [`"${environmentMainService.appRoot}"`];
+ 			windowsParameters.push('--open-url', '--');
+ 			app.setAsDefaultProtocolClient(productService.urlProtocol, process.execPath, windowsParameters);

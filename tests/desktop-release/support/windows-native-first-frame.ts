@@ -50,7 +50,10 @@ async function runHelper(args: string[], environment: Record<string, string>, ti
       timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("Windows compositor capture exceeded its bounded runtime.")); }, timeoutMs);
     }),
   ]).finally(() => { if (timer) clearTimeout(timer); });
-  if (exit.code !== 0) throw new Error(`Windows compositor capture failed (${String(exit.code ?? exit.signal)}): ${stderr.trim().slice(0, 2_000)}`);
+  if (exit.code !== 0) {
+    const evidenceTail = stdout.trim().slice(-2_000);
+    throw new Error(`Windows compositor capture failed (${String(exit.code ?? exit.signal)}): ${stderr.trim().slice(0, 2_000)}\nEvidence tail: ${evidenceTail}`);
+  }
   return stdout;
 }
 
@@ -91,7 +94,7 @@ export async function captureEarliestWindowsFrames(input: {
     pixelVariance: record.pixelVariance,
     sampledColors: record.sampledColors,
     blank: record.blank,
-    discoveredBy: record.captureMethod === "foreground-dwm-bounds"
+    discoveredBy: record.captureMethod === "raised-dwm-bounds"
       ? "dwm-window-bounds-stream"
       : "dwm-printwindow-stream",
   })) as NativeFrameObservation[];

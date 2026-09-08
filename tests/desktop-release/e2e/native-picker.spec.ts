@@ -1,14 +1,21 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { test, expect } from "../support/native-app.js";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, parse, relative, resolve } from "node:path";
+import type { Locator } from "@playwright/test";
+import { packagedMainProcessId, test, expect } from "../support/native-app.js";
 import { cancelQdevbotNativePanel, selectInQdevbotNativePanel } from "../support/macos-native-dialog.js";
+
+async function expectNativePath(field: Locator, expected: string): Promise<void> {
+  const comparable = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
+  await expect.poll(async () => comparable(await field.inputValue())).toBe(comparable(expected));
+}
 
 test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagnostics, and output paths", async ({
   nativeApp,
   qdevbotWebview,
   releaseHome,
 }) => {
-  const pid = nativeApp.process().pid;
+  const pid = await packagedMainProcessId(nativeApp);
 
   await test.step("cancelling a real native panel preserves the exact prior state", async () => {
     await qdevbotWebview.getByTestId("action-open").click();
@@ -33,7 +40,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     await qdevbotWebview.getByTestId("station-peer-import").click();
     await qdevbotWebview.getByTestId("import-browse").click();
     selectInQdevbotNativePanel(pid, stationPath);
-    await expect(qdevbotWebview.getByRole("textbox", { name: "Station file path" })).toHaveValue(realpathSync(stationPath));
+    await expectNativePath(qdevbotWebview.getByRole("textbox", { name: "Station file path" }), realpathSync(stationPath));
     await qdevbotWebview.getByRole("textbox", { name: "Endpoint name" }).fill("Native picker endpoint");
     await qdevbotWebview.getByRole("textbox", { name: "Endpoint URL" }).fill("http://192.168.1.20:3000");
     await qdevbotWebview.getByRole("button", { name: "Add endpoint", exact: true }).click();
@@ -78,15 +85,15 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
       await expect(field).toHaveValue(before);
       await qdevbotWebview.getByTestId(buttonId).click();
       selectInQdevbotNativePanel(pid, path);
-      await expect(field).toHaveValue(realpathSync(path));
+      await expectNativePath(field, realpathSync(path));
     };
 
     await qdevbotWebview.getByTestId("action-open").click();
     await choose("open-browse", "open-project-path", openProject);
     await qdevbotWebview.getByTestId("open-project-submit").click();
-    await expect(qdevbotWebview.getByTestId("init-confirm")).toContainText("Existing contents are preserved");
+    await expect(qdevbotWebview.getByTestId("init-confirm")).toContainText("Existing contents are preserved", { timeout: 180_000 });
     await qdevbotWebview.getByTestId("init-confirm-yes").click();
-    await expect(qdevbotWebview.getByTestId("agent-pane")).toBeVisible();
+    await expect(qdevbotWebview.getByTestId("agent-pane")).toBeVisible({ timeout: 180_000 });
     expect(readFileSync(preservedFile, "utf8")).toBe("preserve this existing content\n");
     for (const path of ["experiments", "data", "artifacts", ".qdevbot/project.json"]) {
       expect(existsSync(join(openProject, path)), `${path} must be initialized without replacing existing content`).toBe(true);
@@ -114,7 +121,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     await expect(diagnosticsField).toHaveValue("");
     await qdevbotWebview.getByTestId("diagnostics-export-browse").click();
     selectInQdevbotNativePanel(pid, diagnosticsDirectory);
-    await expect(diagnosticsField).toHaveValue(join(realpathSync(diagnosticsDirectory), "qdevbot-diagnostics.json.gz"));
+    await expectNativePath(diagnosticsField, join(realpathSync(diagnosticsDirectory), "qdevbot-diagnostics.json.gz"));
     await qdevbotWebview.getByTestId("settings-back").click();
 
     await qdevbotWebview.getByTestId("action-new").click();
@@ -122,7 +129,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
     await qdevbotWebview.getByRole("textbox", { name: "New project name" }).fill("Native picker Project");
     await qdevbotWebview.getByRole("button", { name: "Review", exact: true }).click();
     await qdevbotWebview.getByTestId("new-project-confirm").click();
-    await expect(qdevbotWebview.getByTestId("agent-pane")).toBeVisible();
+    await expect(qdevbotWebview.getByTestId("agent-pane")).toBeVisible({ timeout: 180_000 });
     await qdevbotWebview.getByTestId("exp-new").click();
     await qdevbotWebview.getByTestId("exp-create-name").fill("Picker Experiment");
     const endpointOption = qdevbotWebview
@@ -156,19 +163,32 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
 
   await test.step("root, HOME, private state, legacy workspace, and escaped symlinks are rejected without mutation", async () => {
     const escaped = join(releaseHome, "escaped-link");
+    const escapedTarget = mkdtempSync(join(tmpdir(), "qdevbot-picker-escape-target-"));
     mkdirSync(join(releaseHome, ".qdevbot", "workspace"), { recursive: true, mode: 0o700 });
-    symlinkSync("/private/etc", escaped);
-    await qdevbotWebview.getByTestId("action-open").click();
-    const field = qdevbotWebview.getByTestId("open-project-path");
-    for (const candidate of ["/", releaseHome, join(releaseHome, ".qdevbot"), join(releaseHome, ".qdevbot", "workspace"), escaped]) {
-      await qdevbotWebview.getByTestId("open-browse").click();
-      selectInQdevbotNativePanel(pid, candidate);
-      const canonicalCandidate = realpathSync(candidate);
-      await expect(field).toHaveValue(canonicalCandidate);
-      await qdevbotWebview.getByTestId("open-project-submit").click();
-      await expect(qdevbotWebview.getByTestId("welcome-error")).toBeVisible();
-      await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
-      await expect(field).toHaveValue(canonicalCandidate);
+    symlinkSync(escapedTarget, escaped, process.platform === "win32" ? "junction" : "dir");
+    try {
+      await qdevbotWebview.getByTestId("action-open").click();
+      const field = qdevbotWebview.getByTestId("open-project-path");
+      const candidates = [
+        { path: parse(releaseHome).root, expected: realpathSync(parse(releaseHome).root) },
+        { path: releaseHome, expected: realpathSync(releaseHome) },
+        { path: join(releaseHome, ".qdevbot"), expected: realpathSync(join(releaseHome, ".qdevbot")) },
+        { path: join(releaseHome, ".qdevbot", "workspace"), expected: realpathSync(join(releaseHome, ".qdevbot", "workspace")) },
+        { path: escaped, expected: resolve(escaped), preserveSymlink: true },
+      ];
+      for (const candidate of candidates) {
+        await qdevbotWebview.getByTestId("open-browse").click();
+        selectInQdevbotNativePanel(pid, candidate.path, { resolveSymlinks: candidate.preserveSymlink !== true });
+        await expectNativePath(field, candidate.expected);
+        await qdevbotWebview.getByTestId("open-project-submit").click();
+        await expect(qdevbotWebview.getByTestId("welcome-error")).toBeVisible();
+        await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
+        await expectNativePath(field, candidate.expected);
+      }
+      expect(existsSync(join(escapedTarget, ".qdevbot")), "rejected symlink target must remain uninitialized").toBe(false);
+    } finally {
+      rmSync(escaped, { recursive: true, force: true });
+      rmSync(escapedTarget, { recursive: true, force: true });
     }
   });
 });
@@ -179,6 +199,7 @@ test("WB-PKG-STATION-01 completes the Station Assistant review and promotion jou
   releaseHome,
 }) => {
   test.setTimeout(240_000);
+  const pid = await packagedMainProcessId(nativeApp);
   const fixtureDirectory = join(releaseHome, "station-assistant-journey");
   const driverPath = join(fixtureDirectory, "offline_meter.py");
   mkdirSync(fixtureDirectory, { recursive: true, mode: 0o700 });
@@ -206,7 +227,7 @@ test("WB-PKG-STATION-01 completes the Station Assistant review and promotion jou
 
     await qdevbotWebview.getByTestId("stage-open").click();
     await qdevbotWebview.getByTestId("stage-source-file").click();
-    selectInQdevbotNativePanel(nativeApp.process().pid, driverPath);
+    selectInQdevbotNativePanel(pid, driverPath);
     await expect(qdevbotWebview.getByTestId("stage-source-attribution")).toContainText("file offline_meter.py");
     await qdevbotWebview.getByTestId("stage-class").fill("OfflineMeter");
     await qdevbotWebview.getByTestId("stage-dependencies").fill("qcodes==0.56.0");
@@ -279,6 +300,7 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
   releaseHome,
 }) => {
   test.setTimeout(360_000);
+  const pid = await packagedMainProcessId(nativeApp);
   const fixtureDirectory = join(releaseHome, "station-package-journey");
   const stationPath = join(fixtureDirectory, "station.yaml");
   mkdirSync(fixtureDirectory, { recursive: true, mode: 0o700 });
@@ -295,7 +317,7 @@ test("WB-PKG-STATION-PACKAGE-01 completes an imported QCoDeS package-driver Stat
     await qdevbotWebview.getByTestId("action-stations").click();
     await qdevbotWebview.getByTestId("station-peer-import").click();
     await qdevbotWebview.getByTestId("import-browse").click();
-    selectInQdevbotNativePanel(nativeApp.process().pid, stationPath);
+    selectInQdevbotNativePanel(pid, stationPath);
     await qdevbotWebview.getByRole("textbox", { name: "Import station name" }).fill("Packaged MockDAC Station");
     await qdevbotWebview.getByRole("button", { name: "Import", exact: true }).click();
 

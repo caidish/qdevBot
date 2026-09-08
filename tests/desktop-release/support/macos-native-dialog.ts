@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   cancelWindowsNativePanel,
@@ -178,8 +178,12 @@ export function cancelQdevbotNativePanel(pid: number | undefined): void {
   waitForQdevbotNativePanelDismissal(pid);
 }
 
-export function selectInQdevbotNativePanel(pid: number | undefined, path: string): void {
-  const canonical = realpathSync(path);
+export function selectInQdevbotNativePanel(
+  pid: number | undefined,
+  path: string,
+  options: { resolveSymlinks?: boolean } = {},
+): void {
+  const canonical = options.resolveSymlinks === false ? resolve(path) : realpathSync(path);
   if (process.platform === "win32") {
     selectWindowsNativePanelPath(Number(requirePid(pid)), canonical);
     return;

@@ -60,6 +60,11 @@ export function desktopRequestTimeout(request: Record<string, unknown>): number 
       return 6 * 60 * 60_000;
     case "runtime.managed.install":
       return 30 * 60_000;
+    case "runtime.managed.status":
+    case "runtime.environment.list":
+    case "runtime.environment.probe":
+    case "runtime.environment.select":
+    case "runtime.environment.fingerprint":
     case "initialize":
     case "project.create":
     case "project.open":
