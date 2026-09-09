@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import type { Frame, Page } from "@playwright/test";
+import type { CDPSession, Frame, Page } from "@playwright/test";
 import Database from "better-sqlite3";
 import { PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR, discoverPrimaryWorkbenchFrame } from "../desktop-release/support/frame-discovery.js";
 import { startHeldProviderEndpoint } from "../desktop-release/support/held-provider-endpoint.js";
@@ -33,14 +33,15 @@ type Random32Candidate = {
 };
 
 type RunnerBridgeEvidence = {
+  page: Page;
   records: BridgeRecord[];
   random32Candidates: Random32Candidate[];
+  recordQueueName: string;
+  randomBindingName: string;
+  session: CDPSession;
+  activeFrame?: Frame;
+  transportError?: Error;
 };
-
-const RUNNER_BRIDGE_BINDING_NAME = "__qdevbotRunnerBridgeRecord";
-const RUNNER_RANDOM_BINDING_NAME = "__qdevbotRunnerRandom32";
-const installedRunnerBridgeRecorders = new WeakSet<Page>();
-const runnerBridgeEvidence = new WeakMap<Page, RunnerBridgeEvidence>();
 
 type DesktopProbeRequest = {
   schemaVersion: "1.0.0";
@@ -95,15 +96,36 @@ function verifyProviderRequest(requestId: string): DesktopProbeRequest {
   };
 }
 
-async function ensureRunnerBridgeRecorderInstalled(page: Page): Promise<void> {
-  if (installedRunnerBridgeRecorders.has(page)) return;
-  await page.exposeBinding(RUNNER_BRIDGE_BINDING_NAME, ({ frame }, record: Omit<BridgeRecord, "frameUrl">) => {
-    runnerBridgeEvidence.get(page)?.records.push({ ...record, frameUrl: frame.url() });
+async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvidence> {
+  const suffix = randomBytes(16).toString("hex");
+  const recordQueueName = `__qdevbotRunnerBridgeRecords_${suffix}`;
+  const randomBindingName = `__qdevbotRunnerRandom32_${suffix}`;
+  const session = await page.context().newCDPSession(page);
+  const evidence: RunnerBridgeEvidence = {
+    page,
+    records: [],
+    random32Candidates: [],
+    recordQueueName,
+    randomBindingName,
+    session,
+  };
+  session.on("Runtime.bindingCalled", (event: { name: string; payload: string }) => {
+    if (event.name !== randomBindingName) return;
+    try {
+      const bytes = JSON.parse(event.payload) as unknown;
+      if (!Array.isArray(bytes) || bytes.length !== 32 || bytes.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) {
+        throw new Error("Runner bridge recorder received malformed random bytes");
+      }
+      evidence.random32Candidates.push({ bytes: Uint8Array.from(bytes), frameUrl: page.url(), outer: true });
+    } catch (error) {
+      evidence.transportError = error instanceof Error ? error : new Error(String(error));
+    }
   });
-  await page.exposeBinding(RUNNER_RANDOM_BINDING_NAME, ({ frame }, bytes: number[]) => {
-    runnerBridgeEvidence.get(page)?.random32Candidates.push({ bytes: Uint8Array.from(bytes), frameUrl: frame.url(), outer: frame === page.mainFrame() });
-  });
-  await page.addInitScript(({ bindingName: name, randomBindingName: randomName }) => {
+  await session.send("Runtime.enable");
+  // A raw CDP binding stays on the main renderer target. Unlike
+  // page.exposeBinding(), it does not inject into stale Code OSS OOPIFs.
+  await session.send("Runtime.addBinding", { name: randomBindingName });
+  await page.addInitScript(({ queueName, randomName }) => {
     const scope = globalThis as typeof globalThis & {
       acquireVsCodeApi?: () => { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): unknown };
       __qdevbotRunnerBridgeProbe?: {
@@ -113,14 +135,16 @@ async function ensureRunnerBridgeRecorderInstalled(page: Page): Promise<void> {
       };
       [key: string]: unknown;
     };
+    const records: Array<Omit<BridgeRecord, "frameUrl">> = [];
+    Object.defineProperty(scope, queueName, { configurable: true, value: records });
     const originalGetRandomValues = crypto.getRandomValues.bind(crypto);
     Object.defineProperty(crypto, "getRandomValues", {
       configurable: true,
       value<T extends ArrayBufferView | null>(array: T): T {
         const result = originalGetRandomValues(array);
-        if (result instanceof Uint8Array && result.byteLength === 32) {
+        if (scope.top === scope && result instanceof Uint8Array && result.byteLength === 32) {
           const binding = scope[randomName];
-          if (typeof binding === "function") void (binding as (value: number[]) => Promise<unknown>)(Array.from(result));
+          if (typeof binding === "function") (binding as (value: string) => void)(JSON.stringify(Array.from(result)));
         }
         return result;
       },
@@ -130,8 +154,7 @@ async function ensureRunnerBridgeRecorderInstalled(page: Page): Promise<void> {
     scope.__qdevbotRunnerBridgeProbe = probe;
     const emit = (direction: BridgeRecord["direction"], message?: unknown): void => {
       const record = { direction, documentId, at: performance.now(), ...(message === undefined ? {} : { message }) };
-      const binding = scope[name];
-      if (typeof binding === "function") void (binding as (value: unknown) => Promise<unknown>)(record);
+      records.push(record);
     };
     const nativeAddEventListener = scope.addEventListener.bind(scope);
     let messageObserverInstalled = false;
@@ -164,22 +187,31 @@ async function ensureRunnerBridgeRecorderInstalled(page: Page): Promise<void> {
       get: () => acquire,
       set: (value: unknown) => { acquire = typeof value === "function" ? wrapAcquire(value as NonNullable<typeof scope.acquireVsCodeApi>) : undefined; },
     });
-  }, { bindingName: RUNNER_BRIDGE_BINDING_NAME, randomBindingName: RUNNER_RANDOM_BINDING_NAME });
-  installedRunnerBridgeRecorders.add(page);
-}
-
-async function installRunnerBridgeRecorder(page: Page): Promise<RunnerBridgeEvidence> {
-  await ensureRunnerBridgeRecorderInstalled(page);
-  const evidence: RunnerBridgeEvidence = { records: [], random32Candidates: [] };
-  runnerBridgeEvidence.set(page, evidence);
+  }, { queueName: recordQueueName, randomName: randomBindingName });
   return evidence;
 }
 
-function uninstallRunnerBridgeRecorder(page: Page): void {
-  runnerBridgeEvidence.delete(page);
+async function refreshRunnerBridgeEvidence(evidence: RunnerBridgeEvidence): Promise<void> {
+  if (evidence.transportError) throw evidence.transportError;
+  const frames = [evidence.page.mainFrame(), evidence.activeFrame].filter((frame): frame is Frame => Boolean(frame));
+  for (const frame of frames) {
+    if (frame.isDetached()) continue;
+    const records = await frame.evaluate((queueName) => {
+      const queue = (globalThis as typeof globalThis & { [key: string]: unknown })[queueName];
+      return Array.isArray(queue) ? queue.splice(0, queue.length) as Array<Omit<BridgeRecord, "frameUrl">> : [];
+    }, evidence.recordQueueName);
+    evidence.records.push(...records.map((record) => ({ ...record, frameUrl: frame.url() })));
+  }
+  if (evidence.transportError) throw evidence.transportError;
 }
 
-async function bridgeDocument(frame: Frame): Promise<{ documentId: string; acquired: number }> {
+async function uninstallRunnerBridgeRecorder(evidence: RunnerBridgeEvidence): Promise<void> {
+  await evidence.session.detach().catch(() => undefined);
+}
+
+async function bridgeDocument(evidence: RunnerBridgeEvidence, frame: Frame): Promise<{ documentId: string; acquired: number }> {
+  evidence.activeFrame = frame;
+  await refreshRunnerBridgeEvidence(evidence);
   return await frame.evaluate(() => {
     const probe = (globalThis as typeof globalThis & {
       __qdevbotRunnerBridgeProbe?: { documentId: string; acquired: number };
@@ -189,7 +221,7 @@ async function bridgeDocument(frame: Frame): Promise<{ documentId: string; acqui
   });
 }
 
-async function postRunnerRequests(frame: Frame, requests: DesktopProbeRequest[], reload = false): Promise<void> {
+async function postRunnerRequests(evidence: RunnerBridgeEvidence, frame: Frame, requests: DesktopProbeRequest[], reload = false): Promise<void> {
   await frame.evaluate(({ requests: values, reload: shouldReload }) => {
     const probe = (globalThis as typeof globalThis & {
       __qdevbotRunnerBridgeProbe?: {
@@ -203,6 +235,7 @@ async function postRunnerRequests(frame: Frame, requests: DesktopProbeRequest[],
   }, { requests, reload }).catch((error) => {
     if (!reload || !/detached|destroyed|navigation/i.test(String(error))) throw error;
   });
+  await refreshRunnerBridgeEvidence(evidence);
 }
 
 function outgoingRequestId(record: BridgeRecord): string | null {
@@ -266,15 +299,18 @@ function bridgeLifecycle(record: BridgeRecord): BridgeLifecycle | null {
 }
 
 async function waitForLifecycle(
-  records: BridgeRecord[],
+  evidence: RunnerBridgeEvidence,
   cause: BridgeLifecycle["cause"],
   afterGeneration = 0,
 ): Promise<{ lifecycle: BridgeLifecycle; record: BridgeRecord }> {
-  await expect.poll(() => records.filter((record) => {
-    const lifecycle = bridgeLifecycle(record);
-    return lifecycle?.cause === cause && lifecycle.generation > afterGeneration;
-  }).length, { timeout: 90_000 }).toBe(1);
-  const record = records.find((candidate) => {
+  await expect.poll(async () => {
+    await refreshRunnerBridgeEvidence(evidence);
+    return evidence.records.filter((record) => {
+      const lifecycle = bridgeLifecycle(record);
+      return lifecycle?.cause === cause && lifecycle.generation > afterGeneration;
+    }).length;
+  }, { timeout: 90_000 }).toBe(1);
+  const record = evidence.records.find((candidate) => {
     const lifecycle = bridgeLifecycle(candidate);
     return lifecycle?.cause === cause && lifecycle.generation > afterGeneration;
   });
@@ -282,16 +318,22 @@ async function waitForLifecycle(
   return { lifecycle: bridgeLifecycle(record)!, record };
 }
 
-async function waitForAnyLifecycle(records: BridgeRecord[]): Promise<{ lifecycle: BridgeLifecycle; record: BridgeRecord }> {
-  await expect.poll(() => records.filter((record) => bridgeLifecycle(record) !== null).length, { timeout: 90_000 }).toBe(1);
-  const record = records.find((candidate) => bridgeLifecycle(candidate) !== null);
+async function waitForAnyLifecycle(evidence: RunnerBridgeEvidence): Promise<{ lifecycle: BridgeLifecycle; record: BridgeRecord }> {
+  await expect.poll(async () => {
+    await refreshRunnerBridgeEvidence(evidence);
+    return evidence.records.filter((record) => bridgeLifecycle(record) !== null).length;
+  }, { timeout: 90_000 }).toBe(1);
+  const record = evidence.records.find((candidate) => bridgeLifecycle(candidate) !== null);
   if (!record) throw new Error("Missing initial observable bridge lifecycle record");
   return { lifecycle: bridgeLifecycle(record)!, record };
 }
 
-async function waitForSuccessfulResponse(records: BridgeRecord[], requestId: string): Promise<BridgeRecord> {
-  await expect.poll(() => records.filter((record) => incomingResponseId(record) === requestId).length).toBe(1);
-  const record = records.find((candidate) => incomingResponseId(candidate) === requestId);
+async function waitForSuccessfulResponse(evidence: RunnerBridgeEvidence, requestId: string): Promise<BridgeRecord> {
+  await expect.poll(async () => {
+    await refreshRunnerBridgeEvidence(evidence);
+    return evidence.records.filter((record) => incomingResponseId(record) === requestId).length;
+  }).toBe(1);
+  const record = evidence.records.find((candidate) => incomingResponseId(candidate) === requestId);
   const value = record?.message as { channel?: unknown; response?: { ok?: unknown; payload?: unknown } } | undefined;
   expect(value?.channel).toBe("desktop-response");
   expect(value?.response?.ok, `Desktop response failed: ${JSON.stringify(value?.response)}`).toBe(true);
@@ -308,13 +350,16 @@ function successfulPayload<T>(record: BridgeRecord): T {
 }
 
 async function matchedOuterCapability(
-  candidates: Random32Candidate[],
+  evidence: RunnerBridgeEvidence,
   lifecycle: BridgeLifecycle,
 ): Promise<Uint8Array> {
-  await expect.poll(() => candidates.filter((candidate) => (
-    candidate.outer && sha256(candidate.bytes) === lifecycle.capabilityCommitmentSha256
-  )).length).toBe(1);
-  return candidates.find((candidate) => (
+  await expect.poll(async () => {
+    await refreshRunnerBridgeEvidence(evidence);
+    return evidence.random32Candidates.filter((candidate) => (
+      candidate.outer && sha256(candidate.bytes) === lifecycle.capabilityCommitmentSha256
+    )).length;
+  }).toBe(1);
+  return evidence.random32Candidates.find((candidate) => (
     candidate.outer && sha256(candidate.bytes) === lifecycle.capabilityCommitmentSha256
   ))!.bytes;
 }
@@ -494,71 +539,72 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
 
   test("WB-FIX-BRIDGE-01 generates real attach/request/detach/stale-generation/priority-failure evidence without replay", async ({ codeossApp, codeossWindow, codeossHome }) => {
     const endpoint = await startHeldProviderEndpoint();
+    let evidence: RunnerBridgeEvidence | undefined;
     try {
-      // Playwright injects exposed bindings into every live frame. Detach the
-      // Windows Code OSS OOPIF first, then reload it with the recorder in place.
-      await codeossWindow.locator(PRIMARY_FRAME_SELECTOR).evaluateAll((frames) => {
-        for (const frame of frames) frame.remove();
-      });
-      await expect.poll(() => codeossWindow.frames().filter((frame) => frame.url().startsWith("vscode-webview:")).length).toBe(0);
-      const evidence = await installRunnerBridgeRecorder(codeossWindow);
-      const { records, random32Candidates } = evidence;
+      evidence = await installRunnerBridgeRecorder(codeossWindow);
+      const { records } = evidence;
       await codeossWindow.reload({ waitUntil: "domcontentloaded" });
       let frame = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
-      let document = await bridgeDocument(frame);
+      let document = await bridgeDocument(evidence, frame);
       expect(document.acquired, "real WebApp must acquire exactly one prepared-host API handle").toBe(1);
-      await expect.poll(() => records.filter((record) => record.documentId === document.documentId && record.direction === "acquired").length).toBe(1);
-      await expect.poll(() => records.filter((record) => {
-        const message = record.message as { channel?: unknown } | undefined;
-        return record.documentId === document.documentId && record.direction === "outbound" && message?.channel === "webview-ready";
-      }).length).toBe(1);
+      await expect.poll(async () => {
+        await refreshRunnerBridgeEvidence(evidence!);
+        return records.filter((record) => record.documentId === document.documentId && record.direction === "acquired").length;
+      }).toBe(1);
+      await expect.poll(async () => {
+        await refreshRunnerBridgeEvidence(evidence!);
+        return records.filter((record) => {
+          const message = record.message as { channel?: unknown } | undefined;
+          return record.documentId === document.documentId && record.direction === "outbound" && message?.channel === "webview-ready";
+        }).length;
+      }).toBe(1);
 
-      let observed = await waitForAnyLifecycle(records);
+      let observed = await waitForAnyLifecycle(evidence);
       expect(observed.lifecycle).toMatchObject({ cause: "initial", state: "attached" });
       expect(observed.record.documentId).toBe(document.documentId);
-      const capabilities = [await matchedOuterCapability(random32Candidates, observed.lifecycle)];
+      const capabilities = [await matchedOuterCapability(evidence, observed.lifecycle)];
 
       const configureRequestId = `runner-configure-${Date.now()}`;
-      await postRunnerRequests(frame, [saveProviderRequest(configureRequestId, endpoint.baseUrl)]);
-      await waitForSuccessfulResponse(records, configureRequestId);
+      await postRunnerRequests(evidence, frame, [saveProviderRequest(configureRequestId, endpoint.baseUrl)]);
+      await waitForSuccessfulResponse(evidence, configureRequestId);
       expect(records.filter((record) => outgoingRequestId(record) === configureRequestId)).toHaveLength(1);
 
       const attachedRequestId = `runner-attached-${Date.now()}`;
-      await postRunnerRequests(frame, [configRequest(attachedRequestId)]);
-      await waitForSuccessfulResponse(records, attachedRequestId);
+      await postRunnerRequests(evidence, frame, [configRequest(attachedRequestId)]);
+      await waitForSuccessfulResponse(evidence, attachedRequestId);
       expect(records.filter((record) => outgoingRequestId(record) === attachedRequestId)).toHaveLength(1);
 
       const environment = suiteEnvironment();
       const runtimeRequestId = `runner-runtime-${Date.now()}`;
-      await postRunnerRequests(frame, [{
+      await postRunnerRequests(evidence, frame, [{
         schemaVersion: "1.0.0",
         requestId: runtimeRequestId,
         sessionId: null,
         method: "runtime.environment.select",
         payload: environment,
       }]);
-      await waitForSuccessfulResponse(records, runtimeRequestId);
+      await waitForSuccessfulResponse(evidence, runtimeRequestId);
       const canonicalBridgeProject = join(codeossHome, "bridge-project-real");
       mkdirSync(canonicalBridgeProject, { mode: 0o700 });
       const projectRequestId = `runner-project-${Date.now()}`;
-      await postRunnerRequests(frame, [{
+      await postRunnerRequests(evidence, frame, [{
         schemaVersion: "1.0.0",
         requestId: projectRequestId,
         sessionId: null,
         method: "project.create",
         payload: { path: canonicalBridgeProject, name: "Bridge Fixture" },
       }]);
-      const projectPayload = successfulPayload<{ project: { projectId: string; path: string } }>(await waitForSuccessfulResponse(records, projectRequestId));
+      const projectPayload = successfulPayload<{ project: { projectId: string; path: string } }>(await waitForSuccessfulResponse(evidence, projectRequestId));
       expect(projectPayload.project.path).toBe(realpathSync(canonicalBridgeProject));
       const experimentRequestId = `runner-experiment-${Date.now()}`;
-      await postRunnerRequests(frame, [{
+      await postRunnerRequests(evidence, frame, [{
         schemaVersion: "1.0.0",
         requestId: experimentRequestId,
         sessionId: null,
         method: "experiment.create",
         payload: { projectId: projectPayload.project.projectId, name: "Bridge continuity" },
       }]);
-      const experimentPayload = successfulPayload<{ experiment: { experimentId: string } }>(await waitForSuccessfulResponse(records, experimentRequestId));
+      const experimentPayload = successfulPayload<{ experiment: { experimentId: string } }>(await waitForSuccessfulResponse(evidence, experimentRequestId));
       const auditPayload = (): DesktopProbeRequest => ({
         schemaVersion: "1.0.0",
         requestId: `runner-audit-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -571,8 +617,8 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
         },
       });
       const beforeAuditRequest = auditPayload();
-      await postRunnerRequests(frame, [beforeAuditRequest]);
-      const auditBefore = successfulPayload<{ entries: Array<{ auditId: string }> }>(await waitForSuccessfulResponse(records, beforeAuditRequest.requestId)).entries;
+      await postRunnerRequests(evidence, frame, [beforeAuditRequest]);
+      const auditBefore = successfulPayload<{ entries: Array<{ auditId: string }> }>(await waitForSuccessfulResponse(evidence, beforeAuditRequest.requestId)).entries;
 
       const renderedCorpus = await frame.locator('[data-testid]').evaluateAll((nodes) => nodes.map((node) => ({
         id: (node as HTMLElement).dataset.testid,
@@ -585,17 +631,23 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
 
       const extensionRequestId = `runner-pending-extension-recovery-${Date.now()}`;
       const extensionBarrier = endpoint.plan();
-      await postRunnerRequests(frame, [verifyProviderRequest(extensionRequestId)]);
+      await postRunnerRequests(evidence, frame, [verifyProviderRequest(extensionRequestId)]);
       expect(await extensionBarrier.reached).toEqual({ method: "GET", url: "/v1/models" });
       expect(records.filter((record) => outgoingRequestId(record) === extensionRequestId)).toHaveLength(1);
       const killRecordIndex = records.length;
       expect(await killPreparedExtensionHost(codeossApp)).toBeGreaterThan(1);
       await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.chrome)).toBeVisible();
-      await expect.poll(() => records.slice(killRecordIndex).filter(isPriorityBridgeFailure).length, { timeout: 30_000 }).toBeGreaterThan(0);
-      const afterExtensionRecovery = await waitForLifecycle(records, "extension-host-recovery", observed.lifecycle.generation);
+      await expect.poll(async () => {
+        await refreshRunnerBridgeEvidence(evidence!);
+        return records.slice(killRecordIndex).filter(isPriorityBridgeFailure).length;
+      }, { timeout: 30_000 }).toBeGreaterThan(0);
+      const afterExtensionRecovery = await waitForLifecycle(evidence, "extension-host-recovery", observed.lifecycle.generation);
       assertRotationLifecycle(observed.lifecycle, afterExtensionRecovery.lifecycle, "extension-host-recovery", extensionRequestId);
-      capabilities.push(await matchedOuterCapability(random32Candidates, afterExtensionRecovery.lifecycle));
-      await expect.poll(() => records.slice(killRecordIndex).filter((record) => staleResponse(record, extensionRequestId)).length, { timeout: 90_000 }).toBe(1);
+      capabilities.push(await matchedOuterCapability(evidence, afterExtensionRecovery.lifecycle));
+      await expect.poll(async () => {
+        await refreshRunnerBridgeEvidence(evidence!);
+        return records.slice(killRecordIndex).filter((record) => staleResponse(record, extensionRequestId)).length;
+      }, { timeout: 90_000 }).toBe(1);
       const priorityIndex = records.findIndex((record, index) => index >= killRecordIndex && isPriorityBridgeFailure(record));
       const staleIndex = records.findIndex((record, index) => index >= killRecordIndex && staleResponse(record, extensionRequestId));
       expect(priorityIndex, "runtime failure or adapter failure must be observed after the extension-host kill barrier").toBeGreaterThanOrEqual(killRecordIndex);
@@ -604,11 +656,11 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
 
       await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
       frame = await discoverPrimaryWorkbenchFrame(codeossWindow, { timeoutMs: 90_000 });
-      document = await bridgeDocument(frame);
+      document = await bridgeDocument(evidence, frame);
       expect(afterExtensionRecovery.record.documentId).toBe(document.documentId);
       const recoveredRequestId = `runner-recovered-${Date.now()}`;
-      await postRunnerRequests(frame, [configRequest(recoveredRequestId)]);
-      await waitForSuccessfulResponse(records, recoveredRequestId);
+      await postRunnerRequests(evidence, frame, [configRequest(recoveredRequestId)]);
+      await waitForSuccessfulResponse(evidence, recoveredRequestId);
       expect(records.filter((record) => outgoingRequestId(record) === recoveredRequestId)).toHaveLength(1);
       await expect(frame.locator('[data-testid="toast-error"]')).toHaveCount(0, { timeout: 15_000 });
       expect(await frame.locator('[data-testid]').evaluateAll((nodes) => nodes.map((node) => ({
@@ -616,8 +668,8 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
         text: node.textContent,
       })))).toEqual(renderedCorpus);
       const afterAuditRequest = auditPayload();
-      await postRunnerRequests(frame, [afterAuditRequest]);
-      const auditAfter = successfulPayload<{ entries: Array<{ auditId: string }> }>(await waitForSuccessfulResponse(records, afterAuditRequest.requestId)).entries;
+      await postRunnerRequests(evidence, frame, [afterAuditRequest]);
+      const auditAfter = successfulPayload<{ entries: Array<{ auditId: string }> }>(await waitForSuccessfulResponse(evidence, afterAuditRequest.requestId)).entries;
       expect(auditAfter, "runner RPCs and stale generations cannot mutate or duplicate the authoritative audit").toEqual(auditBefore);
 
       expect(new Set(capabilities.map((capability) => sha256(capability))).size, "every observed lifecycle must bind a distinct 256-bit capability").toBe(capabilities.length);
@@ -628,7 +680,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       }))));
       expectCapabilityAbsent(capabilities, { records, browserCorpus, renderedCorpus, audit: auditAfter });
     } finally {
-      uninstallRunnerBridgeRecorder(codeossWindow);
+      if (evidence) await uninstallRunnerBridgeRecorder(evidence);
       await endpoint.close();
     }
   });
