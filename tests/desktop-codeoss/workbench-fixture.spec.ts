@@ -389,7 +389,6 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     expect(prepared.commit).toBe("fabdb6a30b49f79a7aba0f2ad9df9b399473380f");
     expect(product).toMatchObject({ applicationName: "qdevbot-desktop", nameLong: "QDevBot Desktop" });
     await expect(codeossWindow).toHaveTitle(/QDevBot Desktop/, { timeout: 90_000 });
-    await ensureRunnerBridgeRecorderInstalled(codeossWindow);
   });
 
   test("WB-FIX-MOUNT-01 proves upstream mountTo overwrites only the inner slot ID", async ({ codeossWindow }) => {
@@ -484,6 +483,10 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
   test("WB-FIX-BRIDGE-01 generates real attach/request/detach/stale-generation/priority-failure evidence without replay", async ({ codeossApp, codeossWindow, codeossHome }) => {
     const endpoint = await startHeldProviderEndpoint();
     try {
+      // Playwright injects exposed bindings into every live frame. Detach the
+      // Windows Code OSS OOPIF first, then reload it with the recorder in place.
+      await codeossWindow.locator(PRIMARY_FRAME_SELECTOR).evaluate((frame) => frame.remove());
+      await expect.poll(() => codeossWindow.frames().filter((frame) => frame.url().startsWith("vscode-webview:")).length).toBe(0);
       const evidence = await installRunnerBridgeRecorder(codeossWindow);
       const { records, random32Candidates } = evidence;
       await codeossWindow.reload({ waitUntil: "domcontentloaded" });
