@@ -497,7 +497,9 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     try {
       // Playwright injects exposed bindings into every live frame. Detach the
       // Windows Code OSS OOPIF first, then reload it with the recorder in place.
-      await codeossWindow.locator(PRIMARY_FRAME_SELECTOR).evaluate((frame) => frame.remove());
+      await codeossWindow.locator(PRIMARY_FRAME_SELECTOR).evaluateAll((frames) => {
+        for (const frame of frames) frame.remove();
+      });
       await expect.poll(() => codeossWindow.frames().filter((frame) => frame.url().startsWith("vscode-webview:")).length).toBe(0);
       const evidence = await installRunnerBridgeRecorder(codeossWindow);
       const { records, random32Candidates } = evidence;
