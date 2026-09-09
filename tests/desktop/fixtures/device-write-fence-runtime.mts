@@ -148,9 +148,7 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
   await activeCellSnapshot;
 
   return async () => {
-    const fileChangedDialog = page.locator(".jp-Dialog").filter({
-      has: page.getByText("File Changed", { exact: true }),
-    });
+    const fileChangedDialog = page.getByRole("dialog", { name: /^File Changed / });
     let reverted = false;
     await page.addLocatorHandler(fileChangedDialog, async (dialog) => {
       await dialog.getByRole("button", { name: "Revert", exact: true }).click();

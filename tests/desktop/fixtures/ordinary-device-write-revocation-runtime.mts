@@ -128,27 +128,66 @@ async function selectControlNotebookCell(page: Page): Promise<() => Promise<void
   await activeCellSnapshot;
 
   return async () => {
-    // Keep the changed cell active until the kernel receives its Comm snapshot.
-    // JupyterLab can move focus while the product attests the frontend; reselect
-    // the marker cell before using the command-mode delete shortcut.
-    await insertedCell.click({ timeout: 15_000 });
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(
-      (index) => {
-        const cell = document.querySelectorAll(".jp-Notebook .jp-Cell")[index];
-        return Boolean(cell?.classList.contains("jp-mod-active") || cell?.classList.contains("jp-mod-selected"));
-      },
-      originalCellCount,
-      { timeout: 15_000 },
-    );
-    await page.keyboard.press("d");
-    await page.keyboard.press("d");
-    await page.waitForFunction(
-      (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
-      originalCellCount,
-      { timeout: 15_000 },
-    );
-    await cells.first().click();
+    const fileChangedDialog = page.getByRole("dialog", { name: /^File Changed / });
+    let reverted = false;
+    await page.addLocatorHandler(fileChangedDialog, async (dialog) => {
+      await dialog.getByRole("button", { name: "Revert", exact: true }).click();
+      reverted = true;
+    });
+    const restoreOriginalSelection = async (): Promise<void> => {
+      await page.waitForFunction(
+        (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
+        originalCellCount,
+        { timeout: 15_000 },
+      );
+      await cells.first().click();
+    };
+    try {
+      // Keep the changed cell active until the kernel receives its Comm snapshot.
+      // JupyterLab can move focus while the product attests the frontend; reselect
+      // the marker cell before using the command-mode delete shortcut.
+      await cells.first().hover({ timeout: 15_000 });
+      if (reverted) {
+        await restoreOriginalSelection();
+        return;
+      }
+      if (await cells.count() !== originalCellCount) {
+        try {
+          await insertedCell.click({ timeout: 15_000 });
+        } catch (error) {
+          // Revert removes the marker while Playwright is retrying its click.
+          if (!reverted) throw error;
+        }
+      }
+      if (reverted) {
+        await restoreOriginalSelection();
+        return;
+      }
+      // A stable locator action gives a newly arrived dialog a chance to run the
+      // handler before keyboard shortcuts can accidentally dismiss it.
+      await cells.first().hover({ timeout: 15_000 });
+      if (reverted) {
+        await restoreOriginalSelection();
+        return;
+      }
+      if (await cells.count() !== originalCellCount) {
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(
+          (index) => {
+            const cell = document.querySelectorAll(".jp-Notebook .jp-Cell")[index];
+            return Boolean(cell?.classList.contains("jp-mod-active") || cell?.classList.contains("jp-mod-selected"));
+          },
+          originalCellCount,
+          { timeout: 15_000 },
+        );
+        await page.keyboard.press("d");
+        await page.keyboard.press("d");
+      }
+      await cells.first().click({ timeout: 15_000 });
+      await restoreOriginalSelection();
+    } finally {
+      await page.removeLocatorHandler(fileChangedDialog);
+    }
   };
 }
 
