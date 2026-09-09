@@ -53,6 +53,14 @@ type DesktopProbeRequest = {
 
 type BridgeRotationCause = "reload" | "webview-crash" | "extension-host-recovery";
 
+function isProductWindow(page: Page): boolean {
+  try {
+    return new URL(page.url()).protocol !== "devtools:";
+  } catch {
+    return true;
+  }
+}
+
 type BridgeLifecycle = {
   generation: number;
   capabilityCommitmentSha256: string;
@@ -515,7 +523,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       expect(menu.filter((label) => label === required)).toHaveLength(1);
     }
     expect(menu.join("\n")).not.toMatch(/Open (?:File|Folder|Workspace)|Profiles|Extensions|Command Palette|Developer|Tasks|^Run$|^Go$|^View$/m);
-    const argvWindows = codeossApp.windows();
+    const argvWindows = codeossApp.windows().filter(isProductWindow);
     expect(argvWindows.length, "the original product window must remain open after secondary argv delivery").toBeGreaterThan(0);
     for (const window of argvWindows) {
       await expect(window.locator(PRIMARY_ROOT_SELECTOR)).toBeVisible();
@@ -526,7 +534,7 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
     for (const window of argvWindows) {
       if (window !== codeossWindow) await window.close();
     }
-    await expect.poll(() => codeossApp.windows().length).toBe(1);
+    await expect.poll(() => codeossApp.windows().filter(isProductWindow).length).toBe(1);
     const state = new Database(preparedCodeOssGlobalStorageDatabase(codeossHome), { readonly: true });
     try {
       const restored = state.prepare("SELECT key FROM ItemTable WHERE key=?")
