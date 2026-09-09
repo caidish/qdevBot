@@ -9,7 +9,10 @@ import type {
   DesktopRuntimeFingerprint,
   DesktopStationDriverStaticScanV2,
 } from "../../src/desktop/contract.js";
-import { inspectInstalledPackageDriverWithoutImport } from "../../src/desktop/installed-package-driver-service.js";
+import {
+  inspectInstalledPackageDriverWithoutImport,
+  installedPackageInspectionTimeoutMs,
+} from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
@@ -245,7 +248,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       ...query,
       capabilityContextSha256: "8".repeat(64),
     })).toBeNull();
-  }, 60_000);
+  }, installedPackageInspectionTimeoutMs() + 60_000);
 
   it("rejects installed package authority, attachment review, and model drift before execution", async () => {
     const input = installedPackageInspection();

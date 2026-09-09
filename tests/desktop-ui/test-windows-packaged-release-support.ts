@@ -76,6 +76,8 @@ describe("Windows packaged release evidence helpers", () => {
     expect(packaged).toContain("workflow_call:");
     expect(registered).toContain("uses: ./.github/workflows/desktop-windows-packaged.yml");
     expect(registered).toContain("secrets: inherit");
+    expect(registered).toContain("push:\n    branches: [codex/qdevbot-desktop-windows]");
+    expect(registered).not.toContain("branches: [codex/windows-release-hardening");
 
     const jobEnvironment = packaged.slice(packaged.indexOf("    env:"), packaged.indexOf("    steps:"));
     expect(jobEnvironment).not.toMatch(/OPENAI_(?:API_KEY|BASE_URL)|PFX_PASSWORD|PFX_BASE64|TIMESTAMP_URL/);
@@ -109,8 +111,11 @@ describe("Windows packaged release evidence helpers", () => {
     const stage = workflow.indexOf("npm run desktop:install-extension");
     const attest = workflow.indexOf("npm run desktop:attest-compiled");
     const gate = workflow.indexOf("npm run test:desktop:l3");
-    expect([prepare, build, stage, attest, gate].every((index) => index >= 0)).toBe(true);
+    const l2Gate = workflow.indexOf("npm run test:desktop:l2");
+    expect([l2Gate, prepare, build, stage, attest, gate].every((index) => index >= 0)).toBe(true);
     expect(prepare).toBeLessThan(build);
+    expect(prepare).toBeLessThan(l2Gate);
+    expect(l2Gate).toBeLessThan(build);
     expect(build).toBeLessThan(stage);
     expect(stage).toBeLessThan(attest);
     expect(attest).toBeLessThan(gate);
@@ -152,6 +157,24 @@ describe("Windows packaged release evidence helpers", () => {
     expect(prepareSource).not.toContain('spawnSync("patch"');
     expect(terminalFixture).toContain("windowsPowerShellCommand(");
     expect(terminalFixture).toContain('set "QDB_PTY_MARKER=qdevbot-pty-preserved"');
+  });
+
+  it("reports the desktop survey's JSON verdict without losing its artifact", () => {
+    const workflow = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");
+    const surveyStart = workflow.indexOf("\n  survey:");
+    const surveyEnd = workflow.indexOf("\n  packaged:", surveyStart);
+    const survey = workflow.slice(surveyStart, surveyEnd);
+    const jobHeader = survey.slice(0, survey.indexOf("\n    steps:"));
+
+    expect(surveyStart).toBeGreaterThanOrEqual(0);
+    expect(surveyEnd).toBeGreaterThan(surveyStart);
+    expect(jobHeader).not.toContain("continue-on-error:");
+    expect(jobHeader).toContain("runs-on: windows-latest");
+    expect(jobHeader).not.toContain("matrix:");
+    expect(survey).toMatch(/name: Run the desktop suites\n\s+continue-on-error: true/);
+    expect(survey).toContain("node tests/desktop/release/summarize-survey.mjs vitest-survey.json");
+    expect(survey).toMatch(/uses: actions\/upload-artifact@v7\n\s+if: always\(\)/);
+    expect(survey).toContain("name: survey-windows-latest");
   });
 
   it("keeps the local Windows L3 harness on the persistent cache root", () => {

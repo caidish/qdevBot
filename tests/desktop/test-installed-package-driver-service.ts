@@ -9,6 +9,7 @@ import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
   DesktopInstalledPackageDriverService,
   inspectInstalledPackageDriverWithoutImport,
+  installedPackageInspectionTimeoutMs,
   type InstalledPackageDriverInspectionRunner,
 } from "../../src/desktop/installed-package-driver-service.js";
 import type { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
@@ -179,6 +180,12 @@ function syntheticSitePackages(prefix: string) {
 }
 
 describe("DesktopInstalledPackageDriverService", () => {
+  it("keeps package inspection bounded while allowing Windows antivirus-filtered scans", () => {
+    expect(installedPackageInspectionTimeoutMs("win32")).toBe(120_000);
+    expect(installedPackageInspectionTimeoutMs("linux")).toBe(30_000);
+    expect(installedPackageInspectionTimeoutMs("darwin")).toBe(30_000);
+  });
+
   it("resolves a synthetic installed module without executing its top-level code", () => {
     const { root, python, sitePackages } = syntheticSitePackages("qdevbot-package-no-import-");
     const packageRoot = join(sitePackages, "qdevbot_no_import_fixture");
@@ -245,7 +252,7 @@ describe("DesktopInstalledPackageDriverService", () => {
       moduleRelativePath: "qcodes/instrument_drivers/mock_instruments/__init__.py",
     });
     expect(inspected.source).toContain("class MockDAC");
-  }, 120_000);
+  }, installedPackageInspectionTimeoutMs() + 60_000);
 
   it("rejects duplicate distribution ownership and caller-supplied symlink package roots", () => {
     const { root, python, sitePackages } = syntheticSitePackages("qdevbot-package-owner-");

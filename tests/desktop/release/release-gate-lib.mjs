@@ -29,6 +29,42 @@ export function evaluateVitestReport(report) {
   return { tests: total ?? 0, titles, errors };
 }
 
+export function evaluateVitestSurveyReport(report) {
+  const empty = { tests: 0, passed: 0, failed: 0, pending: 0, todo: 0, failedFiles: [], errors: [] };
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    return { ...empty, errors: ["Vitest survey report is not an object"] };
+  }
+  const total = finiteCount(report.numTotalTests);
+  const passed = finiteCount(report.numPassedTests);
+  const failed = finiteCount(report.numFailedTests);
+  const pending = finiteCount(report.numPendingTests);
+  const todo = finiteCount(report.numTodoTests);
+  const errors = [];
+  if ([total, passed, failed, pending, todo].includes(null)) errors.push("Vitest survey report has invalid counters");
+  if (total === 0) errors.push("Vitest survey discovered zero tests");
+  if (total !== null && passed !== null && failed !== null && pending !== null && todo !== null
+    && passed + failed + pending + todo !== total) {
+    errors.push("Vitest survey counters do not add up to the total");
+  }
+  if (failed !== 0) errors.push(`Vitest survey reported ${failed} failed test(s)`);
+  if (report.success !== true) errors.push("Vitest survey report success is not true");
+  const results = Array.isArray(report.testResults) ? report.testResults : [];
+  if (results.length === 0) errors.push("Vitest survey contains no test files");
+  const failedFiles = results
+    .filter((result) => result?.status !== "passed")
+    .map((result) => typeof result?.name === "string" && result.name ? result.name : "<unnamed>");
+  if (failedFiles.length > 0) errors.push(`Vitest survey reported ${failedFiles.length} non-passing test file(s)`);
+  return {
+    tests: total ?? 0,
+    passed: passed ?? 0,
+    failed: failed ?? 0,
+    pending: pending ?? 0,
+    todo: todo ?? 0,
+    failedFiles,
+    errors,
+  };
+}
+
 function collectPlaywrightTests(suites, output) {
   for (const suite of Array.isArray(suites) ? suites : []) {
     for (const spec of Array.isArray(suite.specs) ? suite.specs : []) {

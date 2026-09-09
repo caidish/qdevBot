@@ -12,6 +12,7 @@ import {
   evaluateNodeTap,
   evaluatePlaywrightReport,
   evaluateVitestReport,
+  evaluateVitestSurveyReport,
   verifyBehavioralComponentOracleTitles,
   verifyRuntimeOracleTitles,
 } from "./release-gate-lib.mjs";
@@ -429,6 +430,33 @@ test("Vitest report evaluation rejects zero discovery, skip, todo, and failure",
     { ...pass, numPassedTests: 1, numTodoTests: 1 },
     { ...pass, numPassedTests: 1, numFailedTests: 1, success: false },
   ]) assert.notEqual(evaluateVitestReport(report).errors.length, 0);
+});
+
+test("Vitest survey evaluation allows pending tests but rejects false or empty reports", () => {
+  const pass = {
+    numTotalTests: 2,
+    numPassedTests: 1,
+    numFailedTests: 0,
+    numPendingTests: 1,
+    numTodoTests: 0,
+    success: true,
+    testResults: [{ name: "one.ts", status: "passed" }],
+  };
+  assert.deepEqual(evaluateVitestSurveyReport(pass), {
+    tests: 2,
+    passed: 1,
+    failed: 0,
+    pending: 1,
+    todo: 0,
+    failedFiles: [],
+    errors: [],
+  });
+  for (const report of [
+    { ...pass, numTotalTests: 0, numPassedTests: 0, numPendingTests: 0 },
+    { ...pass, numPassedTests: 0, numFailedTests: 1, success: false, testResults: [{ name: "one.ts", status: "failed" }] },
+    { ...pass, testResults: [] },
+    { ...pass, numTotalTests: 3 },
+  ]) assert.notEqual(evaluateVitestSurveyReport(report).errors.length, 0);
 });
 
 test("Playwright report evaluation rejects zero discovery and skipped/unexpected results", () => {

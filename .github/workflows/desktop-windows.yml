@@ -17,7 +17,7 @@ on:
         type: choice
         options: [source, L4, L5, L6, L7]
   push:
-    branches: [codex/windows-release-hardening, codex/qdevbot-desktop-windows]
+    branches: [codex/qdevbot-desktop-windows]
   pull_request:
     branches: [codex/qdevbot-desktop-windows, qdevbot-desktop, main]
 
@@ -177,6 +177,19 @@ jobs:
       - name: Desktop supervisor lifecycle contract
         run: npx vitest run tests/desktop-ui/test-supervisor-bridge.ts
 
+      # Some L2 source oracles read the patched upstream tree. Prepare only that
+      # source here, then reject L2 failures before the expensive host compile.
+      - name: Prepare patched Code OSS source for L2
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run desktop:prepare
+
+      - name: Desktop L2 release gate before Code OSS build
+        if: runner.os == 'Windows'
+        run: npm run test:desktop:l2
+
       # The cumulative L3 source and fixture oracles inspect the real patched
       # Code - OSS tree.
       # Preparing it here keeps a clean runner from failing at module load and
@@ -188,7 +201,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          npm run desktop:prepare
           npm run desktop:codeoss:test-host
           npm run desktop:install-extension
           npm run desktop:attest-compiled
@@ -207,22 +219,16 @@ jobs:
           path: artifacts/desktop-release/
           if-no-files-found: warn
 
-  # Informational sweep, not a gate. The strict job above only covers the suites
-  # whose Windows behaviour is already understood; this one runs the whole
-  # desktop suite on both platforms so unknown Windows breakage shows up, and so
-  # a cross-platform change is checked against more than four files. Results are
-  # uploaded as JSON — read the artifact, never the step conclusion, because
-  # continue-on-error reports a failed step as "success".
+  # Run the whole Windows desktop suite so unknown breakage shows up beyond the
+  # strict gate. Ubuntu remains the narrow source-control matrix entry above;
+  # the full runtime survey requires the native macOS or Windows sandbox.
+  # The test step continues only long enough to summarise and upload its JSON;
+  # the summary then gives the job the report's real pass/fail conclusion.
   survey:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'source'
-    name: survey ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
+    name: survey windows-latest
+    runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
 
     steps:
       - uses: actions/checkout@v7
@@ -270,21 +276,12 @@ jobs:
 
       - name: Summarise
         if: always()
-        shell: bash
-        run: |
-          node -e "
-            const r = require('./vitest-survey.json');
-            const byFile = new Map();
-            for (const t of r.testResults ?? []) byFile.set(t.name, t.status);
-            const failed = [...byFile].filter(([, s]) => s !== 'passed').map(([f]) => f.replace(/\\\\/g, '/').split('/').slice(-2).join('/'));
-            console.log('total files:', byFile.size, '| failed:', failed.length);
-            for (const f of failed.sort()) console.log('  FAIL', f);
-          " || echo "no JSON produced"
+        run: node tests/desktop/release/summarize-survey.mjs vitest-survey.json
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: survey-${{ matrix.os }}
+          name: survey-windows-latest
           path: vitest-survey.json
           if-no-files-found: warn
 

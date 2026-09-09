@@ -16,6 +16,10 @@ const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_PREVIEW_BYTES = 24 * 1024;
 const DEFAULT_REVIEW_TTL_MS = 15 * 60 * 1_000;
 
+export function installedPackageInspectionTimeoutMs(platform: NodeJS.Platform = process.platform): number {
+  return platform === "win32" ? 120_000 : 30_000;
+}
+
 export interface InstalledPackageInspection {
   importedDriverType: string;
   distribution: string;
@@ -217,7 +221,7 @@ export function inspectInstalledPackageDriverWithoutImport(
       "-I", "-S", "-B", "-c", script, importedDriverType, JSON.stringify(sitePackagesRealPaths),
     ], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: installedPackageInspectionTimeoutMs(),
       maxBuffer: 2 * 1024 * 1024,
       env: { ...platformSystemEnvironment(), PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
       stdio: ["ignore", "pipe", "pipe"],
