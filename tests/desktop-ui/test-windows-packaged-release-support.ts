@@ -79,7 +79,8 @@ describe("Windows packaged release evidence helpers", () => {
 
     const jobEnvironment = packaged.slice(packaged.indexOf("    env:"), packaged.indexOf("    steps:"));
     expect(jobEnvironment).not.toMatch(/OPENAI_(?:API_KEY|BASE_URL)|PFX_PASSWORD|PFX_BASE64|TIMESTAMP_URL/);
-    expect(jobEnvironment).toContain("PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\\ms-playwright");
+    expect(jobEnvironment).not.toContain("runner.temp");
+    expect(packaged).toMatch(/name: Configure runner-local Playwright cache[\s\S]*?PLAYWRIGHT_BROWSERS_PATH=.*RUNNER_TEMP[\s\S]*?GITHUB_ENV/);
     expect(packaged).not.toMatch(/QDEVBOT_WINDOWS_SIGNING_PFX|QDEVBOT_AUTHENTICODE_(?:PFX|TIMESTAMP)/);
     expect(packaged).toMatch(/name: Install dependencies and real Windows runtime inputs[\s\S]*?npm ci[\s\S]*?npx playwright install chromium/);
     expect(packaged).toMatch(/name: Build managed runtime and installer[\s\S]*?npm run desktop:package:windows:installer/);
