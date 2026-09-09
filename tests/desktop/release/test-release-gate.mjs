@@ -39,6 +39,7 @@ test("source release suites use isolated home, state, app-data, and temporary pa
     APPDATA: "C:\\Users\\real\\AppData\\Roaming",
     LOCALAPPDATA: "C:\\Users\\real\\AppData\\Local",
     TEMP: "C:\\Users\\real\\AppData\\Local\\Temp",
+    PLAYWRIGHT_BROWSERS_PATH: "C:\\runner\\ms-playwright",
     PATH: "fixture-path",
   };
   const source = isolateSourceSuiteEnvironment({
@@ -55,6 +56,7 @@ test("source release suites use isolated home, state, app-data, and temporary pa
   assert.equal(source.LOCALAPPDATA, join(profile, "AppData", "Local"));
   assert.equal(source.TEMP, join(profile, "tmp"));
   assert.equal(source.TMP, join(profile, "tmp"));
+  assert.equal(source.PLAYWRIGHT_BROWSERS_PATH, inherited.PLAYWRIGHT_BROWSERS_PATH);
   assert.equal(source.PATH, inherited.PATH);
 
   const packaged = isolateSourceSuiteEnvironment({

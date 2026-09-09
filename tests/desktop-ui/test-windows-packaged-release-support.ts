@@ -103,6 +103,7 @@ describe("Windows packaged release evidence helpers", () => {
     const workbenchFixture = readFileSync(new URL("../desktop-codeoss/workbench-fixture.spec.ts", import.meta.url), "utf8");
     const prepareSource = readFileSync(new URL("../../desktop/shell/prepare.mjs", import.meta.url), "utf8");
     const terminalFixture = readFileSync(new URL("../desktop-release/e2e/advanced-terminal.spec.ts", import.meta.url), "utf8");
+    expect(workflow).toMatch(/name: Configure runner-local Playwright cache[\s\S]*?PLAYWRIGHT_BROWSERS_PATH=.*RUNNER_TEMP[\s\S]*?name: Install Playwright Chromium/);
     const prepare = workflow.indexOf("npm run desktop:prepare");
     const build = workflow.indexOf("npm run desktop:codeoss:test-host");
     const stage = workflow.indexOf("npm run desktop:install-extension");
