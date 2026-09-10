@@ -15,9 +15,21 @@ import {
   readIsolatedOperationLedger,
   terminalSafetyOperationsSince,
 } from "../support/native-faults.js";
-import { readIsolatedSupervisorProcess, rejectDevelopmentWindow, test, expect, waitForZeroWindows } from "../support/native-app.js";
+import { packagedExecutable, readIsolatedSupervisorProcess, rejectDevelopmentWindow, test, expect, waitForZeroWindows } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
+import { registerWindowsNotificationProtocolForTest, type WindowsProtocolRegistration } from "../support/windows-notification-center.js";
+
+let windowsProtocolRegistration: WindowsProtocolRegistration | null = null;
+test.beforeEach(async ({ releaseHome }) => {
+  if (process.platform === "win32") {
+    windowsProtocolRegistration = registerWindowsNotificationProtocolForTest(packagedExecutable(), join(releaseHome, "u"));
+  }
+});
+test.afterEach(() => {
+  windowsProtocolRegistration?.restore();
+  windowsProtocolRegistration = null;
+});
 
 const FAMILY = {
   approval: /approval|action required|permission|allow/i,

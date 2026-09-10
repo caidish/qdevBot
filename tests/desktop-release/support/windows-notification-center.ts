@@ -5,6 +5,10 @@ export type WindowsNotificationCard = {
   label: string;
 };
 
+export type WindowsProtocolRegistration = {
+  restore(): void;
+};
+
 const automationScript = String.raw`
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
@@ -153,9 +157,6 @@ function InvokeElement($element) {
   if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
     ([Windows.Automation.InvokePattern]$pattern).Invoke(); return
   }
-  if ($element.TryGetCurrentPattern([Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) {
-    ([Windows.Automation.LegacyIAccessiblePattern]$pattern).DoDefaultAction(); return
-  }
   if ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
     ([Windows.Automation.SelectionItemPattern]$pattern).Select(); return
   }
@@ -165,15 +166,17 @@ function InvokeElement($element) {
 }
 
 function ActivateElement($element) {
-  $bounds = $element.Current.BoundingRectangle
+  $contentCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, 'Content')
+  $content = $element.FindFirst($descendants, $contentCondition)
+  if ($null -eq $content) { throw 'The exact QDevBot notification has no visible content body.' }
+  $bounds = $content.Current.BoundingRectangle
   if ($bounds.Width -lt 1 -or $bounds.Height -lt 1 -or $element.Current.IsOffscreen) {
     throw 'The exact QDevBot notification is not visibly clickable.'
   }
-  # Windows 11 notification ListItems report no UIA clickable point even
-  # though their physical bounds are valid. Click the card body, away from
-  # its dismiss button, using DPI-aware physical coordinates.
+  # The parent ListItem header toggles the notification group. Click the
+  # Content child so Windows activates the notification itself.
   $x = [int][Math]::Round($bounds.Left + ($bounds.Width * 0.5))
-  $y = [int][Math]::Round($bounds.Top + ($bounds.Height * 0.6))
+  $y = [int][Math]::Round($bounds.Top + ($bounds.Height * 0.5))
   [QDevBotNotificationKeys]::Click($x, $y)
 }
 
@@ -251,4 +254,64 @@ export function dismissWindowsQdevbotNotification(card: WindowsNotificationCard)
 
 export function activateWindowsQdevbotNotification(card: WindowsNotificationCard): void {
   runNotificationMode("activate", card);
+}
+
+export function registerWindowsNotificationProtocolForTest(
+  executable: string,
+  userDataDirectory: string,
+): WindowsProtocolRegistration {
+  const evidence = JSON.parse(runWindowsPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+$keyPath = 'Software\Classes\qdevbot-desktop\shell\open\command'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($keyPath, $true)
+if ($null -eq $key) { throw 'The installed QDevBot URL protocol registration is missing.' }
+try {
+  $prior = [string]$key.GetValue($null, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+  if ($prior -notmatch '^"[^\"]+\\QDevBot Desktop\.exe" "--open-url" "--" "%1"$') {
+    throw 'Refusing to replace a URL protocol registration not owned by the QDevBot installer.'
+  }
+  $executable = [IO.Path]::GetFullPath($env:QDEVBOT_PROTOCOL_EXECUTABLE)
+  $userData = [IO.Path]::GetFullPath($env:QDEVBOT_PROTOCOL_USER_DATA)
+  if (-not [IO.File]::Exists($executable) -or $executable.Contains('"') -or $userData.Contains('"')) {
+    throw 'The test URL protocol target is invalid.'
+  }
+  $temporary = '"' + $executable + '" "--user-data-dir=' + $userData + '" "--disable-updates" "--open-url" "--" "%1"'
+  $key.SetValue($null, $temporary, [Microsoft.Win32.RegistryValueKind]::String)
+  if ([string]$key.GetValue($null) -ne $temporary) { throw 'The test URL protocol registration did not persist.' }
+  [pscustomobject]@{ prior = $prior; temporary = $temporary } | ConvertTo-Json -Compress
+} finally {
+  $key.Dispose()
+}
+`, {
+    QDEVBOT_PROTOCOL_EXECUTABLE: executable,
+    QDEVBOT_PROTOCOL_USER_DATA: userDataDirectory,
+  })) as { prior?: unknown; temporary?: unknown };
+  if (typeof evidence.prior !== "string" || typeof evidence.temporary !== "string") {
+    throw new Error("Windows returned invalid QDevBot URL protocol registration evidence.");
+  }
+  let restored = false;
+  return {
+    restore(): void {
+      if (restored) return;
+      runWindowsPowerShell(String.raw`
+$ErrorActionPreference = 'Stop'
+$keyPath = 'Software\Classes\qdevbot-desktop\shell\open\command'
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($keyPath, $true)
+if ($null -eq $key) { throw 'The QDevBot URL protocol registration disappeared during the test.' }
+try {
+  if ([string]$key.GetValue($null) -ne $env:QDEVBOT_PROTOCOL_TEMPORARY) {
+    throw 'Refusing to overwrite a QDevBot URL protocol registration changed by another process.'
+  }
+  $key.SetValue($null, $env:QDEVBOT_PROTOCOL_PRIOR, [Microsoft.Win32.RegistryValueKind]::String)
+  if ([string]$key.GetValue($null) -ne $env:QDEVBOT_PROTOCOL_PRIOR) { throw 'The installed QDevBot URL protocol registration was not restored.' }
+} finally {
+  $key.Dispose()
+}
+`, {
+        QDEVBOT_PROTOCOL_PRIOR: evidence.prior,
+        QDEVBOT_PROTOCOL_TEMPORARY: evidence.temporary,
+      });
+      restored = true;
+    },
+  };
 }

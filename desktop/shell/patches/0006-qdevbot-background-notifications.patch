@@ -13,7 +13,7 @@
  import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
  import { QdevbotMainSupervisorClient } from './qdevbotMainSupervisorClient.js';
  import { QdevbotSafetyAuthority } from './qdevbotSafetyMain.js';
-+import { QdevbotBackgroundNotifications } from './qdevbotBackgroundNotifications.js';
++import { QdevbotBackgroundNotifications, qdevbotWindowsToastXml } from './qdevbotBackgroundNotifications.js';
  
  type QdevbotSafetyOwner = { ownerId: string; revision: number };
  type QdevbotSafetyTarget = { projectId: string; experimentId: string };
@@ -102,7 +102,9 @@
 +			},
 +			show: specification => {
 +				if (!Notification.isSupported()) return;
-+				const notification = new Notification({ title: specification.title, body: specification.body });
++				const notification = new Notification(isWindows
++					? { toastXml: qdevbotWindowsToastXml(specification) }
++					: { title: specification.title, body: specification.body });
 +				this.qdevbotNativeNotifications.set(specification.id, notification);
 +				notification.once('click', () => {
 +					void notifications.activate(specification.id).catch(error => {
@@ -113,9 +115,7 @@
 +					});
 +				});
 +				notification.once('close', () => {
-+					// Windows emits close when a toast times out into Action Center. Keep
-+					// its native object alive so a later history-card click can activate it.
-+					if (!isWindows) this.qdevbotNativeNotifications.delete(specification.id);
++					this.qdevbotNativeNotifications.delete(specification.id);
 +				});
 +				notification.once('failed', (_event, error) => {
 +					this.qdevbotNativeNotifications.delete(specification.id);
@@ -242,7 +242,7 @@
  				const selected = await fileDialogService.showOpenDialog({ title, qdevbotPurpose: 'project', canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
 --- /dev/null
 +++ b/src/vs/code/electron-main/qdevbotBackgroundNotifications.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,108 @@
 +export interface QdevbotBackgroundNotificationsOptions {
 +	show(notification: QdevbotBackgroundNotification): void;
 +	openDeepLink(link: string): void | Promise<void>;
@@ -255,6 +255,15 @@
 +	title: string;
 +	body: string;
 +	deepLink: string;
++}
++
++function escapeToastXml(value: string): string {
++	const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
++	return value.replace(/[&<>"']/g, character => entities[character] ?? character);
++}
++
++export function qdevbotWindowsToastXml(notification: QdevbotBackgroundNotification): string {
++	return `<toast activationType="protocol" launch="${escapeToastXml(notification.deepLink)}"><visual><binding template="ToastGeneric"><text>${escapeToastXml(notification.title)}</text><text>${escapeToastXml(notification.body)}</text></binding></visual></toast>`;
 +}
 +
 +type NotificationCopy = Omit<QdevbotBackgroundNotification, 'id' | 'deepLink'>;

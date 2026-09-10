@@ -121,14 +121,15 @@ describe("WB-PIN/PATCH: immutable Code OSS preparation contract", () => {
     expect(patch).not.toContain("notification.once('failed', () => this.qdevbotNativeNotifications.delete");
   });
 
-  it("WB-PIN-05 retains timed-out Windows notifications until their Action Center card is activated", () => {
+  it("WB-PIN-05 gives timed-out Windows notifications an OS-routable protocol activation", () => {
     const patch = readFileSync(
       new URL("../../desktop/shell/patches/0006-qdevbot-background-notifications.patch", import.meta.url),
       "utf8",
     );
-    expect(patch).toContain("if (!isWindows) this.qdevbotNativeNotifications.delete(specification.id);");
-    expect(patch).toContain("notification.close();");
-    expect(patch).toContain("this.qdevbotNativeNotifications.delete(specification.id);");
+    expect(patch).toContain('qdevbotWindowsToastXml(specification)');
+    expect(patch).toContain('activationType="protocol"');
+    expect(patch).toContain('escapeToastXml(notification.deepLink)');
+    expect(patch).not.toContain("if (!isWindows) this.qdevbotNativeNotifications.delete(specification.id);");
   });
 
 });
