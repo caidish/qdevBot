@@ -11,7 +11,7 @@ import {
   readNativeWorkbenchRecoveryState,
 } from "../support/native-faults.js";
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../support/primary-workbench.js";
-import { test, expect } from "../support/native-app.js";
+import { packagedMainProcessId, test, expect } from "../support/native-app.js";
 import { ensureActiveTutorialControl, ensureTutorialResult } from "../support/tutorial-journey.js";
 
 type BrowserContext = Page | Frame;
@@ -483,7 +483,7 @@ test("WB-A11Y-MODAL-01 traps outer and iframe dialogs, chooses initial focus, ca
 test("WB-A11Y-AX-01 validates complete OS accessibility naming and safety → navigation → main → status order", async ({ nativeApp, appWindow, qdevbotWebview }) => {
   await appWindow.bringToFront();
   await expect(qdevbotWebview.getByTestId("action-open")).toBeVisible();
-  const nodes = qdevbotMacOsAxSnapshot(nativeApp.process().pid);
+  const nodes = qdevbotMacOsAxSnapshot(await packagedMainProcessId(nativeApp));
   const systemWindowControls = new Set(["AXCloseButton", "AXFullScreenButton", "AXMinimizeButton"]);
   const actionableRoles = process.platform === "win32"
     ? ["ControlType.Button", "ControlType.Hyperlink", "ControlType.Edit", "ControlType.ComboBox", "ARIA.button", "ARIA.link", "ARIA.textbox", "ARIA.combobox"]
@@ -571,7 +571,7 @@ test("WB-A11Y-MONACO-01 keeps normal Monaco hidden, inert, aria-hidden, absent f
     return node.contains(document.activeElement);
   });
   expect(focused).toBe(false);
-  const names = qdevbotMacOsAxSnapshot(nativeApp.process().pid).map((node) => `${node.name} ${node.description}`).join("\n");
+  const names = qdevbotMacOsAxSnapshot(await packagedMainProcessId(nativeApp)).map((node) => `${node.name} ${node.description}`).join("\n");
   expect(names).not.toMatch(/Explorer|Extensions|Command Palette|Monaco|Editor Group/);
   const root = appWindow.locator(PRIMARY_ROOT_SELECTOR);
   expect(await root.evaluate((node, selectors) => {
@@ -582,6 +582,7 @@ test("WB-A11Y-MONACO-01 keeps normal Monaco hidden, inert, aria-hidden, absent f
 });
 
 test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of all four focus black holes", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  const mainPid = await packagedMainProcessId(nativeApp);
   let frame = qdevbotWebview;
   for (const fault of ["missing", "hung", "extension", "crashed"] as const) {
     await ensureActiveTutorialControl(frame);
@@ -615,7 +616,7 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
         })()`);
       });
       expect(recovery).toEqual({ safetyFocused: [true, true], recoveryActions: ["Retry", "Diagnostics", "Quit"] });
-      const ax = qdevbotMacOsAxSnapshot(nativeApp.process().pid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
+      const ax = qdevbotMacOsAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
       expect(ax).toMatch(/Stop Experiment/); expect(ax).toMatch(/Emergency Stop/);
       await clickNativeWorkbenchRetry(nativeApp);
       continue;
@@ -625,7 +626,7 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
       await appWindow.locator(selector).focus();
       expect(await appWindow.evaluate(() => document.activeElement !== document.body)).toBe(true);
     }
-    const ax = qdevbotMacOsAxSnapshot(nativeApp.process().pid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
+    const ax = qdevbotMacOsAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
     expect(ax).toMatch(/Stop Experiment/); expect(ax).toMatch(/Emergency Stop/);
     if (fault === "hung") await appWindow.waitForTimeout(30_500);
     if (fault === "extension") {

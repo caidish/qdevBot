@@ -32,13 +32,22 @@
  			await request('experiment.emergencyStop', target);
  			return refresh();
  		},
-@@ -145,12 +147,18 @@
+@@ -140,17 +142,25 @@
++	let terminalAnnouncement: string | null = null;
+ 	const render = (snapshot: QdevbotSafetySnapshot): void => {
+ 		state.setAttribute('data-qdevbot-safety-state', snapshot.state);
+-		state.textContent = snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state;
++		if (snapshot.experimentId || snapshot.state === 'checking' || snapshot.state === 'degraded') terminalAnnouncement = null;
++		state.textContent = terminalAnnouncement ?? (snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state);
+ 		owner.setAttribute('data-qdevbot-control-owner', snapshot.experimentId ?? 'none');
+ 		owner.textContent = snapshot.experimentId ? `Control owner: ${snapshot.experimentId}` : 'No active control Experiment';
  		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
  		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
  	};
  	const completeSafetyAction = (snapshot: QdevbotSafetySnapshot, message: string): void => {
++		terminalAnnouncement = message;
  		render(snapshot);
- 		state.textContent = message;
+-		state.textContent = message;
  		state.tabIndex = -1;
  		state.focus();
  	};

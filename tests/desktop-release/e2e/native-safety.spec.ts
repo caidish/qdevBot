@@ -19,7 +19,7 @@ import {
   terminalSafetyOperationsSince,
   type OperationLedgerEntry,
 } from "../support/native-faults.js";
-import { reopenWindowThroughLaunchServices, test, expect, waitForZeroWindows } from "../support/native-app.js";
+import { packagedMainProcessId, reopenWindowThroughLaunchServices, test, expect, waitForZeroWindows } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
 
@@ -372,6 +372,7 @@ test("WB-SAFE-PKG-03 rejects malicious raw iframe safety RPCs without impairing 
 
 test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer-renderer response loss", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome }) => {
   await ensureActiveTutorialControl(qdevbotWebview);
+  const mainPid = await packagedMainProcessId(nativeApp);
   const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(before.map((entry) => entry.ledgerEntryId));
   await appWindow.locator(NATIVE_SAFETY_SELECTORS.stop).dblclick();
@@ -384,15 +385,25 @@ test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer
   });
   const sent = await waitForSentSafetyOperation(releaseHome, beforeIds, "safety-finalization");
   expect(sent.allNew.map((entry) => entry.phase)).toEqual(["before-send", "sent"]);
-  const recoveredWindow = nativeApp.waitForEvent("window", { timeout: 90_000 });
+  const recoveredWindow = process.platform === "win32"
+    ? null
+    : nativeApp.waitForEvent("window", { timeout: 90_000 });
   await crashPackagedOuterRenderer(nativeApp);
   const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, beforeIds, "safety-finalization");
   expect(terminal.operationId).toBe(sent.operationId);
   expect(new Set(allNew.map((entry) => entry.operationId))).toEqual(new Set([sent.operationId]));
   assertExactSuccessfulSafetyEvidence(allNew, terminal, "safety-finalization");
-  expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Diagnostics", "Quit", "Retry"].sort());
-  clickQdevbotNativeAlertButton(nativeApp.process().pid, "Retry");
-  const recoveredPage = await recoveredWindow;
+  let recoveredPage: Page;
+  if (process.platform === "win32") {
+    await expect.poll(() => readNativeWorkbenchRecoveryState(nativeApp), { timeout: 30_000 })
+      .toMatchObject({ state: "fatal", retryVisible: true });
+    await clickNativeWorkbenchRetry(nativeApp);
+    recoveredPage = appWindow;
+  } else {
+    expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Diagnostics", "Quit", "Retry"].sort());
+    clickQdevbotNativeAlertButton(mainPid, "Retry");
+    recoveredPage = await recoveredWindow!;
+  }
   await expect(discoverPrimaryWorkbenchFrame(recoveredPage, { timeoutMs: 90_000 })).resolves.toBeDefined();
   const afterRecovery = readIsolatedOperationLedger(releaseHome).filter((entry) => entry.operationId === terminal.operationId);
   expect(afterRecovery.filter((entry) => entry.phase === "result-received")).toHaveLength(1);
@@ -448,6 +459,7 @@ test("WB-SAFE-PKG-05 traps and restores safety-dialog focus, cancels without dis
 });
 
 test("WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order for every dead-frame fault", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  const mainPid = await packagedMainProcessId(nativeApp);
   let frame = qdevbotWebview;
   for (const fault of ["missing-iframe", "hung-iframe", "crashed-webview", "killed-extension-host"] as const) {
     await ensureActiveTutorialControl(frame);
@@ -461,7 +473,7 @@ test("WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order 
     await expect(estop).toBeFocused();
     await appWindow.keyboard.press("Shift+Tab");
     await expect(stop).toBeFocused();
-    const axNames = qdevbotMacOsAxSnapshot(nativeApp.process().pid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`.trim());
+    const axNames = qdevbotMacOsAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`.trim());
     const stopIndex = axNames.findIndex((name) => name.includes("Stop Experiment"));
     const estopIndex = axNames.findIndex((name) => name.includes("Emergency Stop"));
     expect(stopIndex).toBeGreaterThanOrEqual(0);

@@ -15,9 +15,18 @@ using System;
 using System.Runtime.InteropServices;
 public static class QDevBotNotificationKeys {
   [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion U; }
-  [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public KEYBDINPUT keyboard; }
+  [StructLayout(LayoutKind.Explicit)] public struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mouse;
+    [FieldOffset(0)] public KEYBDINPUT keyboard;
+    [FieldOffset(0)] public HARDWAREINPUT hardware;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint flags; public uint time; public IntPtr extra; }
   [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort key; public ushort scan; public uint flags; public uint time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] public struct HARDWAREINPUT { public uint message; public ushort low; public ushort high; }
   [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   public static void Toggle() {
     ushort key = Environment.OSVersion.Version.Build >= 22000 ? (ushort)0x4E : (ushort)0x41;
     INPUT[] values = new INPUT[4];
@@ -30,36 +39,40 @@ public static class QDevBotNotificationKeys {
       throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Notification Center hotkey delivery failed");
     }
   }
+  public static void Click(int x, int y) {
+    IntPtr previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+    try {
+      if (!SetCursorPos(x, y)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Notification pointer positioning failed");
+      System.Threading.Thread.Sleep(150);
+      INPUT[] values = new INPUT[2];
+      values[0].type = values[1].type = 0;
+      values[0].U.mouse.flags = 2;
+      values[1].U.mouse.flags = 4;
+      if (SendInput((uint)values.Length, values, Marshal.SizeOf(typeof(INPUT))) != values.Length) {
+        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Notification pointer activation failed");
+      }
+    } finally {
+      if (previous != IntPtr.Zero) SetThreadDpiAwarenessContext(previous);
+    }
+  }
 }
 '@
 
-$root = [Windows.Automation.AutomationElement]::RootElement
 $allCondition = [Windows.Automation.Condition]::TrueCondition
 $descendants = [Windows.Automation.TreeScope]::Descendants
-$children = [Windows.Automation.TreeScope]::Children
 $buttonType = [Windows.Automation.ControlType]::Button
-$notificationPanelTypes = @(
-  [Windows.Automation.ControlType]::Window,
-  [Windows.Automation.ControlType]::Pane,
-  [Windows.Automation.ControlType]::Group,
-  [Windows.Automation.ControlType]::Custom
-)
+$notificationItemType = [Windows.Automation.ControlType]::ListItem
 
 function NotificationRoot {
-  $nodes = $root.FindAll($descendants, $allCondition)
-  foreach ($node in $nodes) {
-    try {
-      if ($node.Current.IsOffscreen -or $notificationPanelTypes -notcontains $node.Current.ControlType) { continue }
-      $bounds = $node.Current.BoundingRectangle
-      # Taskbar buttons can also be named "Notification Center". Only a
-      # visible panel-sized container proves that the center itself is open.
-      if ($bounds.Width -lt 240 -or $bounds.Height -lt 240) { continue }
-      $identity = ([string]$node.Current.AutomationId) + ' ' + ([string]$node.Current.ClassName) + ' ' + ([string]$node.Current.Name)
-      if ($identity -match '(?i)NotificationCenter|Notification Center|ActionCenter|Action Center|ToastCenter|ControlCenter') {
-        return $node
-      }
-    } catch {}
-  }
+  # Windows 11 omits the Notification Center CoreWindow from RootElement's
+  # tree, but exposes its complete UIA subtree when addressed by HWND.
+  $handle = [QDevBotNotificationKeys]::GetForegroundWindow()
+  if ($handle -eq [IntPtr]::Zero) { return $null }
+  try {
+    $candidate = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, 'NotificationCenterGrid')
+    if ($null -ne $candidate.FindFirst($descendants, $condition)) { return $candidate }
+  } catch {}
   return $null
 }
 
@@ -122,7 +135,7 @@ function NotificationCards {
     }
     $runtime = @($candidate.GetRuntimeId()) -join '-'
     $label = ElementLabel $candidate
-    if ($runtime.Length -ge 8 -and $label -match '(?i)QDevBot' -and $null -ne (DismissButton $candidate)) {
+    if ($candidate.Current.ControlType -eq $notificationItemType -and $runtime.Length -ge 8 -and $label -match '(?i)QDevBot' -and $null -ne (DismissButton $candidate)) {
       $byIdentity[$runtime] = [pscustomobject]@{ identity = $runtime; label = $label; element = $candidate }
     }
   }
@@ -140,15 +153,28 @@ function InvokeElement($element) {
   if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
     ([Windows.Automation.InvokePattern]$pattern).Invoke(); return
   }
-  if ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-    ([Windows.Automation.SelectionItemPattern]$pattern).Select(); return
-  }
   if ($element.TryGetCurrentPattern([Windows.Automation.LegacyIAccessiblePattern]::Pattern, [ref]$pattern)) {
     ([Windows.Automation.LegacyIAccessiblePattern]$pattern).DoDefaultAction(); return
+  }
+  if ($element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+    ([Windows.Automation.SelectionItemPattern]$pattern).Select(); return
   }
   $element.SetFocus()
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+
+function ActivateElement($element) {
+  $bounds = $element.Current.BoundingRectangle
+  if ($bounds.Width -lt 1 -or $bounds.Height -lt 1 -or $element.Current.IsOffscreen) {
+    throw 'The exact QDevBot notification is not visibly clickable.'
+  }
+  # Windows 11 notification ListItems report no UIA clickable point even
+  # though their physical bounds are valid. Click the card body, away from
+  # its dismiss button, using DPI-aware physical coordinates.
+  $x = [int][Math]::Round($bounds.Left + ($bounds.Width * 0.5))
+  $y = [int][Math]::Round($bounds.Top + ($bounds.Height * 0.6))
+  [QDevBotNotificationKeys]::Click($x, $y)
 }
 
 $mode = $env:QDEVBOT_NOTIFICATION_MODE
@@ -172,7 +198,7 @@ if ($mode -eq 'dismiss') {
   exit 0
 }
 if ($mode -eq 'activate') {
-  InvokeElement $card.element
+  ActivateElement $card.element
   exit 0
 }
 throw 'Unknown Windows notification operation.'

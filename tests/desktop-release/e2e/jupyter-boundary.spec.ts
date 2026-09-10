@@ -66,7 +66,7 @@ function tokenFromManagedConfig(releaseHome: string, processCommand: string): st
     throw new Error("Managed Jupyter config escapes isolated HOME");
   }
   const info = lstatSync(path);
-  if (!info.isFile() || info.isSymbolicLink() || (info.mode & 0o077) !== 0) {
+  if (!info.isFile() || info.isSymbolicLink() || (process.platform !== "win32" && (info.mode & 0o077) !== 0)) {
     throw new Error("Managed Jupyter config must be a private regular non-symlink file");
   }
   const matches = [...readFileSync(path, "utf8").matchAll(/^c\.IdentityProvider\.token\s*=\s*("(?:[^"\\]|\\.)*")\s*$/gm)];

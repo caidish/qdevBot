@@ -3,13 +3,14 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "
 import { basename, join, relative, sep } from "node:path";
 import type { ElectronApplication, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_ROOT_SELECTOR } from "./frame-discovery.js";
-import { windowsCurrentUserSid, windowsProcessTable } from "./windows-shell.js";
+import { windowsCurrentUserSid, windowsProcessOwnerSid, windowsProcessTable } from "./windows-shell.js";
 
 type OwnedProcess = {
   pid: number;
   ppid: number;
   owner: string;
   command: string;
+  executable?: string;
 };
 
 export type OperationLedgerEntry = {
@@ -32,9 +33,26 @@ function currentOwner(): string {
   return process.platform === "win32" ? windowsCurrentUserSid() : String(process.getuid!());
 }
 
+function ownedByCurrentUser(candidate: OwnedProcess): boolean {
+  if (process.platform === "win32") {
+    try {
+      return windowsProcessOwnerSid(candidate.pid) === currentOwner();
+    } catch {
+      return false;
+    }
+  }
+  return candidate.owner === currentOwner();
+}
+
 function processTable(): OwnedProcess[] {
   if (process.platform === "win32") {
-    return windowsProcessTable().map((row) => ({ pid: row.pid, ppid: row.ppid, owner: row.sid, command: row.command }));
+    return windowsProcessTable().map((row) => ({
+      pid: row.pid,
+      ppid: row.ppid,
+      owner: row.sid,
+      command: row.command,
+      executable: row.executable,
+    }));
   }
   const output = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,uid=,command="], { encoding: "utf8" });
   return output.split("\n").flatMap((line) => {
@@ -59,11 +77,16 @@ function descendants(processes: OwnedProcess[], rootPid: number): OwnedProcess[]
 export function findPackagedExtensionHost(nativeApp: ElectronApplication): OwnedProcess {
   const appPid = nativeApp.process().pid;
   if (!appPid) throw new Error("Packaged QDevBot application PID is unavailable");
-  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.owner === currentOwner());
-  const extensionHosts = owned.filter((candidate) => (
-    /(?:Helper \(Plugin\)|extensionHostProcess|extension-host)/i.test(candidate.command)
-    && /QDevBot Desktop/i.test(candidate.command)
-  ));
+  const owned = descendants(processTable(), appPid).filter(ownedByCurrentUser);
+  const extensionHosts = owned.filter((candidate) => {
+    const packageIdentity = `${candidate.executable ?? ""} ${candidate.command}`;
+    const processIdentity = process.platform === "win32"
+      ? /--type=utility\b/i.test(candidate.command)
+        && /--utility-sub-type=node\.mojom\.NodeService\b/i.test(candidate.command)
+        && /--inspect-port=0\b/i.test(candidate.command)
+      : /(?:Helper \(Plugin\)|extensionHostProcess|extension-host)/i.test(candidate.command);
+    return processIdentity && /QDevBot Desktop/i.test(packageIdentity);
+  });
   if (extensionHosts.length !== 1) {
     throw new Error(`Expected exactly one current-user QDevBot extension host below PID ${appPid}; found ${extensionHosts.length}`);
   }
@@ -96,7 +119,7 @@ export async function crashPackagedWebviewRenderer(nativeApp: ElectronApplicatio
 
   const appPid = nativeApp.process().pid;
   if (!appPid) throw new Error("Packaged QDevBot application PID is unavailable");
-  const owned = descendants(processTable(), appPid).filter((candidate) => candidate.owner === currentOwner());
+  const owned = descendants(processTable(), appPid).filter(ownedByCurrentUser);
   const targetProcess = owned.find((candidate) => candidate.pid === target.pid);
   const expectedRenderer = process.platform === "win32"
     ? /QDevBot Desktop\.exe[\s\S]*--type=renderer/i
@@ -268,14 +291,24 @@ export function readManagedJupyterProcess(releaseHome: string): ManagedJupyterPr
     const record = JSON.parse(readFileSync(path, "utf8")) as { pid?: unknown; url?: unknown; root_dir?: unknown };
     if (!Number.isInteger(record.pid) || typeof record.url !== "string" || typeof record.root_dir !== "string") return [];
     const pid = record.pid as number;
-    const process = processTable().find((candidate) => candidate.pid === pid && candidate.owner === currentOwner());
-    if (!process) return [];
+    const candidate = processTable().find((processInfo) => processInfo.pid === pid);
+    if (!candidate || !ownedByCurrentUser(candidate)) return [];
     const rootDirectory = realpathSync(record.root_dir);
     if (!isInside(home, path) || !isInside(home, rootDirectory)) throw new Error(`Managed Jupyter attestation escapes isolated HOME: ${path}`);
-    if (!/qdevbot-runtime[\s\S]*(?:jupyter|server)/i.test(process.command)) {
+    const windowsRuntime = process.platform === "win32" && candidate.executable
+      ? realpathSync(candidate.executable)
+      : null;
+    const isManagedRuntime = process.platform === "win32"
+      ? Boolean(
+        windowsRuntime
+        && isInside(realpathSync(join(home, ".qdevbot", "runtime")), windowsRuntime)
+        && /[\\/]jupyter-lab\.exe(?:["\s]|$)/i.test(candidate.command),
+      )
+      : /qdevbot-runtime[\s\S]*(?:jupyter|server)/i.test(candidate.command);
+    if (!isManagedRuntime) {
       throw new Error(`Jupyter attestation PID ${pid} is not the packaged managed runtime`);
     }
-    return [{ pid, command: process.command, url: record.url, rootDirectory }];
+    return [{ pid, command: candidate.command, url: record.url, rootDirectory }];
   });
   if (live.length !== 1) throw new Error(`Expected one live managed Jupyter server in isolated HOME; found ${live.length}`);
   return live[0];
@@ -310,6 +343,16 @@ export async function terminateManagedJupyterServer(releaseHome: string): Promis
     throw new Error(`Refusing to escalate termination for an unverified Jupyter PID: ${target.pid}`);
   }
   process.kill(stillOwned.pid, "SIGKILL");
+  const killDeadline = Date.now() + 5_000;
+  while (Date.now() < killDeadline) {
+    try {
+      process.kill(stillOwned.pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`Managed Jupyter server remained live after SIGKILL: ${stillOwned.pid}`);
 }
 
 export function terminalSafetyOperationsSince(

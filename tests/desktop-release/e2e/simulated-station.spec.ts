@@ -5,6 +5,7 @@ import { discoverPrimaryWorkbenchFrame } from "../support/frame-discovery.js";
 import { findIsolatedProjectRoot } from "../support/native-faults.js";
 import { closeQdevbotNativeWindow } from "../support/macos-native-dialog.js";
 import {
+  packagedMainProcessId,
   readIsolatedSupervisorProcess,
   rejectDevelopmentWindow,
   reopenWindowThroughLaunchServices,
@@ -147,8 +148,8 @@ test.describe.serial("packaged simulated-Station journey", () => {
 
     const beforeClose = readIsolatedSupervisorProcess(releaseHome);
     expect(beforeClose, "active control must be owned by the isolated persistent supervisor").not.toBeNull();
-    const applicationPid = nativeApp.process().pid;
-    closeQdevbotNativeWindow(nativeApp.process().pid);
+    const applicationPid = await packagedMainProcessId(nativeApp);
+    closeQdevbotNativeWindow(applicationPid);
     await waitForZeroWindows(nativeApp);
     const whileClosed = readIsolatedSupervisorProcess(releaseHome);
     expect(whileClosed?.pid, "closing the window must leave its supervisor alive").toBe(beforeClose?.pid);
@@ -172,7 +173,7 @@ test.describe.serial("packaged simulated-Station journey", () => {
       await expect(reattachedWebview.getByTestId("session-id")).toHaveText(sessionId);
       await expect(relaunchedWindow.locator(NATIVE_SAFETY_SELECTORS.owner)).toHaveText(safetyOwner);
       expect(readIsolatedSupervisorProcess(releaseHome)?.pid).toBe(beforeClose?.pid);
-      expect(nativeApp.process().pid).toBe(applicationPid);
+      expect(await packagedMainProcessId(nativeApp)).toBe(applicationPid);
 
       await relaunchedWindow.locator(NATIVE_SAFETY_SELECTORS.stop).click();
       await expect(relaunchedWindow.locator(NATIVE_SAFETY_SELECTORS.stopDialog)).toBeVisible();

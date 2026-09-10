@@ -4,6 +4,7 @@ import { clickQdevbotNativeAlertButton, qdevbotNativeAlertButtons, requestQdevbo
 import { readIsolatedOperationLedger, terminalSafetyOperationsSince } from "../support/native-faults.js";
 import {
   launchPackagedApplication,
+  packagedMainProcessId,
   readIsolatedSupervisorProcess,
   rejectDevelopmentWindow,
   test,
@@ -37,13 +38,14 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   releaseHome,
 }) => {
   const { sessionId } = await ensureActiveTutorialControl(qdevbotWebview);
+  const mainPid = await packagedMainProcessId(nativeApp);
   const owner = (await appWindow.locator(NATIVE_SAFETY_SELECTORS.owner).innerText()).trim();
   expect(owner).not.toBe("");
 
   await focusOnlyQdevbotWindow(nativeApp);
-  requestQdevbotNativeQuit(nativeApp.process().pid);
-  expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
-  clickQdevbotNativeAlertButton(nativeApp.process().pid, "Cancel");
+  requestQdevbotNativeQuit(mainPid);
+  expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
+  clickQdevbotNativeAlertButton(mainPid, "Cancel");
   await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
     BrowserWindow.getAllWindows().filter((window) => window.isVisible()).length)).toBe(1);
   await expect(qdevbotWebview.getByTestId("session-id")).toHaveText(sessionId);
@@ -52,9 +54,9 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   const beforeStop = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(beforeStop.map((entry) => entry.ledgerEntryId));
   await focusOnlyQdevbotWindow(nativeApp);
-  requestQdevbotNativeQuit(nativeApp.process().pid);
-  expect(qdevbotNativeAlertButtons(nativeApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
-  clickQdevbotNativeAlertButton(nativeApp.process().pid, "Stop then Quit");
+  requestQdevbotNativeQuit(mainPid);
+  expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
+  clickQdevbotNativeAlertButton(mainPid, "Stop then Quit");
   await waitForApplicationExit(nativeApp);
   const stopTerminal = terminalSafetyOperationsSince(readIsolatedOperationLedger(releaseHome), beforeIds);
   expect(stopTerminal).toHaveLength(1);
@@ -64,15 +66,16 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   const leaveRunningWindow = await leaveRunningApp.firstWindow();
   rejectDevelopmentWindow(leaveRunningWindow);
   const leaveRunningWebview = await discoverPrimaryWorkbenchFrame(leaveRunningWindow, { timeoutMs: 90_000 });
+  const leaveRunningMainPid = await packagedMainProcessId(leaveRunningApp);
   const restarted = await ensureActiveTutorialControl(leaveRunningWebview);
   const supervisorBeforeLeave = readIsolatedSupervisorProcess(releaseHome);
   expect(supervisorBeforeLeave).not.toBeNull();
   const ledgerBeforeLeave = readIsolatedOperationLedger(releaseHome);
 
   await focusOnlyQdevbotWindow(leaveRunningApp);
-  requestQdevbotNativeQuit(leaveRunningApp.process().pid);
-  expect(qdevbotNativeAlertButtons(leaveRunningApp.process().pid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
-  clickQdevbotNativeAlertButton(leaveRunningApp.process().pid, "Leave Running");
+  requestQdevbotNativeQuit(leaveRunningMainPid);
+  expect(qdevbotNativeAlertButtons(leaveRunningMainPid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
+  clickQdevbotNativeAlertButton(leaveRunningMainPid, "Leave Running");
   await waitForApplicationExit(leaveRunningApp);
 
   const supervisorAfterLeave = readIsolatedSupervisorProcess(releaseHome);

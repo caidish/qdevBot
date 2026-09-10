@@ -460,8 +460,7 @@ export async function closePackagedApplication(
     return;
   }
 
-  const pid = app.process().pid;
-  if (!Number.isSafeInteger(pid) || !pid || pid <= 1) throw new Error("Packaged Electron process has no safe PID");
+  const pid = await packagedMainProcessId(app);
   let closeSettled = false;
   const closing = app.close()
     .catch(() => undefined)
@@ -637,7 +636,7 @@ export const test = base.extend<NativeFixtures>({
     } finally {
       await terminateIsolatedSupervisor(home);
       await terminateManagedJupyterServer(home);
-      rmSync(validatedReleaseHome(home), { recursive: true, force: true });
+      rmSync(validatedReleaseHome(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   },
   releaseModel: async ({ releaseHome }, use) => {

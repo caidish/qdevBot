@@ -143,7 +143,7 @@
  					owner.close();
  				});
  			}
-@@ -1182,6 +1278,13 @@
+@@ -1189,6 +1285,13 @@
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);

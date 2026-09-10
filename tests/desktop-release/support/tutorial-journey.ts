@@ -110,8 +110,14 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
       await qdevbot.getByTestId("nav-close-project").click();
       await expect(qdevbot.getByTestId("action-tutorial")).toBeVisible();
     }
-    if (await qdevbot.getByTestId("tutorial-resume").isVisible().catch(() => false)) {
-      await qdevbot.getByTestId("tutorial-resume").click();
+    const tutorialGuide = qdevbot.getByTestId("tutorial-guide");
+    const tutorialResume = qdevbot.getByTestId("tutorial-resume");
+    if (await tutorialGuide.isVisible().catch(() => false)
+      && !/Tutorial\s+—\s+created/i.test(await tutorialGuide.locator("h3").innerText())) {
+      await expect(tutorialResume.or(qdevbot.getByTestId("safety-strip"))).toBeVisible({ timeout: 30_000 });
+    }
+    if (await tutorialResume.isVisible().catch(() => false)) {
+      await tutorialResume.click();
     } else if (await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
       await startControlWithIdentityConsent(qdevbot);
     } else {
@@ -212,7 +218,9 @@ export async function inspectTutorialOutputs(qdevbot: Frame, measurementId: stri
   await expect(openDashboard).toHaveCount(1);
   await openDashboard.click();
   await expect(await unique(qdevbot, "dashboard-window")).toBeVisible();
-  await expect(await unique(qdevbot, "dashboard-empty")).toBeVisible();
+  const automaticDashboard = await unique(qdevbot, "dashboard-grid");
+  await expect(automaticDashboard).toContainText("Measurement progress");
+  await expect(await unique(qdevbot, "card-automatic-progress")).toContainText(/100%|completed/i);
   await (await unique(qdevbot, "dashboard-add-toggle")).click();
   await (await unique(qdevbot, "dashboard-add-kind")).selectOption("progress");
   await (await unique(qdevbot, "dashboard-add-title")).fill("Tutorial progress");
