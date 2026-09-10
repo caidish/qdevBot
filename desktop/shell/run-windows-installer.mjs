@@ -15,7 +15,8 @@ function exactExecutable(path, label) {
 }
 
 export function runWindowsInstaller(mode, options = {}) {
-  if (process.platform !== "win32") throw new Error(`Windows installation requires Windows (this host: ${process.platform}).`);
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") throw new Error(`Windows installation requires Windows (this host: ${platform}).`);
   const installedModes = new Set(["--verify-installed", "--uninstall"]);
   if (!new Set(["--install", "--verify", ...installedModes]).has(mode)) throw new Error(`Unknown Windows installer mode: ${mode}`);
   let executable;
@@ -37,12 +38,14 @@ export function runWindowsInstaller(mode, options = {}) {
     );
   }
   console.log(`[run-windows-installer] running ${mode}: ${executable}`);
-  const result = execFileSync(exactExecutable(executable, "QDevBot Desktop installer"), [mode], {
+  const verifiedExecutable = exactExecutable(executable, "QDevBot Desktop installer");
+  const execute = options.execFileSync ?? execFileSync;
+  const result = execute(verifiedExecutable, [mode], {
     stdio: "inherit",
     timeout: 30 * 60_000,
   });
   console.log(`[run-windows-installer] completed ${mode}: ${executable}`);
-  return { executable: realpathSync(executable), result };
+  return { executable: verifiedExecutable, result };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

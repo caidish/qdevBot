@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sandbox-host.mjs";
 import { sha256File } from "../../desktop/shell/integrity.mjs";
+import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
 import {
   windowsAccessibilitySnapshot,
   windowsCurrentUserSid,
@@ -50,6 +51,31 @@ afterEach(() => {
 });
 
 describe("Windows packaged release evidence helpers", () => {
+  it("does not resolve the installed uninstaller again after a successful uninstall", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-windows-uninstall-test-"));
+    roots.push(root);
+    const executable = join(root, "Uninstall QDevBot Desktop.exe");
+    writeFileSync(executable, "fixture");
+    let invoked = false;
+
+    const result = runWindowsInstaller("--uninstall", {
+      platform: "win32",
+      localAppData: root,
+      executable,
+      execFileSync(command: string, args: string[]) {
+        invoked = true;
+        expect(command).toBe(executable);
+        expect(args).toEqual(["--uninstall"]);
+        rmSync(executable);
+        return Buffer.from("ok");
+      },
+    });
+
+    expect(invoked).toBe(true);
+    expect(result.executable).toBe(executable);
+    expect(result.result).toEqual(Buffer.from("ok"));
+  });
+
   it("runs packaged gates against the installer-owned application and manifest", () => {
     const source = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const runner = readFileSync(new URL("../../desktop/shell/run-windows-installer.mjs", import.meta.url), "utf8");
