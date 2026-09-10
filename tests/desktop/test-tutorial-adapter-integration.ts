@@ -356,7 +356,7 @@ describe("DesktopAdapter Tutorial authority integration", () => {
     expect(submittedPrompt).toContain(`# qdevbot-tutorial-run: ${created.journey.runId}`);
     expect(submittedPrompt).toContain(`measurement_id = ${JSON.stringify(created.journey.expectedMeasurementId)}`);
     expect(submittedPrompt).toContain(`relative_path = ${JSON.stringify(created.journey.expectedOutputPath)}`);
-    expect(submittedPrompt).toContain("output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')");
+    expect(submittedPrompt).toContain("output.write_bytes((chr(10).join(rows) + chr(10)).encode('utf-8'))");
     expect(submittedPrompt).toContain("tool=notebook_execute_active_cell and args={}");
     expect(submittedPrompt).toContain("do not inspect tools, variables, files, schemas, instruments, or the notebook");
     expect(submittedPrompt).not.toContain("notebook_get_variables");

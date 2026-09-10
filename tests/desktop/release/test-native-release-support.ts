@@ -606,7 +606,7 @@ describe("native Code OSS release support", () => {
               "from pathlib import Path",
               "relative_path = 'data/exp/tutorial.csv'",
               "output = Path.cwd().parents[1] / relative_path",
-              "output.write_text(chr(10).join(rows) + chr(10), encoding='utf-8')",
+              "output.write_bytes((chr(10).join(rows) + chr(10)).encode('utf-8'))",
               "```",
             ].join("\n"),
           }],
@@ -653,6 +653,7 @@ describe("native Code OSS release support", () => {
       expect(cellResponse.ok).toBe(true);
       const cellResponseText = await cellResponse.text();
       expect(cellResponseText).toContain("chr(10).join(rows) + chr(10)");
+      expect(cellResponseText).toContain("write_bytes");
       expect(cellResponseText).toContain("Path.cwd().parents[1] / relative_path");
       expect(cellResponseText).not.toContain("time.sleep");
       expect(fixture.observation).toMatchObject({

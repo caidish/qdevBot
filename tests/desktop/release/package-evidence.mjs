@@ -398,7 +398,7 @@ export function verifyObservedProcessTree(evidence, packageEvidence, requiredCom
       ? /QDevBot Desktop\.exe[^\n]*--type=(?:renderer|gpu-process|utility|plugin)/i
       : /QDevBot Desktop Helper(?: \((?:Renderer|GPU|Plugin)\))?/,
     adapter: /--mode desktop-supervisor|qdevbot-desktop-supervisor/,
-    jupyterlab: /(?:^|[\\/])python(?:3(?:\.\d+)?)?(?:\.exe)?["']?\s+-I\s+-S\s+-c\s+[^\n]*(?:run_module\(["']jupyter["']|jupyter(?:-lab|\s+lab))[^\n]*\s+lab(?:\s|$)/i,
+    jupyterlab: /(?:^|[\\/])python(?:3(?:\.\d+)?)?(?:\.exe)?["']?\s+-I\s+-S(?:\s+-B)?\s+-c\s+[^\n]*(?:run_module\(["']jupyter["']|jupyter(?:-lab|\s+lab))[^\n]*\s+lab(?:\s|$)/i,
   };
   const embedded = new Set([
     "packaged-app", "primary-workbench", "native-file-dialog", "native-safety",
