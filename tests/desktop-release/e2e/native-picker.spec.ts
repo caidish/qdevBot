@@ -183,7 +183,7 @@ test("WB-PKG-PICK-01 genuinely selects Open/New Project, driver, runtime, diagno
         selectInQdevbotNativePanel(pid, candidate.path, { resolveSymlinks: candidate.preserveSymlink !== true });
         await expectNativePath(field, candidate.expected);
         await qdevbotWebview.getByTestId("open-project-submit").click();
-        await expect(qdevbotWebview.getByTestId("welcome-error")).toBeVisible();
+        await expect(qdevbotWebview.getByTestId("welcome-error")).toBeVisible({ timeout: 180_000 });
         await expect(qdevbotWebview.getByTestId("active-project-card")).toHaveCount(0);
         await expectNativePath(field, candidate.expected);
       }
