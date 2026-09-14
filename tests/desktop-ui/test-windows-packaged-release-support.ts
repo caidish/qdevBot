@@ -373,6 +373,8 @@ describe("Windows packaged release evidence helpers", () => {
     expect(alertAutomation).toContain("owner != IntPtr.Zero && ownerPid == expectedPid");
     expect(alertAutomation).toContain("The native alert owner is not the expected QDevBot package executable");
     expect(alertAutomation).toContain("AutomationElement]::FromHandle");
+    expect(alertAutomation).toContain("$controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)");
+    expect(alertAutomation).not.toContain("ControlType]::Button");
     expect(alertAutomation).not.toContain("Get-CimInstance");
     expect(alertAutomation).not.toContain("AutomationElement]::RootElement");
     expect(windowsShellSource).toContain("function ProcessOwnerSid");

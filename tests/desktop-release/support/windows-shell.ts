@@ -931,14 +931,12 @@ do {
 if ($dialogHandle -eq 0) { throw 'The exact owned QDevBot native alert window did not appear.' }
 
 $dialog = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$dialogHandle)
-$controlButton = [Windows.Automation.ControlType]::Button
-$buttonCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, $controlButton)
-$buttons = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)
+$controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
 if ($env:QDEVBOT_UIA_MODE -eq 'buttons') {
   $labels = New-Object System.Collections.Generic.List[string]
-  foreach ($button in $buttons) {
-    if (-not $button.Current.IsEnabled) { continue }
-    $canonicalLabel = CanonicalAlertLabel ([string]$button.Current.Name)
+  foreach ($control in $controls) {
+    if (-not $control.Current.IsEnabled) { continue }
+    $canonicalLabel = CanonicalAlertLabel ([string]$control.Current.Name)
     if ($null -ne $canonicalLabel -and -not $labels.Contains($canonicalLabel)) { [void]$labels.Add($canonicalLabel) }
   }
   ConvertTo-Json -InputObject @($labels | ForEach-Object { $_ }) -Compress
@@ -947,9 +945,9 @@ if ($env:QDEVBOT_UIA_MODE -eq 'buttons') {
 if ($env:QDEVBOT_UIA_MODE -eq 'press-label') {
   $requestedLabel = CanonicalAlertLabel $env:QDEVBOT_UIA_LABEL
   if ($null -eq $requestedLabel) { throw 'The requested Windows alert label is unsupported.' }
-  foreach ($button in $buttons) {
-    if (-not $button.Current.IsEnabled -or (CanonicalAlertLabel ([string]$button.Current.Name)) -ne $requestedLabel) { continue }
-    $pattern = $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+  foreach ($control in $controls) {
+    if (-not $control.Current.IsEnabled -or (CanonicalAlertLabel ([string]$control.Current.Name)) -ne $requestedLabel) { continue }
+    $pattern = $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
     $pattern.Invoke()
     exit 0
   }
