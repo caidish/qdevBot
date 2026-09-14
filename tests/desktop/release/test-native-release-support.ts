@@ -247,6 +247,8 @@ describe("native Code OSS release support", () => {
     expect(fixtureSource).toContain('activation.once("spawn", resolveActivation)');
     expect(fixtureSource).toContain("activation.unref()");
     expect(fixtureSource).toContain('"--new-window"');
+    expect(fixtureSource).toContain("if (app.process().exitCode !== null)");
+    expect(fixtureSource).toContain("exited-app cleanup");
     expect(fixtureSource).toContain("!stillOwned && !processExists(supervisor.pid)");
     expect(fixtureSource).toContain("Refusing to escalate termination for an unverified PID");
   });

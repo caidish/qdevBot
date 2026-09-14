@@ -460,6 +460,17 @@ export async function closePackagedApplication(
     return;
   }
 
+  if (app.process().exitCode !== null) {
+    await terminateIsolatedSupervisor(releaseHome, expectedApplicationPath);
+    if (await waitForStablePackagedWindowsExit(expectedApplicationPath, 3_000)) return;
+    terminateAttestedPackagedWindowsProcesses(expectedApplicationPath);
+    if (!await waitForStablePackagedWindowsExit(expectedApplicationPath, 5_000)) {
+      const pids = attestedPackagedWindowsProcesses(expectedApplicationPath).map((processInfo) => processInfo.pid);
+      throw new Error(`Packaged Electron processes remained live after exited-app cleanup: ${pids.join(", ")}`);
+    }
+    return;
+  }
+
   const pid = await packagedMainProcessId(app);
   let closeSettled = false;
   const closing = app.close()
