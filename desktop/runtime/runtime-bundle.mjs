@@ -277,7 +277,7 @@ function verifyExtractedTree(root, expected) {
 export function probeRuntimePython(pythonPath, runtimeRoot) {
   const canonicalRuntimeRoot = realpathSync(runtimeRoot);
   const script = [
-    "import importlib.metadata as metadata, importlib.util, json, os, platform, sys",
+    "import contextlib, importlib.metadata as metadata, importlib.util, io, json, os, platform, sys",
     `modules = ${JSON.stringify(Object.fromEntries(
       managedRuntimeDistributions().map((name) => [name, MODULE_BY_DISTRIBUTION[name]]),
     ))}`,
@@ -287,7 +287,8 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
     "    spec = importlib.util.find_spec(module)",
     "    if spec is None or not spec.origin: raise RuntimeError(f'module unavailable: {module}')",
     "    modulePaths[distribution] = os.path.realpath(spec.origin)",
-    "from instrmcp.servers.jupyter_qcodes.active_cell_bridge import save_active_notebook",
+    "with contextlib.redirect_stdout(io.StringIO()):",
+    "    from instrmcp.servers.jupyter_qcodes.active_cell_bridge import save_active_notebook",
     "if not callable(save_active_notebook): raise RuntimeError('InstrMCP notebook-save bridge is unavailable')",
     "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages, 'executable': os.path.realpath(sys.executable), 'modulePaths': modulePaths}))",
   ].join("\n");
