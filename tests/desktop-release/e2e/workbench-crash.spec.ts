@@ -7,7 +7,7 @@ import {
   readNativeWorkbenchRecoveryState,
   readIsolatedOperationLedger,
 } from "../support/native-faults.js";
-import { test, expect } from "../support/native-app.js";
+import { openAdditionalWindowsApplicationWindow, test, expect } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
 
@@ -29,6 +29,8 @@ async function waitForReplacementExtensionHost(previousPid: number, nativeApp: P
 async function recoverCrashedWebviewWithFreshAutomationTarget(
   nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
   page: Parameters<typeof discoverPrimaryWorkbenchFrame>[0],
+  releaseHome: string,
+  expectedSessionId: string,
 ) {
   const deadline = Date.now() + 90_000;
   let recovery = await readNativeWorkbenchRecoveryState(nativeApp);
@@ -37,6 +39,29 @@ async function recoverCrashedWebviewWithFreshAutomationTarget(
     if (Date.now() >= deadline) throw new Error(`QDevBot WebView recovery did not reach one live frame: ${JSON.stringify(recovery)}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
     recovery = await readNativeWorkbenchRecoveryState(nativeApp);
+  }
+  if (process.platform === "win32") {
+    const staleWebContentsId = await nativeApp.evaluate(({ BrowserWindow }) => {
+      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+      if (windows.length !== 1) throw new Error(`Expected one recovered QDevBot window before replacement; found ${windows.length}`);
+      return windows[0].webContents.id;
+    });
+    const replacementPage = await openAdditionalWindowsApplicationWindow(nativeApp, releaseHome);
+    const replacementFrame = await discoverPrimaryWorkbenchFrame(replacementPage, { timeoutMs: 90_000 });
+    await expect(replacementFrame.getByTestId("session-id")).toHaveText(expectedSessionId);
+    await expect(replacementPage.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
+    await expect(replacementPage.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
+    await nativeApp.evaluate(({ BrowserWindow }, staleId) => {
+      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+      const stale = windows.find((candidate) => candidate.webContents.id === staleId);
+      if (windows.length !== 2 || !stale) {
+        throw new Error(`Expected the stale and replacement QDevBot windows before retirement; found ${windows.length}`);
+      }
+      stale.destroy();
+    }, staleWebContentsId);
+    await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed()).length), { timeout: 15_000 }).toBe(1);
+    return replacementFrame;
   }
   await nativeApp.evaluate(({ BrowserWindow }) => {
     const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
@@ -99,7 +124,7 @@ test.describe.serial("WB-PKG-CRASH-01 real component crash recovery", () => {
       retryVisible: true,
       focusedLabel: "Retry",
     });
-    const replacement = await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, appWindow);
+    const replacement = await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, appWindow, releaseHome, sessionId);
     expect(replacement).not.toBe(qdevbotWebview);
     await expect(replacement.getByTestId("session-id")).toHaveText(sessionId);
     await expect(replacement.getByTestId("harness-panel")).toHaveCount(harnessPanelsBefore);

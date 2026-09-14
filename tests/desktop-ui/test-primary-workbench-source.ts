@@ -520,6 +520,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(host).toContain("[data-qdevbot-native-estop]:focus-visible");
     expect(host).toContain("outline:2px solid Highlight");
     expect(host).toContain("QDevBot WebApp frame was removed unexpectedly.");
+    expect(host).toContain("if (!nativeChrome.contains(document.activeElement)) fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action=\"Retry\"]')?.focus()");
     expect(host).toContain("event.key !== 'F6'");
     expect(host).toContain("terminalBack.focus()");
     const safetyClient = sourceFile(safetyClientPath).getText();

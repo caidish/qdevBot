@@ -440,6 +440,7 @@ Add-Type -AssemblyName UIAutomationTypes
 $pidValue = [int]$env:QDEVBOT_WINDOW_PID
 $controlButton = [Windows.Automation.ControlType]::Button
 $controlEdit = [Windows.Automation.ControlType]::Edit
+$buttonCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, $controlButton)
 
 function CanonicalAlertLabel([string]$label) {
   if ([string]::IsNullOrWhiteSpace($label)) { return $null }
@@ -467,8 +468,7 @@ function ProcessOwnerSid($process, [int]$processId) {
 }
 
 function AttestedAutomationProcessIds {
-  $rows = @(Get-CimInstance Win32_Process)
-  $main = @($rows | Where-Object { [int]$_.ProcessId -eq $pidValue })
+  $main = @(Get-CimInstance Win32_Process -Filter ("ProcessId=" + $pidValue))
   if ($main.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$main[0].ExecutablePath)) {
     throw 'The supplied QDevBot main process is unavailable or has no executable identity.'
   }
@@ -477,6 +477,8 @@ function AttestedAutomationProcessIds {
   if ($null -eq $mainOwnerSid) { throw 'The supplied QDevBot main process exited during owner attestation.' }
   if ($mainOwnerSid -ne $currentSid) { throw 'The supplied QDevBot main process is not owned by the current user.' }
   $expectedExecutable = [IO.Path]::GetFullPath([string]$main[0].ExecutablePath)
+  $escapedProcessName = ([string]$main[0].Name).Replace("'", "''")
+  $rows = @(Get-CimInstance Win32_Process -Filter ("Name='" + $escapedProcessName + "'"))
   $allowed = New-Object 'System.Collections.Generic.HashSet[int]'
   [void]$allowed.Add($pidValue)
   do {
@@ -521,18 +523,14 @@ function DialogWindow([int]$timeoutMs) {
         $isModal = [bool]$windowPattern.Current.IsModal
       } catch {}
       if ($isModal) { return $window }
-      $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+      $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)
       $alertLabels = New-Object System.Collections.Generic.List[string]
       foreach ($node in $nodes) {
-        if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled) {
+        if ($node.Current.IsEnabled) {
           $canonicalLabel = CanonicalAlertLabel ([string]$node.Current.Name)
           if ($null -ne $canonicalLabel -and -not $alertLabels.Contains($canonicalLabel)) {
             [void]$alertLabels.Add($canonicalLabel)
           }
-        }
-        if (($node.Current.ControlType -eq $controlButton -and @('1', '2', 'CancelButton', 'OKButton') -contains $node.Current.AutomationId) -or
-            ($node.Current.ControlType -eq $controlEdit -and @('1148', 'FileNameControlHost') -contains $node.Current.AutomationId)) {
-          return $window
         }
       }
       if ($alertLabels.Count -ge 2) { return $window }
@@ -547,8 +545,8 @@ function Descendants($root) {
 }
 
 function InvokeButton($dialog, [string]$automationId, [string]$labelPattern) {
-  foreach ($node in (Descendants $dialog)) {
-    if ($node.Current.ControlType -ne $controlButton -or -not $node.Current.IsEnabled) { continue }
+  foreach ($node in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)) {
+    if (-not $node.Current.IsEnabled) { continue }
     if (($automationId -and $node.Current.AutomationId -eq $automationId) -or ($labelPattern -and $node.Current.Name -match $labelPattern)) {
       $pattern = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
       $pattern.Invoke()
@@ -563,8 +561,8 @@ function InvokeAlertButton($dialog, [string]$canonicalLabel) {
   if ($null -eq $requestedLabel) {
     throw 'The requested Windows alert label is unsupported.'
   }
-  foreach ($node in (Descendants $dialog)) {
-    if ($node.Current.ControlType -ne $controlButton -or -not $node.Current.IsEnabled) { continue }
+  foreach ($node in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)) {
+    if (-not $node.Current.IsEnabled) { continue }
     if ((CanonicalAlertLabel ([string]$node.Current.Name)) -eq $requestedLabel) {
       $pattern = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
       $pattern.Invoke()
@@ -577,7 +575,6 @@ function InvokeAlertButton($dialog, [string]$canonicalLabel) {
 $mode = $env:QDEVBOT_UIA_MODE
 if ($mode -eq 'safety-snapshot') {
   $rows = New-Object System.Collections.Generic.List[object]
-  $buttonCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, $controlButton)
   $stopNameCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, 'Stop Experiment')
   $stopCondition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@($buttonCondition, $stopNameCondition))
   foreach ($window in (ProcessWindows)) {
@@ -651,8 +648,8 @@ if ($mode -eq 'select-path') {
 }
 if ($mode -eq 'buttons') {
   $labels = New-Object System.Collections.Generic.List[string]
-  foreach ($node in (Descendants $dialog)) {
-    if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled) {
+  foreach ($node in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)) {
+    if ($node.Current.IsEnabled) {
       $canonicalLabel = CanonicalAlertLabel ([string]$node.Current.Name)
       if ($null -ne $canonicalLabel -and -not $labels.Contains($canonicalLabel)) {
         [void]$labels.Add($canonicalLabel)
@@ -671,7 +668,7 @@ throw 'Unknown Windows UI Automation operation.'
     QDEVBOT_WINDOW_PID: String(pid),
     QDEVBOT_UIA_MODE: mode,
     ...values,
-  }, mode === "snapshot" ? 90_000 : 30_000);
+  }, mode === "snapshot" ? 90_000 : 60_000);
   return output ? JSON.parse(output) : null;
 }
 

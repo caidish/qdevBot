@@ -116,7 +116,7 @@
 +		}
 +		fatal.append(heading, summary, actions);
 +		root.appendChild(fatal);
-+		fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action="Retry"]')?.focus();
++		if (!nativeChrome.contains(document.activeElement)) fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action="Retry"]')?.focus();
 +	};
 +	const startRendererStartupTimeout = (): void => {
 +		stopRendererStartupTimeout();

@@ -44,7 +44,7 @@ export function ExperimentBar() {
     const previousOwner = previousControlOwnerRef.current;
     const currentOwner = runtime?.controlExperimentId;
     previousControlOwnerRef.current = currentOwner;
-    if (!previousOwner || currentOwner) return;
+    if (!previousOwner || currentOwner || store.hasNativeSafetyChrome()) return;
 
     const timer = window.setTimeout(() => {
       const active = document.activeElement;

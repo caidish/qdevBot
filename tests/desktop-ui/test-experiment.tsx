@@ -18,8 +18,9 @@ import { fixtureStations } from "../../desktop/webview/src/transport/fixtures";
 
 afterEach(() => cleanup());
 
-async function renderWorkspace(stations = fixtureStations()) {
+async function renderWorkspace(stations = fixtureStations(), nativeSafetyChrome = false) {
   const transport = new MockTransport({ latency: 0, stations });
+  if (nativeSafetyChrome) Object.assign(transport, { focusNativeStop: vi.fn() });
   const client = new DesktopClient(transport);
   const store = new DesktopStore(client, { prefs: createMemoryPrefsStore() });
   render(
@@ -265,6 +266,19 @@ describe("EXP: Experiment lifecycle", () => {
 
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("exp-start-control")));
     expect((screen.getByTestId("exp-start-control") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("leaves completion focus to the native safety chrome after control stops", async () => {
+    const { store } = await renderWorkspace(fixtureStations(), true);
+    const experimentId = store.getState().runtime!.controlExperimentId!;
+    document.body.tabIndex = -1;
+    document.body.focus();
+
+    expect(await store.stopExperiment(experimentId)).toBe(true);
+
+    await waitFor(() => expect(store.getState().runtime?.controlExperimentId).toBeUndefined());
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("requires a safety acceptance record before a non-bundled Station control start", async () => {
