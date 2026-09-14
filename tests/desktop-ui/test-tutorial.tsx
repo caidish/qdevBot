@@ -366,6 +366,32 @@ describe("TUT: Tutorial journey", () => {
     expect(order).toEqual(["tutorial.recovery.demonstrate", "runtime.recover", "experiment.stop"]);
   });
 
+  it("TUT-8b safety reconciliation unlocks an unfinished Tutorial without creating a generic control segment", async () => {
+    const { store, transport } = await renderWelcome();
+    await createTutorial();
+    await startTutorialControl();
+    const journey = store.getState().tutorial!;
+    const firstSessionId = journey.sessionId!;
+
+    await store.emergencyStop(journey.experimentId, "Tutorial safety regression");
+    await screen.findByTestId("safety-lock-banner");
+    const requestSpy = vi.spyOn(transport, "request");
+    requestSpy.mockClear();
+    fireEvent.click(screen.getByTestId("safety-reconcile"));
+    expect(screen.getByTestId("safety-reconcile-explanation").textContent).toContain("Resume Tutorial Session");
+    fireEvent.click(screen.getByTestId("safety-reconcile-confirm"));
+
+    await screen.findByText("Station safe; Tutorial ready to resume");
+    expect(screen.queryByTestId("safety-lock-banner")).toBeNull();
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("experiment.start");
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("session.resume");
+
+    fireEvent.click(await screen.findByTestId("tutorial-resume"));
+    await waitFor(() => expect(store.getState().tutorial!.sessionLineage).toHaveLength(2));
+    expect(store.getState().tutorial!.sessionLineage[0]).toBe(firstSessionId);
+    expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.resume");
+  });
+
   it("TUT-9 keep is RPC-free; delete needs the byte-exact path and honors the active-session block", async () => {
     const { store, transport } = await renderWelcome();
     await createTutorial();

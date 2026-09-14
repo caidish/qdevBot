@@ -754,6 +754,36 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
     expect(within(flow).getByTestId("cell-c3").textContent).toContain("markdown");
   });
 
+  it("NB-1b keeps a foreground notebook flush authoritative over a concurrent background refresh", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experimentId = store.getState().selection.experimentId!;
+    const originalRequest = transport.request.bind(transport);
+    let markFlushStarted!: () => void;
+    const flushStarted = new Promise<void>((resolve) => { markFlushStarted = resolve; });
+    let releaseFlush!: () => void;
+    const flushGate = new Promise<void>((resolve) => { releaseFlush = resolve; });
+    const requestSpy = vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "notebook.flush") {
+        markFlushStarted();
+        await flushGate;
+      }
+      return originalRequest(request);
+    });
+
+    fireEvent.click(screen.getByTestId("notebook-expand"));
+    await flushStarted;
+    const backgroundLoad = store.loadNotebook(experimentId);
+    releaseFlush();
+    await backgroundLoad;
+
+    await screen.findByTestId("cell-flow");
+    const notebookMethods = requestSpy.mock.calls
+      .map(([request]) => request.method)
+      .filter((method) => method === "notebook.flush" || method === "notebook.summary");
+    expect(notebookMethods[0]).toBe("notebook.flush");
+    expect(notebookMethods.filter((method) => method === "notebook.flush")).toHaveLength(1);
+  });
+
   it("NB-2 switching Experiments opens the new bound notebook without destroying the control frontend", async () => {
     const { store } = await renderWorkspace();
     const controlFrontend = await screen.findByTestId("jupyter-iframe");

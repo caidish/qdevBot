@@ -395,9 +395,7 @@ test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer
   expect(sent.allNew.map((entry) => entry.phase)).toEqual(["before-send", "sent"]);
   const barrier = simulatedSafetyTestBarrierPaths(releaseSafetyTestBarrierDirectory(releaseHome));
   await expect.poll(() => existsSync(barrier.pending), { timeout: 2_000 }).toBe(true);
-  const recoveredWindow = process.platform === "win32"
-    ? null
-    : nativeApp.waitForEvent("window", { timeout: 90_000 });
+  const recoveredWindow = nativeApp.waitForEvent("window", { timeout: 90_000 });
   try {
     await crashPackagedOuterRenderer(nativeApp);
   } finally {
@@ -407,17 +405,9 @@ test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer
   expect(terminal.operationId).toBe(sent.operationId);
   expect(new Set(allNew.map((entry) => entry.operationId))).toEqual(new Set([sent.operationId]));
   assertExactSuccessfulSafetyEvidence(allNew, terminal, "safety-finalization");
-  let recoveredPage: Page;
-  if (process.platform === "win32") {
-    await expect.poll(() => readNativeWorkbenchRecoveryState(nativeApp), { timeout: 30_000 })
-      .toMatchObject({ state: "fatal", retryVisible: true });
-    await clickNativeWorkbenchRetry(nativeApp);
-    recoveredPage = appWindow;
-  } else {
-    expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Diagnostics", "Quit", "Retry"].sort());
-    clickQdevbotNativeAlertButton(mainPid, "Retry");
-    recoveredPage = await recoveredWindow!;
-  }
+  expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Diagnostics", "Quit", "Retry"].sort());
+  clickQdevbotNativeAlertButton(mainPid, "Retry");
+  const recoveredPage: Page = await recoveredWindow;
   await expect(discoverPrimaryWorkbenchFrame(recoveredPage, { timeoutMs: 90_000 })).resolves.toBeDefined();
   const afterRecovery = readIsolatedOperationLedger(releaseHome).filter((entry) => entry.operationId === terminal.operationId);
   expect(afterRecovery.filter((entry) => entry.phase === "result-received")).toHaveLength(1);

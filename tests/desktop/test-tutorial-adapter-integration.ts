@@ -149,6 +149,10 @@ class AuthorityBridge implements DesktopAgentBridge {
     this.publish({ eventType: "approval.resolved", payload: { approvalId, decision } });
   }
 
+  publishTurnCompleted(): void {
+    this.publish({ eventType: "agent.turn.completed", payload: {} });
+  }
+
   private publish(event: DesktopAgentBridgeEvent): void {
     for (const listener of this.listeners) listener(event);
   }
@@ -240,6 +244,12 @@ function tutorialFixture(): TutorialFixture {
               safe: true,
               failedInstruments: [],
               readbacks: { "demo_gate.dac1": 0 },
+            })),
+            flushNotebook: vi.fn(async (projectPath, experimentId) => ({
+              notebookPath: DesktopProjectStore.open(projectPath).getProject().experiments.find(
+                (experiment) => experiment.experimentId === experimentId,
+              )!.mainNotebook,
+              saved: true as const,
             })),
             readLiveObservability: vi.fn(async () => structuredClone(observability.snapshot)),
           };
@@ -522,6 +532,7 @@ describe("DesktopAdapter Tutorial authority integration", () => {
     const content = "gate,current\n0,1\n1,2\n";
     writeFileSync(join(fixture.tutorialPath, relativePath), content);
     const contentSha256 = createHash("sha256").update(content).digest("hex");
+    controlBridge.publishTurnCompleted();
     fixture.observability.snapshot = {
       checkedAt: new Date().toISOString(),
       readings: [{ instrumentId: "demo_gate", values: { dac1: 0.2 } }],
@@ -533,6 +544,20 @@ describe("DesktopAdapter Tutorial authority integration", () => {
         sourceKind: "qdevbot",
         contentSha256,
       }],
+    };
+    await vi.waitFor(async () => {
+      const state = await tutorialStatus(adapter, projectId);
+      expect(state).toMatchObject({
+        phase: "scan-running",
+        measurementCompleted: true,
+        output: { measurementId, contentSha256 },
+      });
+      expect(state.notebook).toBeUndefined();
+      expect(drivers[0]!.flushNotebook).toHaveBeenCalledOnce();
+    }, { timeout: 8_000, interval: 25 });
+    fixture.observability.snapshot = {
+      ...fixture.observability.snapshot,
+      checkedAt: new Date().toISOString(),
       notebook: {
         relativePath: created.journey.notebookPath,
         contentSha256: "e".repeat(64),

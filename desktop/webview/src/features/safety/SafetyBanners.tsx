@@ -8,10 +8,13 @@ import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
  */
 export function SafetyLockBanner() {
   const store = useDesktopStore();
-  const { safety } = useDesktopState();
+  const { safety, selection, tutorial } = useDesktopState();
   const [confirming, setConfirming] = useState(false);
   if (!safety?.safetyLock) return null;
   const failure = safety.lastFailure;
+  const tutorialRequiresExplicitResume = tutorial?.experimentId === selection.experimentId
+    && tutorial.phase !== "completed"
+    && tutorial.phase !== "failed";
 
   return (
     <div className="qdb-safety-banner" role="alert" data-testid="safety-lock-banner">
@@ -33,10 +36,16 @@ export function SafetyLockBanner() {
       {confirming ? (
         <div>
           <p className="qdb-safety-note" data-testid="safety-reconcile-explanation">
-            QDevBot will ask this Station&apos;s reviewed safety provider for fresh readbacks. A successful check ends
-            the failed control run, then starts a fresh control kernel with the same conversation and Notebook.
-            The new Session may run the Station&apos;s declared read-only identity/status queries; it cannot change
-            settings, reset devices, or scan the network. Interrupted measurements and hardware actions are never replayed.
+            {tutorialRequiresExplicitResume ? (
+              <>QDevBot will ask this Station&apos;s reviewed safety provider for fresh readbacks. A successful check ends
+              the failed control run and unlocks the Station. Then use Resume Tutorial Session so its evidence lineage
+              is preserved. Interrupted measurements and hardware actions are never replayed.</>
+            ) : (
+              <>QDevBot will ask this Station&apos;s reviewed safety provider for fresh readbacks. A successful check ends
+              the failed control run, then starts a fresh control kernel with the same conversation and Notebook.
+              The new Session may run the Station&apos;s declared read-only identity/status queries; it cannot change
+              settings, reset devices, or scan the network. Interrupted measurements and hardware actions are never replayed.</>
+            )}
           </p>
           <div className="qdb-panel-actions">
             <button
@@ -47,7 +56,7 @@ export function SafetyLockBanner() {
               }}
               data-testid="safety-reconcile-confirm"
             >
-              Verify safe state and recover Session
+              {tutorialRequiresExplicitResume ? "Verify safe state" : "Verify safe state and recover Session"}
             </button>
             <button className="qdb-button" onClick={() => setConfirming(false)} data-testid="safety-reconcile-cancel">
               Cancel

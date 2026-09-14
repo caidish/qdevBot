@@ -1030,6 +1030,8 @@ export class DesktopAdapter {
   private projectAgent: DesktopAgentBinding | null = null;
   private readonly agentsBySession = new Map<string, DesktopAgentBinding>();
   private readonly tutorialPromptOperations = new Map<string, Promise<void>>();
+  private readonly completedControlTurns = new Set<string>();
+  private readonly tutorialNotebookFlushes = new Map<string, Promise<void>>();
   private readonly approvalsBySession = new Map<string, DesktopHarnessState["approval"]>();
   private project: DesktopProjectStore | null = null;
   private projectData: DesktopProjectDataService | null = null;
@@ -3626,6 +3628,11 @@ export class DesktopAdapter {
       }
       if (binding.mode === "control" && binding.experimentId && binding.sessionId) {
         const projectId = this.project?.getProject().projectId ?? "";
+        if (event.eventType === "agent.turn.completed") {
+          this.completedControlTurns.add(binding.sessionId);
+          const journey = this.tutorialJourney?.statusOrNull();
+          if (journey) this.maybeFlushTutorialNotebook(journey);
+        }
         const harness = event.eventType === "harness.state"
           ? event.payload as DesktopHarnessState
           : event.eventType === "agent.tool.completed"
@@ -3982,6 +3989,8 @@ export class DesktopAdapter {
 
   private setProject(project: DesktopProjectStore): void {
     this.auditedMeasurementStates.clear();
+    this.completedControlTurns.clear();
+    this.tutorialNotebookFlushes.clear();
     this.observabilitySnapshot = null;
     this.observabilityRevision = 0;
     this.project = project;
@@ -4382,6 +4391,8 @@ export class DesktopAdapter {
     this.mcpEndpoint = null;
     this.observabilitySnapshot = null;
     this.observabilityRevision = 0;
+    this.completedControlTurns.clear();
+    this.tutorialNotebookFlushes.clear();
     this.approvalsBySession.clear();
     this.experimentId = null;
     this.sessionId = null;
@@ -4443,6 +4454,7 @@ export class DesktopAdapter {
         { journey: next },
         { experimentId: next.experimentId, sessionId: next.sessionId ?? null },
       );
+      this.maybeFlushTutorialNotebook(next);
     } catch (error) {
       this.emitWithContext(
         "notification",
@@ -4454,6 +4466,39 @@ export class DesktopAdapter {
         { experimentId: journey.experimentId, sessionId: journey.sessionId ?? null },
       );
     }
+  }
+
+  private maybeFlushTutorialNotebook(journey: DesktopTutorialJourneyState): void {
+    const sessionId = journey.sessionId;
+    const lifecycle = this.lifecycle;
+    if (
+      !sessionId
+      || !lifecycle
+      || !this.completedControlTurns.has(sessionId)
+      || journey.phase !== "scan-running"
+      || journey.measurementCompleted !== true
+      || !journey.output
+      || journey.notebook
+      || this.tutorialNotebookFlushes.has(sessionId)
+    ) return;
+
+    // The turn boundary guarantees the executed cell has finished updating
+    // Jupyter's model before the backend asks its frontend to save once.
+    const operation = lifecycle.flushNotebook(journey.experimentId).then(() => undefined).catch((error) => {
+      const current = this.tutorialJourney?.statusOrNull();
+      if (current?.projectId === journey.projectId && current.sessionId === sessionId && !current.notebook) {
+        this.emitWithContext(
+          "notification",
+          {
+            severity: "warning",
+            title: "Tutorial notebook synchronization failed",
+            body: error instanceof Error ? error.message : String(error),
+          },
+          { experimentId: journey.experimentId, sessionId },
+        );
+      }
+    });
+    this.tutorialNotebookFlushes.set(sessionId, operation);
   }
 
   private stationSummary(station: DesktopStationRecord): DesktopStationSummary {

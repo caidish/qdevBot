@@ -818,6 +818,7 @@ export class DesktopStore {
   private wizardCapabilityRecoveryPromise: Promise<boolean> | null = null;
   private dashboardEditGeneration = 0;
   private notebookLoadSequence = 0;
+  private notebookFrontendFlush: { experimentId: string; promise: Promise<boolean> } | null = null;
   private provenanceLoadSequence = 0;
   private externalDataSequence = 0;
   private runtimeStatusSequence = 0;
@@ -2832,6 +2833,9 @@ export class DesktopStore {
       : this.state.runtime?.controlExperimentId === experimentId
         ? this.state.runtime.controlSessionId
         : undefined;
+    const tutorialRequiresExplicitResume = this.state.tutorial?.experimentId === experimentId
+      && this.state.tutorial.phase !== "completed"
+      && this.state.tutorial.phase !== "failed";
     try {
       const { safety, runtime, verificationReadbacks } = await this.client.call("safety.resolve", {
         projectId: project.projectId,
@@ -2840,6 +2844,14 @@ export class DesktopStore {
       });
       this.runtimeStatusSequence += 1;
       this.set({ safety, runtime, recoveryNotice: restoredRuntimeRecoveryNotice(runtime), controlFrontend: null });
+      if (tutorialRequiresExplicitResume) {
+        this.pushToast(
+          "success",
+          "Station safe; Tutorial ready to resume",
+          `Fresh readbacks verified. Use Resume Tutorial Session to preserve its evidence lineage. ${JSON.stringify(verificationReadbacks)}`,
+        );
+        return;
+      }
       const resumed = await this.resumeRecoverySession(experimentId, failedSessionId);
       this.pushToast(
         resumed ? "success" : "warning",
@@ -3340,6 +3352,25 @@ export class DesktopStore {
     experimentId: string,
     options: { flushFrontend?: boolean } = {},
   ): Promise<boolean> => {
+    const pendingFlush = this.notebookFrontendFlush;
+    if (pendingFlush) {
+      const flushed = await pendingFlush.promise;
+      if (pendingFlush.experimentId === experimentId) return flushed;
+      if (this.state.selection.experimentId !== experimentId) return false;
+    }
+    if (options.flushFrontend) {
+      const promise = this.performNotebookLoad(experimentId, true);
+      this.notebookFrontendFlush = { experimentId, promise };
+      try {
+        return await promise;
+      } finally {
+        if (this.notebookFrontendFlush?.promise === promise) this.notebookFrontendFlush = null;
+      }
+    }
+    return this.performNotebookLoad(experimentId, false);
+  };
+
+  private async performNotebookLoad(experimentId: string, flushFrontend: boolean): Promise<boolean> {
     const project = this.state.project;
     if (!project) return false;
     const projectId = project.projectId;
@@ -3348,7 +3379,7 @@ export class DesktopStore {
     const sequence = (this.notebookLoadSequence += 1);
     this.set({ notebookLoading: true, ...(keepCurrent ? {} : { notebook: null }) });
     try {
-      if (options.flushFrontend) {
+      if (flushFrontend) {
         await this.client.call("notebook.flush", { projectId, experimentId });
       }
       const { notebook } = await this.client.call("notebook.summary", {
@@ -3371,12 +3402,12 @@ export class DesktopStore {
       this.set({ notebookLoading: false, ...(keepCurrent ? {} : { notebook: null }) });
       this.pushToast(
         "error",
-        options.flushFrontend ? "Notebook synchronization failed" : "Notebook summary unavailable",
+        flushFrontend ? "Notebook synchronization failed" : "Notebook summary unavailable",
         describeError(error),
       );
       return false;
     }
-  };
+  }
 
   loadFiles = async (relativePath?: string): Promise<void> => {
     const project = this.state.project;
