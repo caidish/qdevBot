@@ -441,6 +441,20 @@ $pidValue = [int]$env:QDEVBOT_WINDOW_PID
 $controlButton = [Windows.Automation.ControlType]::Button
 $controlEdit = [Windows.Automation.ControlType]::Edit
 
+function CanonicalAlertLabel([string]$label) {
+  if ([string]::IsNullOrWhiteSpace($label)) { return $null }
+  switch -Regex ($label.Trim()) {
+    '^Retry$' { return 'Retry' }
+    '^重试(?:\(&?R\)|（&?R）)?$' { return 'Retry' }
+    '^Diagnostics$' { return 'Diagnostics' }
+    '^Quit$' { return 'Quit' }
+    '^Cancel$' { return 'Cancel' }
+    '^Leave Running$' { return 'Leave Running' }
+    '^Stop then Quit$' { return 'Stop then Quit' }
+    default { return $null }
+  }
+}
+
 function ProcessOwnerSid($process, [int]$processId) {
   try {
     $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
@@ -510,9 +524,11 @@ function DialogWindow([int]$timeoutMs) {
       $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
       $alertLabels = New-Object System.Collections.Generic.List[string]
       foreach ($node in $nodes) {
-        if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled -and
-            @('Retry', 'Diagnostics', 'Quit', 'Cancel', 'Leave Running', 'Stop then Quit') -contains [string]$node.Current.Name) {
-          [void]$alertLabels.Add([string]$node.Current.Name)
+        if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled) {
+          $canonicalLabel = CanonicalAlertLabel ([string]$node.Current.Name)
+          if ($null -ne $canonicalLabel -and -not $alertLabels.Contains($canonicalLabel)) {
+            [void]$alertLabels.Add($canonicalLabel)
+          }
         }
         if (($node.Current.ControlType -eq $controlButton -and @('1', '2', 'CancelButton', 'OKButton') -contains $node.Current.AutomationId) -or
             ($node.Current.ControlType -eq $controlEdit -and @('1148', 'FileNameControlHost') -contains $node.Current.AutomationId)) {
@@ -540,6 +556,22 @@ function InvokeButton($dialog, [string]$automationId, [string]$labelPattern) {
     }
   }
   throw 'The requested enabled Windows dialog button was not found.'
+}
+
+function InvokeAlertButton($dialog, [string]$canonicalLabel) {
+  $requestedLabel = CanonicalAlertLabel $canonicalLabel
+  if ($null -eq $requestedLabel) {
+    throw 'The requested Windows alert label is unsupported.'
+  }
+  foreach ($node in (Descendants $dialog)) {
+    if ($node.Current.ControlType -ne $controlButton -or -not $node.Current.IsEnabled) { continue }
+    if ((CanonicalAlertLabel ([string]$node.Current.Name)) -eq $requestedLabel) {
+      $pattern = $node.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+      $pattern.Invoke()
+      return
+    }
+  }
+  throw 'The requested enabled Windows alert button was not found.'
 }
 
 $mode = $env:QDEVBOT_UIA_MODE
@@ -618,17 +650,20 @@ if ($mode -eq 'select-path') {
   exit 0
 }
 if ($mode -eq 'buttons') {
-  $labels = foreach ($node in (Descendants $dialog)) {
-    if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled -and -not [string]::IsNullOrWhiteSpace($node.Current.Name)) {
-      [string]$node.Current.Name
+  $labels = New-Object System.Collections.Generic.List[string]
+  foreach ($node in (Descendants $dialog)) {
+    if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled) {
+      $canonicalLabel = CanonicalAlertLabel ([string]$node.Current.Name)
+      if ($null -ne $canonicalLabel -and -not $labels.Contains($canonicalLabel)) {
+        [void]$labels.Add($canonicalLabel)
+      }
     }
   }
-  ConvertTo-Json -InputObject @($labels) -Compress
+  ConvertTo-Json -InputObject @($labels | ForEach-Object { $_ }) -Compress
   exit 0
 }
 if ($mode -eq 'press-label') {
-  $escaped = [Regex]::Escape($env:QDEVBOT_UIA_LABEL)
-  InvokeButton $dialog '' ("^" + $escaped + "$")
+  InvokeAlertButton $dialog $env:QDEVBOT_UIA_LABEL
   exit 0
 }
 throw 'Unknown Windows UI Automation operation.'

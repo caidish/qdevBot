@@ -181,8 +181,12 @@ async function recoverCrashedWebviewWithFreshAutomationTarget(
 
 async function recoverCrashedWebviewWithNewWindow(
   nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
+  currentPage: Page,
   releaseHome: string,
 ): Promise<{ page: Page; frame: Frame }> {
+  if (process.platform === "win32") {
+    return { page: currentPage, frame: await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, currentPage) };
+  }
   const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
   if (recovered.stopEnabled || recovered.emergencyStopEnabled) {
     throw new Error(`Refusing to replace a recovered window while native control is still active: ${JSON.stringify(recovered)}`);
@@ -292,10 +296,9 @@ test.describe.serial("independent native safety authority", () => {
 
         if (fault === "crashed-webview") {
           // A Playwright Page remains permanently poisoned after a real OOPIF
-          // process death. Once product recovery is proven at the native
-          // boundary, reopen the idle window through LaunchServices and keep
-          // exercising the durable Project/safety state through a new Page.
-          const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, releaseHome);
+          // process death. Refresh its automation target on Windows; macOS can
+          // replace the idle window through LaunchServices with a new Page.
+          const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, page, releaseHome);
           page = recovered.page;
           frame = recovered.frame;
         } else frame = await recoverWebApp(page, fault);

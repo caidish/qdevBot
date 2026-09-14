@@ -287,6 +287,8 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
     "    spec = importlib.util.find_spec(module)",
     "    if spec is None or not spec.origin: raise RuntimeError(f'module unavailable: {module}')",
     "    modulePaths[distribution] = os.path.realpath(spec.origin)",
+    "from instrmcp.servers.jupyter_qcodes.active_cell_bridge import save_active_notebook",
+    "if not callable(save_active_notebook): raise RuntimeError('InstrMCP notebook-save bridge is unavailable')",
     "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages, 'executable': os.path.realpath(sys.executable), 'modulePaths': modulePaths}))",
   ].join("\n");
   const output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {

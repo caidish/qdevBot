@@ -31,6 +31,24 @@ function write(path, value, mode) {
   writeFileSync(path, value, { encoding: "utf8", ...(mode ? { mode } : {}) });
 }
 
+test("Windows native alert automation canonicalizes localized action buttons", () => {
+  const source = readFileSync(resolve(repoRoot, "tests/desktop-release/support/windows-shell.ts"), "utf8");
+  const canonicalizer = source.slice(source.indexOf("function CanonicalAlertLabel"), source.indexOf("function ProcessOwnerSid"));
+  const buttons = source.slice(source.indexOf("if ($mode -eq 'buttons')"), source.indexOf("if ($mode -eq 'press-label')"));
+  assert.match(canonicalizer, /重试/);
+  assert.match(canonicalizer, /return 'Retry'/);
+  assert.match(buttons, /CanonicalAlertLabel/);
+  for (const titleBarButton of ["Close", "Maximize", "Minimize"]) {
+    assert.doesNotMatch(canonicalizer, new RegExp(`return '${titleBarButton}'`));
+  }
+});
+
+test("managed runtime probe requires the notebook-save bridge", () => {
+  const source = readFileSync(resolve(repoRoot, "desktop/runtime/runtime-bundle.mjs"), "utf8");
+  assert.match(source, /import save_active_notebook/);
+  assert.match(source, /callable\(save_active_notebook\)/);
+});
+
 test("source release suites use isolated home, state, app-data, and temporary paths", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-release-environment-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));

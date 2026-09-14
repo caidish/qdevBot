@@ -3752,7 +3752,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "        from instrmcp.servers.jupyter_qcodes.active_cell_bridge import save_active_notebook",
       "        result = save_active_notebook(timeout_s=10.0)",
       "        if not isinstance(result, dict) or result.get('success') is not True:",
-      "            detail = result.get('message') if isinstance(result, dict) else repr(result)",
+      "            detail = (result.get('message') or result.get('error')) if isinstance(result, dict) else repr(result)",
       "            raise RuntimeError(str(detail or 'JupyterLab frontend did not confirm notebook save'))",
       "        if result.get('notebook_path') != __qdb_save_notebook_path:",
       "            raise RuntimeError('JupyterLab frontend saved a different notebook')",
