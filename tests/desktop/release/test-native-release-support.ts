@@ -55,10 +55,17 @@ function fakeFrame(value: string, parent: FakeFrame | null, title = ""): FakeFra
   };
 }
 
-function primaryPage(main: FakeFrame, internal: FakeFrame, webview: FakeFrame, options: { roots?: number; slots?: number; frames?: number; contents?: number; inMonaco?: number } = {}): Page {
+function primaryPage(main: FakeFrame, internal: FakeFrame, webview: FakeFrame, options: { roots?: number; slots?: number; frames?: number; contents?: number; inMonaco?: number; transientContentDetaches?: number } = {}): Page {
+  let transientContentDetaches = options.transientContentDetaches ?? 0;
   internal.locator = (selector) => selector === WEBAPP_CONTENT_FRAME_SELECTOR ? {
     ...emptyLocator(),
-    count: async () => options.contents ?? 1,
+    count: async () => {
+      if (transientContentDetaches > 0) {
+        transientContentDetaches -= 1;
+        throw new Error("locator.count: Frame was detached");
+      }
+      return options.contents ?? 1;
+    },
     elementHandle: async () => ({ contentFrame: async () => webview }),
   } : emptyLocator();
   const frameLocator: FakeLocator = {
@@ -566,6 +573,16 @@ describe("native Code OSS release support", () => {
     const webview = fakeFrame("vscode-webview://qdevbot/fake.html", internal, "QDevBot Desktop");
     await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview), { timeoutMs: 0 }))
       .resolves.toBe(webview as unknown as Frame);
+  });
+
+  it("retries discovery when recovery replaces an internal frame mid-query", async () => {
+    const main = fakeFrame("file:///Applications/QDevBot.app/workbench.html", null, "QDevBot Desktop");
+    const internal = fakeFrame("vscode-webview://qdevbot/index.html", main, "QDevBot Desktop");
+    const webview = fakeFrame("vscode-webview://qdevbot/fake.html", internal, "QDevBot Desktop");
+    await expect(discoverPrimaryWorkbenchFrame(primaryPage(main, internal, webview, { transientContentDetaches: 1 }), {
+      timeoutMs: 100,
+      pollIntervalMs: 0,
+    })).resolves.toBe(webview as unknown as Frame);
   });
 
   it("fails closed on duplicate roots, slots, frames, or Monaco ownership", async () => {
