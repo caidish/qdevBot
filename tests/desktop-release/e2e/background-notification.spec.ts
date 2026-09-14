@@ -93,8 +93,8 @@ test("WB-PKG-NOTIFY-01 clears baseline then delivers approval/completion/failure
     const projectRoot = findIsolatedProjectRoot(releaseHome);
     await webview.getByTestId("tutorial-send-prompt").click();
     await nativeApp.evaluate(({ BrowserWindow }) => {
-      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed() && candidate.isVisible());
-      if (windows.length !== 1) throw new Error(`Expected one visible QDevBot window to close; found ${windows.length}`);
+      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+      if (windows.length !== 1) throw new Error(`Expected one native QDevBot window to close; found ${windows.length}`);
       windows[0].close();
     });
     await waitForZeroWindows(nativeApp);

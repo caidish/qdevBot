@@ -147,9 +147,14 @@ function NotificationCards {
 }
 
 function ExactCard([string]$identity, [string]$label) {
-  $matches = @(NotificationCards | Where-Object { $_.identity -eq $identity -and $_.label -eq $label })
-  if ($matches.Count -ne 1) { throw 'QDevBot notification card identity is no longer present' }
-  return $matches[0]
+  $cards = @(NotificationCards)
+  $identityMatches = @($cards | Where-Object { $_.identity -eq $identity -and $_.label -eq $label })
+  if ($identityMatches.Count -eq 1) { return $identityMatches[0] }
+  # UIA RuntimeIds can rotate while Notification Center animates a new card.
+  # The full visible label remains exact, and ambiguity still fails closed.
+  $labelMatches = @($cards | Where-Object { $_.label -eq $label })
+  if ($labelMatches.Count -eq 1) { return $labelMatches[0] }
+  throw 'QDevBot notification card identity is no longer present'
 }
 
 function InvokeElement($element) {
@@ -166,6 +171,10 @@ function InvokeElement($element) {
 }
 
 function ActivateElement($element) {
+  $pattern = $null
+  if ($element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+    ([Windows.Automation.InvokePattern]$pattern).Invoke(); return
+  }
   $contentCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::AutomationIdProperty, 'Content')
   $content = $element.FindFirst($descendants, $contentCondition)
   if ($null -eq $content) { throw 'The exact QDevBot notification has no visible content body.' }
@@ -173,8 +182,8 @@ function ActivateElement($element) {
   if ($bounds.Width -lt 1 -or $bounds.Height -lt 1 -or $element.Current.IsOffscreen) {
     throw 'The exact QDevBot notification is not visibly clickable.'
   }
-  # The parent ListItem header toggles the notification group. Click the
-  # Content child so Windows activates the notification itself.
+  # Older notification hosts may omit InvokePattern. Click the exact Content
+  # child so the group header cannot consume the activation.
   $x = [int][Math]::Round($bounds.Left + ($bounds.Width * 0.5))
   $y = [int][Math]::Round($bounds.Top + ($bounds.Height * 0.5))
   [QDevBotNotificationKeys]::Click($x, $y)

@@ -130,6 +130,9 @@ describe("WB-PIN/PATCH: immutable Code OSS preparation contract", () => {
     expect(patch).toContain('activationType="protocol"');
     expect(patch).toContain('escapeToastXml(notification.deepLink)');
     expect(patch).not.toContain("if (!isWindows) this.qdevbotNativeNotifications.delete(specification.id);");
+    expect(patch).toContain("sessionId && event.eventType === 'experiment.stopped'");
+    expect(patch).not.toContain("event.eventType === 'experiment.stopped' || event.eventType === 'runtime.failed'");
+    expect(patch).toContain("if (event.eventType === 'runtime.failed') activeAgentSessions.delete(sessionId);");
   });
 
 });

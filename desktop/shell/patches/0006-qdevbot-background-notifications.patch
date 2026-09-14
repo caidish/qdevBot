@@ -135,13 +135,14 @@
 +				activeControlSessions.clear();
 +				activeAgentSessions.clear();
 +				terminalSessions.clear();
-+			} else if (sessionId && (event.eventType === 'experiment.stopped' || event.eventType === 'runtime.failed')) {
++			} else if (sessionId && event.eventType === 'experiment.stopped') {
 +				terminalSessions.add(sessionId);
 +				activeControlSessions.delete(sessionId);
 +				activeAgentSessions.delete(sessionId);
 +			} else if (sessionId && !terminalSessions.has(sessionId)) {
 +				if (event.eventType === 'experiment.control.ready' || event.eventType === 'experiment.control.safety-only.ready') activeControlSessions.add(sessionId);
-+				if (event.eventType === 'agent.turn.started') activeAgentSessions.add(sessionId);
++				if (event.eventType === 'runtime.failed') activeAgentSessions.delete(sessionId);
++				else if (event.eventType === 'agent.turn.started') activeAgentSessions.add(sessionId);
 +				else if (event.eventType === 'agent.turn.completed' || event.eventType === 'agent.error') activeAgentSessions.delete(sessionId);
 +			}
 +			updatePreserveFrontend();
