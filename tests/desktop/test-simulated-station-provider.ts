@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   SIMULATED_STATION_PROVIDER_REVISION,
   DesktopSimulatedStationSafetyProvider,
   SimulatedStationProviderService,
+  simulatedSafetyTestBarrierPaths,
   simulatedStationControlDescriptor,
 } from "../../src/desktop/simulated-station-provider.js";
 
@@ -97,6 +98,26 @@ describe("SimulatedStationProviderService", () => {
       safe: true,
       readbacks: { "demo_gate.dac1": 0 },
     });
+  });
+
+  it("holds a simulated provider response at the bounded release-test barrier", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-simulator-provider-barrier-"));
+    roots.push(root);
+    const barrierDirectory = join(root, "barrier");
+    mkdirSync(barrierDirectory, { mode: 0o700 });
+    const service = new SimulatedStationProviderService(join(root, "state.json"), { testBarrierDirectory: barrierDirectory });
+    services.push(service);
+    const paths = simulatedSafetyTestBarrierPaths(barrierDirectory);
+    let settled = false;
+    const result = service.requestSafety("finalize", "operation-barrier").finally(() => { settled = true; });
+    const deadline = Date.now() + 2_000;
+    while (!existsSync(paths.pending) && Date.now() < deadline) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+    }
+    expect(existsSync(paths.pending)).toBe(true);
+    expect(settled).toBe(false);
+    writeFileSync(paths.release, "release\n", { encoding: "utf8", mode: 0o600 });
+    await expect(result).resolves.toMatchObject({ operationId: "operation-barrier", executionCount: 1 });
   });
 
   it("reports unsafe readbacks without mutating them during verification", async () => {

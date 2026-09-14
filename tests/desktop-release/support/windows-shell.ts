@@ -451,21 +451,19 @@ function DialogWindow([int]$timeoutMs) {
   do {
     $windows = ProcessWindows
     foreach ($window in $windows) {
-      $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
-      $hasDialogControl = $false
-      foreach ($node in $nodes) {
-        if (($node.Current.ControlType -eq $controlButton -and @('1', '2', 'CancelButton', 'OKButton') -contains $node.Current.AutomationId) -or
-            ($node.Current.ControlType -eq $controlEdit -and @('1148', 'FileNameControlHost') -contains $node.Current.AutomationId)) {
-          $hasDialogControl = $true
-          break
-        }
-      }
       $isModal = $false
       try {
         $windowPattern = $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
         $isModal = [bool]$windowPattern.Current.IsModal
       } catch {}
-      if ($hasDialogControl -or $isModal) { return $window }
+      if ($isModal) { return $window }
+      $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+      foreach ($node in $nodes) {
+        if (($node.Current.ControlType -eq $controlButton -and @('1', '2', 'CancelButton', 'OKButton') -contains $node.Current.AutomationId) -or
+            ($node.Current.ControlType -eq $controlEdit -and @('1148', 'FileNameControlHost') -contains $node.Current.AutomationId)) {
+          return $window
+        }
+      }
     }
     Start-Sleep -Milliseconds 100
   } while ([DateTime]::UtcNow -lt $deadline)
@@ -489,6 +487,33 @@ function InvokeButton($dialog, [string]$automationId, [string]$labelPattern) {
 }
 
 $mode = $env:QDEVBOT_UIA_MODE
+if ($mode -eq 'safety-snapshot') {
+  $rows = New-Object System.Collections.Generic.List[object]
+  $buttonCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, $controlButton)
+  $stopNameCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, 'Stop Experiment')
+  $stopCondition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@($buttonCondition, $stopNameCondition))
+  foreach ($window in (ProcessWindows)) {
+    $node = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $stopCondition)
+    if ($null -eq $node) { continue }
+    for ($index = 0; $null -ne $node -and $index -lt 8; $index += 1) {
+      $ariaRole = ''
+      try { $ariaRole = [string]$node.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::AriaRoleProperty, $true) } catch {}
+      [void]$rows.Add([pscustomobject]@{
+        role = $(if ([string]::IsNullOrWhiteSpace($ariaRole)) { [string]$node.Current.ControlType.ProgrammaticName } else { 'ARIA.' + $ariaRole })
+        subrole = [string]$node.Current.ClassName
+        identifier = [string]$node.Current.AutomationId
+        name = [string]$node.Current.Name
+        description = [string]$node.Current.HelpText
+        enabled = [bool]$node.Current.IsEnabled
+      })
+      if ($node.Current.Name -eq 'Emergency Stop') { break }
+      $node = [Windows.Automation.TreeWalker]::ControlViewWalker.GetNextSibling($node)
+    }
+    break
+  }
+  ConvertTo-Json -InputObject @($rows | ForEach-Object { $_ }) -Compress -Depth 3
+  exit 0
+}
 if ($mode -eq 'snapshot') {
   $rows = New-Object System.Collections.Generic.List[object]
   $windows = ProcessWindows
@@ -750,5 +775,11 @@ export function clickWindowsNativeAlertButton(pid: number, label: string): void 
 export function windowsAccessibilitySnapshot(pid: number): WindowsAutomationNode[] {
   const result = windowsAutomation("snapshot", pid);
   if (!Array.isArray(result)) throw new Error("Windows UI Automation returned an invalid accessibility snapshot.");
+  return result as WindowsAutomationNode[];
+}
+
+export function windowsSafetyAccessibilitySnapshot(pid: number): WindowsAutomationNode[] {
+  const result = windowsAutomation("safety-snapshot", pid);
+  if (!Array.isArray(result)) throw new Error("Windows UI Automation returned an invalid safety accessibility snapshot.");
   return result as WindowsAutomationNode[];
 }

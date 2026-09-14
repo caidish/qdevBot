@@ -518,7 +518,11 @@ export async function packagedMainProcessId(app: ElectronApplication): Promise<n
   return pid;
 }
 
-export async function launchPackagedApplication(releaseHome: string, extraArguments: string[] = []): Promise<ElectronApplication> {
+export async function launchPackagedApplication(
+  releaseHome: string,
+  extraArguments: string[] = [],
+  options: { testSimulatedSafetyBarrier?: boolean } = {},
+): Promise<ElectronApplication> {
   releaseHome = validatedReleaseHome(releaseHome);
   const executablePath = packagedExecutable();
   if (!existsSync(executablePath)) throw new Error(`Packaged executable does not exist: ${executablePath}`);
@@ -528,11 +532,20 @@ export async function launchPackagedApplication(releaseHome: string, extraArgume
   const userDataDirectory = resolve(releaseHome, "u");
   mkdirSync(userDataDirectory, { recursive: true, mode: 0o700 });
   const appEnvironment = releaseApplicationEnvironment(releaseHome, executablePath);
+  if (options.testSimulatedSafetyBarrier) {
+    const barrierDirectory = releaseSafetyTestBarrierDirectory(releaseHome);
+    mkdirSync(barrierDirectory, { recursive: true, mode: 0o700 });
+    appEnvironment.QDEVBOT_RELEASE_TEST_SIMULATED_SAFETY_BARRIER = barrierDirectory;
+  }
   return electron.launch({
     executablePath,
     env: appEnvironment,
     args: [`--user-data-dir=${userDataDirectory}`, "--disable-updates", ...extraArguments],
   });
+}
+
+export function releaseSafetyTestBarrierDirectory(releaseHome: string): string {
+  return join(validatedReleaseHome(releaseHome), ".qdevbot", "release-test-simulated-safety-barrier");
 }
 
 export function releaseApplicationEnvironment(releaseHome: string, executablePath: string): Record<string, string> {
@@ -648,8 +661,10 @@ export const test = base.extend<NativeFixtures>({
     await use(fixture);
     await fixture?.close();
   },
-  nativeApp: async ({ releaseHome, releaseModel: _releaseModel }, use) => {
-    const app = await launchPackagedApplication(releaseHome);
+  nativeApp: async ({ releaseHome, releaseModel: _releaseModel }, use, testInfo) => {
+    const app = await launchPackagedApplication(releaseHome, [], {
+      testSimulatedSafetyBarrier: testInfo.title.includes("WB-SAFE-PKG-04"),
+    });
     try {
       await use(app);
     } finally {

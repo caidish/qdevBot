@@ -32,7 +32,7 @@
  			await request('experiment.emergencyStop', target);
  			return refresh();
  		},
-@@ -140,17 +142,25 @@
+@@ -140,17 +142,32 @@
 +	let terminalAnnouncement: string | null = null;
  	const render = (snapshot: QdevbotSafetySnapshot): void => {
  		state.setAttribute('data-qdevbot-safety-state', snapshot.state);
@@ -49,7 +49,15 @@
  		render(snapshot);
 -		state.textContent = message;
  		state.tabIndex = -1;
- 		state.focus();
+-		state.focus();
++		const focusAnnouncement = (): void => {
++			if (terminalAnnouncement === message && state.isConnected) state.focus({ preventScroll: true });
++		};
++		focusAnnouncement();
++		requestAnimationFrame(() => {
++			focusAnnouncement();
++			requestAnimationFrame(focusAnnouncement);
++		});
  	};
 +	render({ state: 'checking', projectId: null, experimentId: null });
  	const refresh = async (): Promise<void> => {
@@ -61,7 +69,7 @@
 +		}
 +		render({ state: 'degraded', projectId: null, experimentId: null });
  	};
-@@ -185,20 +193,24 @@
+@@ -185,20 +200,24 @@
  	stopDialog.addEventListener('close', () => {
  		activeDialog = null;
  		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);

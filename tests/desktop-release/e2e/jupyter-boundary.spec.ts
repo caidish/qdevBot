@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { WebSocket } from "undici";
 import { findIsolatedProjectRoot, readManagedJupyterProcess } from "../support/native-faults.js";
 import { test, expect } from "../support/native-app.js";
 import { ensureTutorialResult } from "../support/tutorial-journey.js";

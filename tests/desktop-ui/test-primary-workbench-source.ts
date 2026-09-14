@@ -522,7 +522,9 @@ describe("primary Workbench executable source architecture", () => {
     expect(host).toContain("QDevBot WebApp frame was removed unexpectedly.");
     expect(host).toContain("event.key !== 'F6'");
     expect(host).toContain("terminalBack.focus()");
-    expect(sourceFile(safetyClientPath).getText()).toContain("dialog.setAttribute('aria-modal', 'true')");
+    const safetyClient = sourceFile(safetyClientPath).getText();
+    expect(safetyClient).toContain("dialog.setAttribute('aria-modal', 'true')");
+    expect(safetyClient).toContain("requestAnimationFrame(focusAnnouncement)");
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {
@@ -556,6 +558,7 @@ describe("primary Workbench executable source architecture", () => {
       ts.isFunctionDeclaration(node) && node.name?.text === "defaultBrowserWindowOptions"
     ));
     expect(defaults?.getText(windows)).toContain("show: productService.applicationName === 'qdevbot-desktop' ? false");
+    expect(defaults?.getText(windows)).toContain("productService.applicationName === 'qdevbot-desktop' ? { backgroundThrottling: false } : {}");
 
     const implementation = sourceFile(windowImplPath);
     const methods = walk(implementation).filter((node): node is ts.MethodDeclaration => ts.isMethodDeclaration(node));

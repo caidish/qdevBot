@@ -98,7 +98,8 @@ export async function startControlWithIdentityConsent(qdevbot: Frame): Promise<v
 }
 
 export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ sessionId: string }> {
-  if (!await qdevbot.getByTestId("safety-strip").isVisible().catch(() => false)) {
+  const safetyStrip = qdevbot.getByTestId("safety-strip");
+  if (!await safetyStrip.isVisible().catch(() => false)) {
     if (await qdevbot.getByTestId("active-project-card").isVisible().catch(() => false)) {
       await qdevbot.getByTestId("return-active-project").click();
     }
@@ -112,25 +113,33 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
     }
     const tutorialGuide = qdevbot.getByTestId("tutorial-guide");
     const tutorialResume = qdevbot.getByTestId("tutorial-resume");
-    if (await tutorialGuide.isVisible().catch(() => false)
-      && !/Tutorial\s+—\s+created/i.test(await tutorialGuide.locator("h3").innerText())) {
-      await expect(tutorialResume.or(qdevbot.getByTestId("safety-strip"))).toBeVisible({ timeout: 30_000 });
+    if (await qdevbot.getByTestId("action-tutorial").isVisible().catch(() => false)) {
+      await qdevbot.getByTestId("action-tutorial").click();
     }
-    if (await tutorialResume.isVisible().catch(() => false)) {
-      await tutorialResume.click();
-    } else if (await qdevbot.getByTestId("exp-start-control").isVisible().catch(() => false)) {
-      await startControlWithIdentityConsent(qdevbot);
-    } else {
-      if (await qdevbot.getByTestId("action-tutorial").isVisible().catch(() => false)) {
-        await qdevbot.getByTestId("action-tutorial").click();
+    if (await qdevbot.getByTestId("run-tutorial-button").isVisible().catch(() => false)) {
+      await qdevbot.getByTestId("run-tutorial-button").click();
+    }
+    await expect.poll(async () =>
+      await tutorialGuide.isVisible().catch(() => false)
+        || await safetyStrip.isVisible().catch(() => false), {
+      timeout: 180_000,
+      message: "Tutorial guide or active control did not become visible",
+    }).toBe(true);
+    if (!await safetyStrip.isVisible().catch(() => false)) {
+      const initialStart = qdevbot.getByTestId("tutorial-start-control");
+      await expect.poll(async () =>
+        await tutorialResume.isVisible().catch(() => false)
+          || await initialStart.isVisible().catch(() => false), {
+        timeout: 30_000,
+        message: "Tutorial resume or initial start action did not become visible",
+      }).toBe(true);
+      if (await tutorialResume.isVisible().catch(() => false)) {
+        await tutorialResume.click();
+      } else {
+        await phase(qdevbot, /sample Project is ready/i);
+        await initialStart.click();
+        await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
       }
-      if (await qdevbot.getByTestId("run-tutorial-button").isVisible().catch(() => false)) {
-        await qdevbot.getByTestId("run-tutorial-button").click();
-      }
-      await waitForTutorialGuide(qdevbot);
-      await phase(qdevbot, /sample Project is ready/i);
-      await qdevbot.getByTestId("tutorial-start-control").click();
-      await phase(qdevbot, /Control is ready on the simulated Station/i, 180_000);
     }
   }
   await expect.poll(async () => {

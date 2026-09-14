@@ -10,6 +10,7 @@ import {
   requestWindowsProcessQuit,
   selectWindowsNativePanelPath,
   windowsAccessibilitySnapshot,
+  windowsSafetyAccessibilitySnapshot,
   windowsNativeAlertButtons,
 } from "./windows-shell.js";
 
@@ -279,4 +280,9 @@ export function qdevbotMacOsAxSnapshot(pid: number | undefined): MacOsAxNode[] {
   const parsed: unknown = output ? JSON.parse(output) : [];
   if (!Array.isArray(parsed)) throw new Error("macOS AX helper returned an invalid snapshot.");
   return parsed as MacOsAxNode[];
+}
+
+export function qdevbotNativeSafetyAxSnapshot(pid: number | undefined): MacOsAxNode[] {
+  if (process.platform === "win32") return windowsSafetyAccessibilitySnapshot(Number(requirePid(pid)));
+  return qdevbotMacOsAxSnapshot(pid);
 }

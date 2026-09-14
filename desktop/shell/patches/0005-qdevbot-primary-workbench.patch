@@ -1746,6 +1746,14 @@
  		x: windowState.x,
  		y: windowState.y,
  		width: windowState.width,
+@@ -143,6 +143,7 @@ export function defaultBrowserWindowOptions(accessor: ServicesAccessor, windowSt
+ 		height: windowState.height,
+ 		webPreferences: {
+ 			...webPreferences,
++			...(productService.applicationName === 'qdevbot-desktop' ? { backgroundThrottling: false } : {}),
+ 			enableWebSQL: false,
+ 			spellcheck: false,
+ 			zoomFactor: zoomLevelToZoomFactor(windowState.zoomLevel ?? windowSettings?.zoomLevel),
 --- a/src/vs/platform/windows/electron-main/windowImpl.ts
 +++ b/src/vs/platform/windows/electron-main/windowImpl.ts
 @@ -218,7 +218,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {

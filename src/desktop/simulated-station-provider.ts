@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "./contract.js";
 import type { DesktopStationSafetyProvider } from "./station-safety-provider-registry.js";
 
@@ -75,6 +75,35 @@ const PROVIDER_PROTOCOL_SOURCE = JSON.stringify({
   operationIdempotency: "persisted-result-by-kind-and-operation-id",
 });
 const SIMULATED_PROVIDER_HTTP_TIMEOUT_MS = 5_000;
+const SIMULATED_PROVIDER_TEST_BARRIER_TIMEOUT_MS = 4_000;
+const SIMULATED_PROVIDER_TEST_BARRIER_ENV = "QDEVBOT_RELEASE_TEST_SIMULATED_SAFETY_BARRIER";
+
+export function simulatedSafetyTestBarrierPaths(directory: string): { pending: string; release: string } {
+  return {
+    pending: resolve(directory, "provider-pending.json"),
+    release: resolve(directory, "provider-release"),
+  };
+}
+
+function configuredSafetyTestBarrierDirectory(): string | null {
+  const requested = process.env[SIMULATED_PROVIDER_TEST_BARRIER_ENV];
+  if (!requested) return null;
+  const qdevbotHome = process.env.QDEVBOT_HOME;
+  if (!qdevbotHome || !isAbsolute(requested) || !isAbsolute(qdevbotHome)) {
+    throw new Error("The simulated safety test barrier requires absolute release-test paths.");
+  }
+  const home = realpathSync(resolve(qdevbotHome));
+  const directory = realpathSync(resolve(requested));
+  const back = relative(home, directory);
+  if (back === "" || back === ".." || back.startsWith(`..${sep}`) || isAbsolute(back)) {
+    throw new Error("The simulated safety test barrier must stay inside QDEVBOT_HOME.");
+  }
+  const info = lstatSync(directory);
+  if (info.isSymbolicLink() || !info.isDirectory()) {
+    throw new Error("The simulated safety test barrier must be a real directory.");
+  }
+  return directory;
+}
 
 export const SIMULATED_STATION_PROVIDER_REVISION = createHash("sha256")
   .update(PROVIDER_PROTOCOL_SOURCE)
@@ -166,8 +195,15 @@ export class SimulatedStationProviderService {
   private server: Server | null = null;
   private baseUrl: string | null = null;
   private state: PersistedSimulatorState;
+  private readonly testBarrierDirectory: string | null;
 
-  constructor(readonly statePath: string) {
+  constructor(
+    readonly statePath: string,
+    options: { /** @internal Release evidence may hold one simulated response. */ testBarrierDirectory?: string } = {},
+  ) {
+    this.testBarrierDirectory = options.testBarrierDirectory
+      ? realpathSync(resolve(options.testBarrierDirectory))
+      : configuredSafetyTestBarrierDirectory();
     this.state = existsSync(statePath)
       ? JSON.parse(readFileSync(statePath, "utf8")) as PersistedSimulatorState
       : defaultState();
@@ -233,6 +269,7 @@ export class SimulatedStationProviderService {
             return;
           }
           const result = this.executeSafety(kind, body.operationId);
+          await this.waitAtTestBarrier(kind, body.operationId);
           response.end(JSON.stringify(result));
           return;
         }
@@ -321,6 +358,22 @@ export class SimulatedStationProviderService {
     this.state.operations[key] = operation;
     this.persist();
     return { ...operation, idempotentReplay: false };
+  }
+
+  private async waitAtTestBarrier(kind: "abort" | "finalize", operationId: string): Promise<void> {
+    if (!this.testBarrierDirectory) return;
+    const paths = simulatedSafetyTestBarrierPaths(this.testBarrierDirectory);
+    writeJsonAtomic(paths.pending, { kind, operationId, reachedAt: new Date().toISOString() });
+    const deadline = Date.now() + SIMULATED_PROVIDER_TEST_BARRIER_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (existsSync(paths.release)) {
+        const info = lstatSync(paths.release);
+        if (info.isSymbolicLink() || !info.isFile()) throw new Error("The simulated safety test barrier release is invalid.");
+        return;
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+    }
+    throw new Error("The simulated safety test barrier was not released within 4000ms.");
   }
 
   private persist(): void {

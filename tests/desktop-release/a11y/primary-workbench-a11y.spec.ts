@@ -2,7 +2,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Frame, Locator, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_MOUNT_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
-import { qdevbotMacOsAxSnapshot } from "../support/macos-native-dialog.js";
+import { qdevbotMacOsAxSnapshot, qdevbotNativeSafetyAxSnapshot } from "../support/macos-native-dialog.js";
 import {
   clickNativeWorkbenchRetry,
   crashPackagedWebviewRenderer,
@@ -616,7 +616,7 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
         })()`);
       });
       expect(recovery).toEqual({ safetyFocused: [true, true], recoveryActions: ["Retry", "Diagnostics", "Quit"] });
-      const ax = qdevbotMacOsAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
+      const ax = qdevbotNativeSafetyAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
       expect(ax).toMatch(/Stop Experiment/); expect(ax).toMatch(/Emergency Stop/);
       await clickNativeWorkbenchRetry(nativeApp);
       continue;
@@ -626,7 +626,7 @@ test("WB-A11Y-DEADFRAME-01 keeps keyboard/AX safety and recovery actions out of 
       await appWindow.locator(selector).focus();
       expect(await appWindow.evaluate(() => document.activeElement !== document.body)).toBe(true);
     }
-    const ax = qdevbotMacOsAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
+    const ax = qdevbotNativeSafetyAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`).join("\n");
     expect(ax).toMatch(/Stop Experiment/); expect(ax).toMatch(/Emergency Stop/);
     if (fault === "hung") await appWindow.waitForTimeout(30_500);
     if (fault === "extension") {

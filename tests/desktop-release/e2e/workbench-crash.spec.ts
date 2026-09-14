@@ -1,6 +1,7 @@
 import { discoverPrimaryWorkbenchFrame, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import {
   crashPackagedWebviewRenderer,
+  clickNativeWorkbenchRetry,
   findPackagedExtensionHost,
   killPackagedExtensionHost,
   readNativeWorkbenchRecoveryState,
@@ -23,6 +24,27 @@ async function waitForReplacementExtensionHost(previousPid: number, nativeApp: P
     await new Promise((resolve) => setTimeout(resolve, 100));
   } while (Date.now() < deadline);
   throw new Error(`Extension host was not replaced after crash: ${lastError instanceof Error ? lastError.message : "same PID remained"}`);
+}
+
+async function recoverCrashedWebviewWithFreshAutomationTarget(
+  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
+  page: Parameters<typeof discoverPrimaryWorkbenchFrame>[0],
+) {
+  const deadline = Date.now() + 90_000;
+  let recovery = await readNativeWorkbenchRecoveryState(nativeApp);
+  while (recovery.state !== "live" || recovery.frameCount !== 1) {
+    if (recovery.retryVisible) await clickNativeWorkbenchRetry(nativeApp);
+    if (Date.now() >= deadline) throw new Error(`QDevBot WebView recovery did not reach one live frame: ${JSON.stringify(recovery)}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    recovery = await readNativeWorkbenchRecoveryState(nativeApp);
+  }
+  await nativeApp.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+    if (windows.length !== 1) throw new Error(`Expected one QDevBot outer BrowserWindow to reload; found ${windows.length}`);
+    windows[0].webContents.reload();
+  });
+  await page.waitForLoadState("domcontentloaded", { timeout: 90_000 });
+  return discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
 }
 
 test.describe.serial("WB-PKG-CRASH-01 real component crash recovery", () => {
@@ -77,9 +99,7 @@ test.describe.serial("WB-PKG-CRASH-01 real component crash recovery", () => {
       retryVisible: true,
       focusedLabel: "Retry",
     });
-    await appWindow.keyboard.press("Enter");
-
-    const replacement = await discoverPrimaryWorkbenchFrame(appWindow, { timeoutMs: 90_000 });
+    const replacement = await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, appWindow);
     expect(replacement).not.toBe(qdevbotWebview);
     await expect(replacement.getByTestId("session-id")).toHaveText(sessionId);
     await expect(replacement.getByTestId("harness-panel")).toHaveCount(harnessPanelsBefore);

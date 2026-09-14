@@ -1,10 +1,10 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Frame, Page } from "@playwright/test";
 import { discoverPrimaryWorkbenchFrame, PRIMARY_FRAME_SELECTOR, PRIMARY_ROOT_SELECTOR } from "../support/frame-discovery.js";
 import {
   clickQdevbotNativeAlertButton,
-  qdevbotMacOsAxSnapshot,
+  qdevbotNativeSafetyAxSnapshot,
   qdevbotNativeAlertButtons,
 } from "../support/macos-native-dialog.js";
 import {
@@ -19,9 +19,17 @@ import {
   terminalSafetyOperationsSince,
   type OperationLedgerEntry,
 } from "../support/native-faults.js";
-import { packagedMainProcessId, reopenWindowThroughLaunchServices, test, expect, waitForZeroWindows } from "../support/native-app.js";
+import {
+  packagedMainProcessId,
+  releaseSafetyTestBarrierDirectory,
+  reopenWindowThroughLaunchServices,
+  test,
+  expect,
+  waitForZeroWindows,
+} from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
+import { simulatedSafetyTestBarrierPaths } from "../../../src/desktop/simulated-station-provider.js";
 
 type Fault = "missing-iframe" | "hung-iframe" | "crashed-webview" | "killed-extension-host";
 type SafetyAction = "stop" | "estop";
@@ -385,10 +393,16 @@ test("WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer
   });
   const sent = await waitForSentSafetyOperation(releaseHome, beforeIds, "safety-finalization");
   expect(sent.allNew.map((entry) => entry.phase)).toEqual(["before-send", "sent"]);
+  const barrier = simulatedSafetyTestBarrierPaths(releaseSafetyTestBarrierDirectory(releaseHome));
+  await expect.poll(() => existsSync(barrier.pending), { timeout: 2_000 }).toBe(true);
   const recoveredWindow = process.platform === "win32"
     ? null
     : nativeApp.waitForEvent("window", { timeout: 90_000 });
-  await crashPackagedOuterRenderer(nativeApp);
+  try {
+    await crashPackagedOuterRenderer(nativeApp);
+  } finally {
+    writeFileSync(barrier.release, "release after outer-renderer crash\n", { encoding: "utf8", mode: 0o600 });
+  }
   const { allNew, terminal } = await waitForTerminalSafetyOperation(releaseHome, beforeIds, "safety-finalization");
   expect(terminal.operationId).toBe(sent.operationId);
   expect(new Set(allNew.map((entry) => entry.operationId))).toEqual(new Set([sent.operationId]));
@@ -473,7 +487,7 @@ test("WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order 
     await expect(estop).toBeFocused();
     await appWindow.keyboard.press("Shift+Tab");
     await expect(stop).toBeFocused();
-    const axNames = qdevbotMacOsAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`.trim());
+    const axNames = qdevbotNativeSafetyAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`.trim());
     const stopIndex = axNames.findIndex((name) => name.includes("Stop Experiment"));
     const estopIndex = axNames.findIndex((name) => name.includes("Emergency Stop"));
     expect(stopIndex).toBeGreaterThanOrEqual(0);
