@@ -852,8 +852,120 @@ export function selectWindowsNativePanelPath(pid: number, path: string): void {
   windowsNativeFileDialog("select-path", pid, path);
 }
 
+function windowsNativeAlertAutomation(mode: "buttons" | "press-label", pid: number, label?: string): unknown {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`Invalid Windows process identity: ${pid}`);
+  const output = runWindowsPowerShell(String.raw`
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class QDevBotNativeAlertWindow {
+  private delegate bool EnumWindowProc(IntPtr window, IntPtr state);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowProc callback, IntPtr state);
+  [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int length);
+
+  public static long[] Find(uint expectedPid) {
+    var handles = new List<long>();
+    EnumWindows((window, state) => {
+      uint pid;
+      GetWindowThreadProcessId(window, out pid);
+      if (pid != expectedPid || !IsWindowVisible(window)) return true;
+      var className = new StringBuilder(256);
+      GetClassName(window, className, className.Capacity);
+      if (className.ToString() != "#32770") return true;
+      var owner = GetWindow(window, 4);
+      uint ownerPid;
+      GetWindowThreadProcessId(owner, out ownerPid);
+      if (owner != IntPtr.Zero && ownerPid == expectedPid) handles.Add(window.ToInt64());
+      return true;
+    }, IntPtr.Zero);
+    return handles.ToArray();
+  }
+}
+'@
+
+function CanonicalAlertLabel([string]$label) {
+  if ([string]::IsNullOrWhiteSpace($label)) { return $null }
+  switch -Regex ($label.Trim()) {
+    '^Retry$' { return 'Retry' }
+    '^重试(?:\(&?R\)|（&?R）)?$' { return 'Retry' }
+    '^Diagnostics$' { return 'Diagnostics' }
+    '^Quit$' { return 'Quit' }
+    '^Cancel$' { return 'Cancel' }
+    '^Leave Running$' { return 'Leave Running' }
+    '^Stop then Quit$' { return 'Stop then Quit' }
+    default { return $null }
+  }
+}
+
+if ([string]::IsNullOrWhiteSpace($env:QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE)) {
+  throw 'QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE is required for native alert attestation.'
+}
+$process = Get-Process -Id ([int]$env:QDEVBOT_WINDOW_PID) -ErrorAction Stop
+$actualExecutable = [IO.Path]::GetFullPath([string]$process.MainModule.FileName)
+$expectedExecutable = [IO.Path]::GetFullPath($env:QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE)
+if (-not [StringComparer]::OrdinalIgnoreCase.Equals($actualExecutable, $expectedExecutable)) {
+  throw 'The native alert owner is not the expected QDevBot package executable.'
+}
+
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+$dialogHandle = 0L
+do {
+  $candidates = @([QDevBotNativeAlertWindow]::Find([uint32]$env:QDEVBOT_WINDOW_PID))
+  if ($candidates.Count -gt 1) { throw 'Multiple owned QDevBot native alert windows are visible.' }
+  if ($candidates.Count -eq 1) {
+    $dialogHandle = [long]$candidates[0]
+    break
+  }
+  Start-Sleep -Milliseconds 50
+} while ([DateTime]::UtcNow -lt $deadline)
+if ($dialogHandle -eq 0) { throw 'The exact owned QDevBot native alert window did not appear.' }
+
+$dialog = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$dialogHandle)
+$controlButton = [Windows.Automation.ControlType]::Button
+$buttonCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ControlTypeProperty, $controlButton)
+$buttons = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)
+if ($env:QDEVBOT_UIA_MODE -eq 'buttons') {
+  $labels = New-Object System.Collections.Generic.List[string]
+  foreach ($button in $buttons) {
+    if (-not $button.Current.IsEnabled) { continue }
+    $canonicalLabel = CanonicalAlertLabel ([string]$button.Current.Name)
+    if ($null -ne $canonicalLabel -and -not $labels.Contains($canonicalLabel)) { [void]$labels.Add($canonicalLabel) }
+  }
+  ConvertTo-Json -InputObject @($labels | ForEach-Object { $_ }) -Compress
+  exit 0
+}
+if ($env:QDEVBOT_UIA_MODE -eq 'press-label') {
+  $requestedLabel = CanonicalAlertLabel $env:QDEVBOT_UIA_LABEL
+  if ($null -eq $requestedLabel) { throw 'The requested Windows alert label is unsupported.' }
+  foreach ($button in $buttons) {
+    if (-not $button.Current.IsEnabled -or (CanonicalAlertLabel ([string]$button.Current.Name)) -ne $requestedLabel) { continue }
+    $pattern = $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    $pattern.Invoke()
+    exit 0
+  }
+  throw 'The requested enabled Windows alert button was not found.'
+}
+throw 'Unknown Windows native alert operation.'
+`, {
+    QDEVBOT_WINDOW_PID: String(pid),
+    QDEVBOT_UIA_MODE: mode,
+    ...(label === undefined ? {} : { QDEVBOT_UIA_LABEL: label }),
+  }, 25_000);
+  return output ? JSON.parse(output) : null;
+}
+
 export function windowsNativeAlertButtons(pid: number): string[] {
-  const result = windowsAutomation("buttons", pid);
+  const result = windowsNativeAlertAutomation("buttons", pid);
   if (!Array.isArray(result) || result.some((value) => typeof value !== "string")) {
     throw new Error("Windows UI Automation returned invalid native alert buttons.");
   }
@@ -861,7 +973,7 @@ export function windowsNativeAlertButtons(pid: number): string[] {
 }
 
 export function clickWindowsNativeAlertButton(pid: number, label: string): void {
-  windowsAutomation("press-label", pid, { QDEVBOT_UIA_LABEL: label });
+  windowsNativeAlertAutomation("press-label", pid, label);
 }
 
 export function windowsAccessibilitySnapshot(pid: number): WindowsAutomationNode[] {

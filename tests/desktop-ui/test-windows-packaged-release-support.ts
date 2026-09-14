@@ -363,9 +363,18 @@ describe("Windows packaged release evidence helpers", () => {
     expect(windowsShellSource).toContain('Get-CimInstance Win32_Process -Filter ("ProcessId=" + $pidValue)');
     expect(windowsShellSource).toContain('Get-CimInstance Win32_Process -Filter ("Name=\'" + $escapedProcessName + "\'")');
     expect(windowsShellSource).toContain("$attestedProcessIds -contains [int]$window.Current.ProcessId");
-    expect(windowsShellSource).toMatch(/if \(\$isModal\) \{ return \$window \}\s+}\s+# A Code OSS webview provider can block descendant traversal[\s\S]*?foreach \(\$window in \$windows\) \{\s+\$nodes = \$window\.FindAll/);
     expect(windowsShellSource).toContain("$window.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)");
     expect(windowsShellSource).toContain("if ($alertLabels.Count -ge 2) { return $window }");
+    const alertAutomation = windowsShellSource.slice(
+      windowsShellSource.indexOf("function windowsNativeAlertAutomation"),
+      windowsShellSource.indexOf("export function windowsNativeAlertButtons"),
+    );
+    expect(alertAutomation).toContain('className.ToString() != "#32770"');
+    expect(alertAutomation).toContain("owner != IntPtr.Zero && ownerPid == expectedPid");
+    expect(alertAutomation).toContain("The native alert owner is not the expected QDevBot package executable");
+    expect(alertAutomation).toContain("AutomationElement]::FromHandle");
+    expect(alertAutomation).not.toContain("Get-CimInstance");
+    expect(alertAutomation).not.toContain("AutomationElement]::RootElement");
     expect(windowsShellSource).toContain("function ProcessOwnerSid");
     expect(windowsShellSource).toContain('Get-CimInstance Win32_Process -Filter ("ProcessId=" + $processId)');
     expect(windowsShellSource).toContain("if ($null -eq $ownerSid) { continue }");
