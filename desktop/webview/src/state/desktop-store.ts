@@ -3387,11 +3387,14 @@ export class DesktopStore {
         experimentId,
       });
       if (
-        sequence !== this.notebookLoadSequence ||
         this.state.project?.projectId !== projectId ||
         this.state.selection.experimentId !== experimentId
       ) return false;
-      this.set({ notebook, notebookLoading: false });
+      // A newer same-Experiment refresh owns the visible summary, but it does
+      // not invalidate a frontend flush that already completed successfully.
+      if (sequence === this.notebookLoadSequence) {
+        this.set({ notebook, notebookLoading: false });
+      }
       return true;
     } catch (error) {
       if (

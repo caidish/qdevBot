@@ -236,6 +236,9 @@ describe("native Code OSS release support", () => {
     expect(fixtureSource).toContain("PRIVATE[_-]?KEY|PFX");
     expect(fixtureSource).toContain("INSTRMCP_PATH");
     expect(fixtureSource).toContain("HOME: releaseHome");
+    expect(fixtureSource).toContain("const activation = spawn(executable");
+    expect(fixtureSource).toContain('activation.once("spawn", resolveActivation)');
+    expect(fixtureSource).toContain("activation.unref()");
     expect(fixtureSource).toContain("!stillOwned && !processExists(supervisor.pid)");
     expect(fixtureSource).toContain("Refusing to escalate termination for an unverified PID");
   });

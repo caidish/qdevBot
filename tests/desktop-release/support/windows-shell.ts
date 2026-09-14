@@ -438,12 +438,62 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $pidValue = [int]$env:QDEVBOT_WINDOW_PID
-$processCondition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::ProcessIdProperty, $pidValue)
 $controlButton = [Windows.Automation.ControlType]::Button
 $controlEdit = [Windows.Automation.ControlType]::Edit
 
+function ProcessOwnerSid($process, [int]$processId) {
+  try {
+    $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid -ErrorAction Stop
+    return [string]$owner.Sid
+  } catch {
+    $live = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $processId) -ErrorAction Stop
+    if ($null -eq $live) { return $null }
+    throw
+  }
+}
+
+function AttestedAutomationProcessIds {
+  $rows = @(Get-CimInstance Win32_Process)
+  $main = @($rows | Where-Object { [int]$_.ProcessId -eq $pidValue })
+  if ($main.Count -ne 1 -or [string]::IsNullOrWhiteSpace([string]$main[0].ExecutablePath)) {
+    throw 'The supplied QDevBot main process is unavailable or has no executable identity.'
+  }
+  $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $mainOwnerSid = ProcessOwnerSid $main[0] $pidValue
+  if ($null -eq $mainOwnerSid) { throw 'The supplied QDevBot main process exited during owner attestation.' }
+  if ($mainOwnerSid -ne $currentSid) { throw 'The supplied QDevBot main process is not owned by the current user.' }
+  $expectedExecutable = [IO.Path]::GetFullPath([string]$main[0].ExecutablePath)
+  $allowed = New-Object 'System.Collections.Generic.HashSet[int]'
+  [void]$allowed.Add($pidValue)
+  do {
+    $added = $false
+    foreach ($process in $rows) {
+      $candidatePid = [int]$process.ProcessId
+      if ($allowed.Contains($candidatePid) -or -not $allowed.Contains([int]$process.ParentProcessId)) { continue }
+      if ([string]::IsNullOrWhiteSpace([string]$process.ExecutablePath) -or
+          -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath([string]$process.ExecutablePath), $expectedExecutable)) { continue }
+      $ownerSid = ProcessOwnerSid $process $candidatePid
+      if ($null -eq $ownerSid) { continue }
+      if ($ownerSid -ne $currentSid) { throw 'A QDevBot descendant process is not owned by the current user.' }
+      [void]$allowed.Add($candidatePid)
+      $added = $true
+    }
+  } while ($added)
+  $allowed | ForEach-Object { [int]$_ }
+}
+
+$attestedProcessIds = [int[]]@(AttestedAutomationProcessIds)
+
 function ProcessWindows {
-  return [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $processCondition)
+  $result = New-Object 'System.Collections.Generic.List[Windows.Automation.AutomationElement]'
+  $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+    [Windows.Automation.TreeScope]::Children,
+    [Windows.Automation.Condition]::TrueCondition
+  )
+  foreach ($window in $windows) {
+    if ($attestedProcessIds -contains [int]$window.Current.ProcessId) { [void]$result.Add($window) }
+  }
+  return $result
 }
 
 function DialogWindow([int]$timeoutMs) {
@@ -458,12 +508,18 @@ function DialogWindow([int]$timeoutMs) {
       } catch {}
       if ($isModal) { return $window }
       $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+      $alertLabels = New-Object System.Collections.Generic.List[string]
       foreach ($node in $nodes) {
+        if ($node.Current.ControlType -eq $controlButton -and $node.Current.IsEnabled -and
+            @('Retry', 'Diagnostics', 'Quit', 'Cancel', 'Leave Running', 'Stop then Quit') -contains [string]$node.Current.Name) {
+          [void]$alertLabels.Add([string]$node.Current.Name)
+        }
         if (($node.Current.ControlType -eq $controlButton -and @('1', '2', 'CancelButton', 'OKButton') -contains $node.Current.AutomationId) -or
             ($node.Current.ControlType -eq $controlEdit -and @('1148', 'FileNameControlHost') -contains $node.Current.AutomationId)) {
           return $window
         }
       }
+      if ($alertLabels.Count -ge 2) { return $window }
     }
     Start-Sleep -Milliseconds 100
   } while ([DateTime]::UtcNow -lt $deadline)

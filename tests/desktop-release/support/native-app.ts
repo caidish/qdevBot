@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   accessSync,
   constants,
@@ -612,15 +612,21 @@ export async function reopenWindowThroughLaunchServices(
   const created = existing ? null : nativeApp.waitForEvent("window", { timeout: 30_000 });
   if (process.platform === "win32") {
     const executable = packagedExecutable();
-    execFileSync(executable, [
+    const activation = spawn(executable, [
       `--user-data-dir=${resolve(releaseHome, "u")}`,
       "--disable-updates",
       "--reuse-window",
     ], {
       env: releaseApplicationEnvironment(releaseHome, executable),
       stdio: "ignore",
-      timeout: 30_000,
     });
+    await new Promise<void>((resolveActivation, rejectActivation) => {
+      activation.once("spawn", resolveActivation);
+      activation.once("error", rejectActivation);
+    });
+    // The secondary activation may remain alive until Code OSS has handed the
+    // request to the existing main process. It must not block the test runner.
+    activation.unref();
   } else {
     execFileSync("/usr/bin/open", [
       ...(options.newApplicationInstance === false ? [] : ["-n"]),

@@ -784,6 +784,35 @@ describe("NB: bound notebook, synchronized compact flow, and file tabs", () => {
     expect(notebookMethods.filter((method) => method === "notebook.flush")).toHaveLength(1);
   });
 
+  it("NB-1c enters Compact Flow after a successful flush when a newer same-Experiment summary owns state", async () => {
+    const { store, transport } = await renderWorkspace();
+    const experimentId = store.getState().selection.experimentId!;
+    const originalRequest = transport.request.bind(transport);
+    let markForegroundSummaryStarted!: () => void;
+    const foregroundSummaryStarted = new Promise<void>((resolve) => { markForegroundSummaryStarted = resolve; });
+    let releaseForegroundSummary!: () => void;
+    const foregroundSummaryGate = new Promise<void>((resolve) => { releaseForegroundSummary = resolve; });
+    let heldForegroundSummary = false;
+    vi.spyOn(transport, "request").mockImplementation(async (request) => {
+      if (request.method === "notebook.summary" && !heldForegroundSummary) {
+        heldForegroundSummary = true;
+        markForegroundSummaryStarted();
+        await foregroundSummaryGate;
+      }
+      return originalRequest(request);
+    });
+
+    fireEvent.click(screen.getByTestId("notebook-expand"));
+    await foregroundSummaryStarted;
+    const laterRefresh = (store as unknown as {
+      performNotebookLoad(id: string, flushFrontend: boolean): Promise<boolean>;
+    }).performNotebookLoad(experimentId, false);
+    await laterRefresh;
+    releaseForegroundSummary();
+
+    await screen.findByTestId("cell-flow");
+  });
+
   it("NB-2 switching Experiments opens the new bound notebook without destroying the control frontend", async () => {
     const { store } = await renderWorkspace();
     const controlFrontend = await screen.findByTestId("jupyter-iframe");
