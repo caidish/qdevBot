@@ -216,6 +216,7 @@ describe("Windows packaged release evidence helpers", () => {
     expect(source).toContain("SHASUMS256.txt");
     expect(source).toContain("Local Windows L3 must run with repo-pinned Node.js");
     expect(source).toContain("function TestRootNativeModules");
+    expect(source).toContain("new Database(':memory:')");
     expect(source).toContain("process.versions.modules");
     expect(source).toContain("Node dependencies match package-lock but not Node ABI");
     expect(source).not.toContain("Repo pins Node $pinned; observed");

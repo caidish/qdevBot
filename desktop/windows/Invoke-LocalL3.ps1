@@ -147,7 +147,7 @@ function TestL3Python([string]$PythonPath) {
 }
 
 function TestRootNativeModules([string]$NodeExe) {
-  $probe = "require('better-sqlite3'); require('koffi');"
+  $probe = "const Database = require('better-sqlite3'); const database = new Database(':memory:'); try { database.prepare('SELECT 1').get(); require('koffi'); } finally { database.close(); }"
   $previous = $ErrorActionPreference
   $ErrorActionPreference = "Continue"
   try {
