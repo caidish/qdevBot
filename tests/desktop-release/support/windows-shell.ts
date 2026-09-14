@@ -871,6 +871,7 @@ public static class QDevBotNativeAlertWindow {
   [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
   [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
   [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int length);
 
   public static long[] Find(uint expectedPid) {
@@ -889,6 +890,11 @@ public static class QDevBotNativeAlertWindow {
       return true;
     }, IntPtr.Zero);
     return handles.ToArray();
+  }
+
+  public static void Click(long dialogHandle, int buttonId) {
+    const uint TaskDialogClickButton = 0x0400 + 102;
+    SendMessage(new IntPtr(dialogHandle), TaskDialogClickButton, new IntPtr(buttonId), IntPtr.Zero);
   }
 }
 '@
@@ -947,8 +953,11 @@ if ($env:QDEVBOT_UIA_MODE -eq 'press-label') {
   if ($null -eq $requestedLabel) { throw 'The requested Windows alert label is unsupported.' }
   foreach ($control in $controls) {
     if (-not $control.Current.IsEnabled -or (CanonicalAlertLabel ([string]$control.Current.Name)) -ne $requestedLabel) { continue }
-    $pattern = $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
-    $pattern.Invoke()
+    $automationId = [string]$control.Current.AutomationId
+    if ($automationId -notmatch '^CommandButton_(\d+)$') {
+      throw 'The requested Windows alert control has an invalid TaskDialog button identity.'
+    }
+    [QDevBotNativeAlertWindow]::Click($dialogHandle, [int]$Matches[1])
     exit 0
   }
   throw 'The requested enabled Windows alert button was not found.'

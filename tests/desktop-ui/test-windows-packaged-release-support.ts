@@ -375,6 +375,9 @@ describe("Windows packaged release evidence helpers", () => {
     expect(alertAutomation).toContain("AutomationElement]::FromHandle");
     expect(alertAutomation).toContain("$controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)");
     expect(alertAutomation).not.toContain("ControlType]::Button");
+    expect(alertAutomation).toContain("const uint TaskDialogClickButton = 0x0400 + 102");
+    expect(alertAutomation).toContain("'^CommandButton_(\\d+)$'");
+    expect(alertAutomation).not.toContain("GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)");
     expect(alertAutomation).not.toContain("Get-CimInstance");
     expect(alertAutomation).not.toContain("AutomationElement]::RootElement");
     expect(windowsShellSource).toContain("function ProcessOwnerSid");
