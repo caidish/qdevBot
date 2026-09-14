@@ -75,15 +75,27 @@ if (-not $NoUserEnvironment) {
 $activationPath = $null
 if (-not $NoActivationScript) {
   New-Item -ItemType Directory -Force -Path $CacheRoot | Out-Null
-  $nodeVersion = (Get-Content -LiteralPath (Join-Path $RepoRoot ".nvmrc") -Raw).Trim()
   $activationPath = Join-Path $CacheRoot "qdevbot-release-env.ps1"
   $activation = @'
 $ErrorActionPreference = 'Stop'
 $cache = '__CACHE_ROOT__'
-$nodeRoot = Join-Path (Join-Path $cache 'node') 'node-v__NODE_VERSION__-win-x64'
+$repoRoot = [System.IO.Path]::GetFullPath((Get-Location))
+$nodeVersionPath = Join-Path $repoRoot '.nvmrc'
+if (-not (Test-Path -LiteralPath $nodeVersionPath -PathType Leaf)) {
+  throw "Run this activation script from a QDevBot repository root containing .nvmrc: $repoRoot"
+}
+$nodeVersion = (Get-Content -LiteralPath $nodeVersionPath -Raw).Trim()
+if ($nodeVersion -notmatch '^\d+\.\d+\.\d+$') {
+  throw "The active QDevBot repository does not pin an exact Node.js version: $nodeVersionPath"
+}
+$nodeRoot = Join-Path (Join-Path $cache 'node') "node-v$nodeVersion-win-x64"
 $nodeExe = Join-Path $nodeRoot 'node.exe'
 if (-not (Test-Path -LiteralPath $nodeExe -PathType Leaf)) {
   throw "Pinned Node runtime is missing: $nodeExe. Run .\desktop\windows\Invoke-LocalL3.ps1 -PrepareOnly first."
+}
+$observedNodeVersion = (& $nodeExe -p 'process.versions.node').Trim()
+if ($LASTEXITCODE -ne 0 -or $observedNodeVersion -ne $nodeVersion) {
+  throw "Pinned Node runtime is invalid: expected $nodeVersion, observed $observedNodeVersion."
 }
 $env:PATH = "$nodeRoot;$env:PATH"
 $env:npm_config_cache = Join-Path $cache 'npm'
@@ -102,10 +114,9 @@ if ([string]::IsNullOrWhiteSpace($env:QDEVBOT_AUTHENTICODE_THUMBPRINT)) {
 if ([string]::IsNullOrWhiteSpace($env:QDEVBOT_AUTHENTICODE_TIMESTAMP_URL)) {
   $env:QDEVBOT_AUTHENTICODE_TIMESTAMP_URL = 'http://timestamp.digicert.com'
 }
-Write-Host "QDevBot release env loaded. Node=$(node -v), signing=thumbprint, timestamp=$env:QDEVBOT_AUTHENTICODE_TIMESTAMP_URL"
+Write-Host "QDevBot release env loaded. Node=$observedNodeVersion, signing=thumbprint, timestamp=$env:QDEVBOT_AUTHENTICODE_TIMESTAMP_URL"
 '@
   $activation = $activation.Replace("__CACHE_ROOT__", $CacheRoot.Replace("'", "''"))
-  $activation = $activation.Replace("__NODE_VERSION__", $nodeVersion)
   Set-Content -LiteralPath $activationPath -Value $activation -Encoding ASCII
 }
 

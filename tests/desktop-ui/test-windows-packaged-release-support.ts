@@ -235,6 +235,10 @@ describe("Windows packaged release evidence helpers", () => {
     expect(source).toContain("QDEVBOT_AUTHENTICODE_THUMBPRINT");
     expect(source).toContain("QDEVBOT_AUTHENTICODE_PFX_PASSWORD");
     expect(source).toContain("qdevbot-release-env.ps1");
+    expect(source).toContain("$repoRoot = [System.IO.Path]::GetFullPath((Get-Location))");
+    expect(source).toContain("$nodeVersionPath = Join-Path $repoRoot '.nvmrc'");
+    expect(source).toContain('"node-v$nodeVersion-win-x64"');
+    expect(source).not.toContain("__NODE_VERSION__");
     expect(source).not.toContain("Read-Host");
     expect(authenticode).toContain("--preflight");
     expect(authenticode).toContain("preflightWindowsAuthenticode()");
