@@ -292,17 +292,23 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
     "if not callable(save_active_notebook): raise RuntimeError('InstrMCP notebook-save bridge is unavailable')",
     "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages, 'executable': os.path.realpath(sys.executable), 'modulePaths': modulePaths}))",
   ].join("\n");
-  const output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
-    encoding: "utf8",
-    timeout: 30_000,
-    env: {
-      ...platformSystemEnvironment(runtimeRoot),
-      HOME: runtimeRoot,
-      PATH: isolatedExecutablePath(pythonPath),
-      PYTHONNOUSERSITE: "1",
-      PYTHONDONTWRITEBYTECODE: "1",
-    },
-  });
+  const probeHome = mkdtempSync(join(tmpdir(), "qdevbot-runtime-probe-"));
+  let output;
+  try {
+    output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
+      encoding: "utf8",
+      timeout: 30_000,
+      env: {
+        ...platformSystemEnvironment(probeHome),
+        HOME: probeHome,
+        PATH: isolatedExecutablePath(pythonPath),
+        PYTHONNOUSERSITE: "1",
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
+    });
+  } finally {
+    rmSync(probeHome, { recursive: true, force: true });
+  }
   const result = JSON.parse(output.trim());
   if (!within(canonicalRuntimeRoot, result.executable)) {
     throw new Error(`Managed runtime Python resolves outside the packaged runtime: ${result.executable}`);

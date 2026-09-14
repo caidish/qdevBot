@@ -47,6 +47,8 @@ test("managed runtime probe requires the notebook-save bridge", () => {
   const source = readFileSync(resolve(repoRoot, "desktop/runtime/runtime-bundle.mjs"), "utf8");
   assert.match(source, /import save_active_notebook/);
   assert.match(source, /callable\(save_active_notebook\)/);
+  assert.match(source, /qdevbot-runtime-probe-/);
+  assert.match(source, /rmSync\(probeHome/);
 });
 
 test("source release suites use isolated home, state, app-data, and temporary paths", (t) => {
