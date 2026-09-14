@@ -363,6 +363,7 @@ describe("Windows packaged release evidence helpers", () => {
     expect(windowsShellSource).toContain('Get-CimInstance Win32_Process -Filter ("ProcessId=" + $pidValue)');
     expect(windowsShellSource).toContain('Get-CimInstance Win32_Process -Filter ("Name=\'" + $escapedProcessName + "\'")');
     expect(windowsShellSource).toContain("$attestedProcessIds -contains [int]$window.Current.ProcessId");
+    expect(windowsShellSource).toMatch(/if \(\$isModal\) \{ return \$window \}\s+}\s+# A Code OSS webview provider can block descendant traversal[\s\S]*?foreach \(\$window in \$windows\) \{\s+\$nodes = \$window\.FindAll/);
     expect(windowsShellSource).toContain("$window.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)");
     expect(windowsShellSource).toContain("if ($alertLabels.Count -ge 2) { return $window }");
     expect(windowsShellSource).toContain("function ProcessOwnerSid");

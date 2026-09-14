@@ -523,6 +523,10 @@ function DialogWindow([int]$timeoutMs) {
         $isModal = [bool]$windowPattern.Current.IsModal
       } catch {}
       if ($isModal) { return $window }
+    }
+    # A Code OSS webview provider can block descendant traversal. Check every
+    # top-level window for the native modal before using the button fallback.
+    foreach ($window in $windows) {
       $nodes = $window.FindAll([Windows.Automation.TreeScope]::Descendants, $buttonCondition)
       $alertLabels = New-Object System.Collections.Generic.List[string]
       foreach ($node in $nodes) {
