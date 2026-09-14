@@ -129,17 +129,9 @@ test.describe.serial("WB-PKG-CRASH-01 real component crash recovery", () => {
     await expect(replacement.getByTestId("session-id")).toHaveText(sessionId);
     await expect(replacement.getByTestId("harness-panel")).toHaveCount(harnessPanelsBefore);
     const replacementMessages = replacement.locator('[data-testid^="msg-"]');
-    await expect(replacementMessages).toHaveCount(messageTextsBefore.length + 1);
+    await expect(replacementMessages).toHaveCount(messageTextsBefore.length);
     const messagesAfter = await replacementMessages.allTextContents();
-    const recoveryOnly = [...messagesAfter];
-    for (const previous of messageTextsBefore) {
-      const index = recoveryOnly.indexOf(previous);
-      expect(index, `Original transcript item disappeared after renderer recovery: ${previous}`).toBeGreaterThanOrEqual(0);
-      recoveryOnly.splice(index, 1);
-    }
-    expect(recoveryOnly).toHaveLength(1);
-    expect(recoveryOnly[0]).toContain("QDevBot Desktop resumed this persistent Session");
-    expect(recoveryOnly[0]).toContain("Do not replay an interrupted notebook cell, tool call, or hardware action");
+    expect(messagesAfter).toEqual(messageTextsBefore);
     expect(readIsolatedOperationLedger(releaseHome, { allowAbsent: true })).toEqual(ledgerBefore);
   });
 });

@@ -145,19 +145,6 @@ async function recoverWebApp(page: Page, fault: Fault): Promise<Frame> {
   return frame;
 }
 
-async function reloadOuterWorkbenchAfterWebviewCrash(
-  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
-  page: Page,
-): Promise<Frame> {
-  await nativeApp.evaluate(({ BrowserWindow }) => {
-    const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
-    if (windows.length !== 1) throw new Error(`Expected one QDevBot outer BrowserWindow to reload; found ${windows.length}`);
-    windows[0].webContents.reload();
-  });
-  await page.waitForLoadState("domcontentloaded", { timeout: 90_000 });
-  return discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
-}
-
 async function waitForCrashedWebviewProductRecovery(
   nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
 ): Promise<Awaited<ReturnType<typeof readNativeWorkbenchRecoveryState>>> {
@@ -172,23 +159,16 @@ async function waitForCrashedWebviewProductRecovery(
   return observed;
 }
 
-async function recoverCrashedWebviewWithFreshAutomationTarget(
-  nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
-  page: Page,
-): Promise<Frame> {
-  await waitForCrashedWebviewProductRecovery(nativeApp);
-  return reloadOuterWorkbenchAfterWebviewCrash(nativeApp, page);
-}
-
 async function recoverCrashedWebviewWithNewWindow(
   nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
   releaseHome: string,
+  options: { allowActiveControl?: boolean; expectedSessionId?: string } = {},
 ): Promise<{ page: Page; frame: Frame }> {
+  const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
+  if (!options.allowActiveControl && (recovered.stopEnabled || recovered.emergencyStopEnabled)) {
+    throw new Error(`Refusing to replace a recovered window while native control is still active: ${JSON.stringify(recovered)}`);
+  }
   if (process.platform === "win32") {
-    const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
-    if (recovered.stopEnabled || recovered.emergencyStopEnabled) {
-      throw new Error(`Refusing to replace a recovered window while native control is still active: ${JSON.stringify(recovered)}`);
-    }
     const oldWebContentsId = await nativeApp.evaluate(({ BrowserWindow }) => {
       const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
       if (windows.length !== 1) throw new Error(`Expected one recovered QDevBot window before replacement; found ${windows.length}`);
@@ -196,6 +176,13 @@ async function recoverCrashedWebviewWithNewWindow(
     });
     const page = await openAdditionalWindowsApplicationWindow(nativeApp, releaseHome);
     const frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+    if (options.expectedSessionId) {
+      await expect(frame.getByTestId("session-id")).toHaveText(options.expectedSessionId);
+    }
+    if (options.allowActiveControl) {
+      await expect(page.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
+      await expect(page.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
+    }
     await nativeApp.evaluate(({ BrowserWindow }, staleId) => {
       const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
       const stale = windows.find((candidate) => candidate.webContents.id === staleId);
@@ -208,19 +195,23 @@ async function recoverCrashedWebviewWithNewWindow(
       BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed()).length), { timeout: 15_000 }).toBe(1);
     return { page, frame };
   }
-  const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
-  if (recovered.stopEnabled || recovered.emergencyStopEnabled) {
-    throw new Error(`Refusing to replace a recovered window while native control is still active: ${JSON.stringify(recovered)}`);
-  }
   await nativeApp.evaluate(({ BrowserWindow }) => {
     const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
-    if (windows.length !== 1) throw new Error(`Expected one idle recovered QDevBot BrowserWindow to destroy; found ${windows.length}`);
+    if (windows.length !== 1) throw new Error(`Expected one recovered QDevBot BrowserWindow to destroy; found ${windows.length}`);
     windows[0].destroy();
   });
   await waitForZeroWindows(nativeApp);
   await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), { timeout: 15_000 }).toBe(0);
   const page = await reopenWindowThroughLaunchServices(nativeApp, releaseHome, { newApplicationInstance: false });
-  return { page, frame: await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 }) };
+  const frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+  if (options.expectedSessionId) {
+    await expect(frame.getByTestId("session-id")).toHaveText(options.expectedSessionId);
+  }
+  if (options.allowActiveControl) {
+    await expect(page.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
+    await expect(page.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
+  }
+  return { page, frame };
 }
 
 test.describe.serial("independent native safety authority", () => {
@@ -486,29 +477,35 @@ test("WB-SAFE-PKG-05 traps and restores safety-dialog focus, cancels without dis
   await expect(terminalAnnouncement).toBeFocused();
 });
 
-test("WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order for every dead-frame fault", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+test("WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order for every dead-frame fault", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome }) => {
   const mainPid = await packagedMainProcessId(nativeApp);
+  let page = appWindow;
   let frame = qdevbotWebview;
   for (const fault of ["missing-iframe", "hung-iframe", "crashed-webview", "killed-extension-host"] as const) {
-    await ensureActiveTutorialControl(frame);
-    await injectFault(fault, appWindow, nativeApp);
-    const stop = appWindow.locator(NATIVE_SAFETY_SELECTORS.stop);
-    const estop = appWindow.locator(NATIVE_SAFETY_SELECTORS.estop);
+    const { sessionId } = await ensureActiveTutorialControl(frame);
+    await injectFault(fault, page, nativeApp);
+    const stop = page.locator(NATIVE_SAFETY_SELECTORS.stop);
+    const estop = page.locator(NATIVE_SAFETY_SELECTORS.estop);
     await expect(stop).toBeEnabled();
     await expect(estop).toBeEnabled();
     await stop.focus();
-    await appWindow.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
     await expect(estop).toBeFocused();
-    await appWindow.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
     await expect(stop).toBeFocused();
     const axNames = qdevbotNativeSafetyAxSnapshot(mainPid).filter((node) => node.enabled).map((node) => `${node.name} ${node.description}`.trim());
     const stopIndex = axNames.findIndex((name) => name.includes("Stop Experiment"));
     const estopIndex = axNames.findIndex((name) => name.includes("Emergency Stop"));
     expect(stopIndex).toBeGreaterThanOrEqual(0);
     expect(estopIndex).toBe(stopIndex + 1);
-    await expect(appWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).locator(":focus")).toHaveCount(0);
-    frame = fault === "crashed-webview"
-      ? await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, appWindow)
-      : await recoverWebApp(appWindow, fault);
+    await expect(page.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR).locator(":focus")).toHaveCount(0);
+    if (fault === "crashed-webview") {
+      const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, releaseHome, {
+        allowActiveControl: true,
+        expectedSessionId: sessionId,
+      });
+      page = recovered.page;
+      frame = recovered.frame;
+    } else frame = await recoverWebApp(page, fault);
   }
 });
