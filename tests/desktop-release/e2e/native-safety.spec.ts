@@ -20,6 +20,7 @@ import {
   type OperationLedgerEntry,
 } from "../support/native-faults.js";
 import {
+  openAdditionalWindowsApplicationWindow,
   packagedMainProcessId,
   releaseSafetyTestBarrierDirectory,
   reopenWindowThroughLaunchServices,
@@ -181,11 +182,31 @@ async function recoverCrashedWebviewWithFreshAutomationTarget(
 
 async function recoverCrashedWebviewWithNewWindow(
   nativeApp: Parameters<typeof crashPackagedWebviewRenderer>[0],
-  currentPage: Page,
   releaseHome: string,
 ): Promise<{ page: Page; frame: Frame }> {
   if (process.platform === "win32") {
-    return { page: currentPage, frame: await recoverCrashedWebviewWithFreshAutomationTarget(nativeApp, currentPage) };
+    const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
+    if (recovered.stopEnabled || recovered.emergencyStopEnabled) {
+      throw new Error(`Refusing to replace a recovered window while native control is still active: ${JSON.stringify(recovered)}`);
+    }
+    const oldWebContentsId = await nativeApp.evaluate(({ BrowserWindow }) => {
+      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+      if (windows.length !== 1) throw new Error(`Expected one recovered QDevBot window before replacement; found ${windows.length}`);
+      return windows[0].webContents.id;
+    });
+    const page = await openAdditionalWindowsApplicationWindow(nativeApp, releaseHome);
+    const frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+    await nativeApp.evaluate(({ BrowserWindow }, staleId) => {
+      const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
+      const stale = windows.find((candidate) => candidate.webContents.id === staleId);
+      if (windows.length !== 2 || !stale) {
+        throw new Error(`Expected the stale and replacement QDevBot windows before retirement; found ${windows.length}`);
+      }
+      stale.destroy();
+    }, oldWebContentsId);
+    await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed()).length), { timeout: 15_000 }).toBe(1);
+    return { page, frame };
   }
   const recovered = await waitForCrashedWebviewProductRecovery(nativeApp);
   if (recovered.stopEnabled || recovered.emergencyStopEnabled) {
@@ -298,7 +319,7 @@ test.describe.serial("independent native safety authority", () => {
           // A Playwright Page remains permanently poisoned after a real OOPIF
           // process death. Refresh its automation target on Windows; macOS can
           // replace the idle window through LaunchServices with a new Page.
-          const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, page, releaseHome);
+          const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, releaseHome);
           page = recovered.page;
           frame = recovered.frame;
         } else frame = await recoverWebApp(page, fault);

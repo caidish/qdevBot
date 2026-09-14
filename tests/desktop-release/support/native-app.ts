@@ -643,6 +643,39 @@ export async function reopenWindowThroughLaunchServices(
   return page;
 }
 
+export async function openAdditionalWindowsApplicationWindow(
+  nativeApp: ElectronApplication,
+  releaseHome: string,
+): Promise<Page> {
+  if (process.platform !== "win32") throw new Error("Additional application-window activation is Windows-only.");
+  releaseHome = validatedReleaseHome(releaseHome);
+  const before = await nativeApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed()).length);
+  if (before !== 1) throw new Error(`Expected one QDevBot window before replacement activation; found ${before}`);
+
+  const executable = packagedExecutable();
+  const created = nativeApp.waitForEvent("window", { timeout: 30_000 });
+  const activation = spawn(executable, [
+    `--user-data-dir=${resolve(releaseHome, "u")}`,
+    "--disable-updates",
+    "--new-window",
+  ], {
+    env: releaseApplicationEnvironment(releaseHome, executable),
+    stdio: "ignore",
+  });
+  await new Promise<void>((resolveActivation, rejectActivation) => {
+    activation.once("spawn", resolveActivation);
+    activation.once("error", rejectActivation);
+  });
+  activation.unref();
+
+  const page = await created;
+  await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().filter((window) => !window.isDestroyed()).length), { timeout: 30_000 }).toBe(2);
+  rejectDevelopmentWindow(page);
+  return page;
+}
+
 export const test = base.extend<NativeFixtures>({
   // Release oracles intentionally destroy windows, renderers, extension hosts,
   // kernels, and supervisors. Keep every test on a fresh app and HOME so one
