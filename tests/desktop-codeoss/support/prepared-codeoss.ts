@@ -464,6 +464,10 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
           preparedTree,
           `--user-data-dir=${join(codeossHome, "user-data")}`,
           "--disable-updates",
+          // Keep Playwright actionability frames alive when a long Windows gate occludes this fixture window.
+          "--disable-backgrounding-occluded-windows",
+          "--disable-background-timer-throttling",
+          "--disable-renderer-backgrounding",
         ],
         env: preparedEnvironment(preparedTree, codeossHome),
       });
