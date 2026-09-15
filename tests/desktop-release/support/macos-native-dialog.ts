@@ -3,11 +3,11 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ElectronApplication } from "@playwright/test";
 import {
   cancelWindowsNativePanel,
   clickWindowsNativeAlertButton,
   closeWindowsProcessWindow,
-  requestWindowsProcessQuit,
   selectWindowsNativePanelPath,
   windowsAccessibilitySnapshot,
   windowsSafetyAccessibilitySnapshot,
@@ -162,9 +162,16 @@ for keyDown in [true, false] {
   execFileSync("/usr/bin/swift", ["-e", targetedCommandKey, processId, String(virtualKey)], { stdio: "pipe", timeout: 30_000 });
 }
 
-export function requestQdevbotNativeQuit(pid: number | undefined): void {
+export async function requestQdevbotNativeQuit(application: ElectronApplication, pid: number | undefined): Promise<void> {
   if (process.platform === "win32") {
-    requestWindowsProcessQuit(Number(requirePid(pid)));
+    await application.evaluate(({ BrowserWindow, Menu }) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById("qdevbot.quit");
+      const window = BrowserWindow.getFocusedWindow();
+      if (!item?.click || !item.enabled || !item.visible || !window) {
+        throw new Error("Packaged Quit QDevBot Desktop menu command is unavailable");
+      }
+      item.click(item, window, { triggeredByAccelerator: false } as never);
+    });
     return;
   }
   postCommandKeyToProcess(requirePid(pid), 12);

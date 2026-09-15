@@ -353,14 +353,14 @@ describe("Windows packaged release evidence helpers", () => {
     const windowsShellSource = readFileSync(new URL("../desktop-release/support/windows-shell.ts", import.meta.url), "utf8");
     expect(windowsShellSource).toContain("$applicationWindows = @($windows | Where-Object");
     expect(windowsShellSource).toContain("windowCount = $applicationWindows.Count");
-    const quitShortcut = windowsShellSource.slice(
-      windowsShellSource.indexOf("public static class QDevBotQuitShortcut"),
-      windowsShellSource.indexOf("export type WindowsAutomationNode"),
+    const nativeDialogSource = readFileSync(new URL("../desktop-release/support/macos-native-dialog.ts", import.meta.url), "utf8");
+    const quitRequest = nativeDialogSource.slice(
+      nativeDialogSource.indexOf("export async function requestQdevbotNativeQuit"),
+      nativeDialogSource.indexOf("export function cancelQdevbotNativePanel"),
     );
-    expect(quitShortcut).toContain("uint targetThread = GetWindowThreadProcessId(window, out ignored)");
-    expect(quitShortcut).toContain("AttachThreadInput(currentThread, targetThread, true)");
-    expect(quitShortcut).toContain("for (int attempt = 0; attempt < 20 && !OwnsForeground(window); attempt++)");
-    expect(quitShortcut).toContain("if (attachedTarget) AttachThreadInput(currentThread, targetThread, false)");
+    expect(quitRequest).toContain('getMenuItemById("qdevbot.quit")');
+    expect(quitRequest).toContain("item.click(item, window, { triggeredByAccelerator: false } as never);");
+    expect(windowsShellSource).not.toContain("SendInput");
     const primaryPatch = readFileSync(new URL("../../desktop/shell/patches/0005-qdevbot-primary-workbench.patch", import.meta.url), "utf8");
     expect(primaryPatch).not.toContain("force-renderer-accessibility");
     expect(primaryPatch).toContain(" app.once('ready', function () {\n+\t// Expose the native QDevBot window and its safety controls");

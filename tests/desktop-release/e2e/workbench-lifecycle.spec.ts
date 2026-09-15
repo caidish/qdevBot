@@ -43,7 +43,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   expect(owner).not.toBe("");
 
   await focusOnlyQdevbotWindow(nativeApp);
-  requestQdevbotNativeQuit(mainPid);
+  await requestQdevbotNativeQuit(nativeApp, mainPid);
   expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(mainPid, "Cancel");
   await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
@@ -54,7 +54,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   const beforeStop = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(beforeStop.map((entry) => entry.ledgerEntryId));
   await focusOnlyQdevbotWindow(nativeApp);
-  requestQdevbotNativeQuit(mainPid);
+  await requestQdevbotNativeQuit(nativeApp, mainPid);
   expect(qdevbotNativeAlertButtons(mainPid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(mainPid, "Stop then Quit");
   await waitForApplicationExit(nativeApp);
@@ -73,7 +73,7 @@ test("WB-PKG-LIFE-01 implements Cancel, Stop then Quit, and explicit Leave Runni
   const ledgerBeforeLeave = readIsolatedOperationLedger(releaseHome);
 
   await focusOnlyQdevbotWindow(leaveRunningApp);
-  requestQdevbotNativeQuit(leaveRunningMainPid);
+  await requestQdevbotNativeQuit(leaveRunningApp, leaveRunningMainPid);
   expect(qdevbotNativeAlertButtons(leaveRunningMainPid).sort()).toEqual(["Cancel", "Leave Running", "Stop then Quit"].sort());
   clickQdevbotNativeAlertButton(leaveRunningMainPid, "Leave Running");
   await waitForApplicationExit(leaveRunningApp);

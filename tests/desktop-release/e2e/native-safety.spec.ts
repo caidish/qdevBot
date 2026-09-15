@@ -125,14 +125,18 @@ function assertExactSuccessfulSafetyEvidence(
   }
 }
 
-async function recoverWebApp(page: Page, fault: Fault): Promise<Frame> {
+async function recoverWebApp(
+  page: Page,
+  fault: Fault,
+  options: { refreshStoppedRuntime?: boolean } = {},
+): Promise<Frame> {
   if (fault === "missing-iframe") {
     await page.reload({ waitUntil: "domcontentloaded" });
   }
   if (fault === "hung-iframe") await new Promise((resolve) => setTimeout(resolve, 30_500));
   const retry = page.getByRole("button", { name: "Retry", exact: false });
   if (await retry.isVisible().catch(() => false)) await retry.click();
-  const frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+  let frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
   if (fault === "killed-extension-host") {
     await expect(frame.getByTestId("composer-degraded")).toHaveCount(0, { timeout: 90_000 });
     const recoveryNotice = frame.getByTestId("toast-error").filter({
@@ -141,6 +145,13 @@ async function recoverWebApp(page: Page, fault: Fault): Promise<Frame> {
     await expect(recoveryNotice).toHaveCount(1);
     await recoveryNotice.getByRole("button", { name: "Dismiss notification" }).click();
     await expect(frame.getByTestId("toast-error")).toHaveCount(0);
+    if (options.refreshStoppedRuntime) {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      frame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+      await expect(page.locator(PRIMARY_ROOT_SELECTOR))
+        .toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
+      await expect(frame.getByTestId("safety-strip")).toHaveCount(0, { timeout: 90_000 });
+    }
   }
   return frame;
 }
@@ -326,7 +337,7 @@ test.describe.serial("independent native safety authority", () => {
           const recovered = await recoverCrashedWebviewWithNewWindow(nativeApp, releaseHome);
           page = recovered.page;
           frame = recovered.frame;
-        } else frame = await recoverWebApp(page, fault);
+        } else frame = await recoverWebApp(page, fault, { refreshStoppedRuntime: true });
         const safetyLock = frame.getByTestId("safety-lock-banner");
         if (await safetyLock.isVisible().catch(() => false)) {
           await frame.getByTestId("safety-reconcile").click();
