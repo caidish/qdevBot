@@ -918,9 +918,14 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
             "statDenied", "subprocessDenied", "symlinkEscapeDenied", "tcpBindDenied", "tcpConnectDenied", "ttyDenied",
             "udpSendDenied", "unixConnectDenied", "writeDenied",
           ];
-      const failedChecks = expectedKeys.filter((key) => (
-        key === "mode" ? result[key] !== "self-test" : result[key] !== true
-      ));
+      const failedChecks = expectedKeys.filter((key) => {
+        if (key === "mode") return result[key] !== "self-test";
+        // Windows may expose basic file attributes through its metadata-only stat path even when
+        // the same AppContainer cannot open the file data. Keep the observation authenticated,
+        // while treating readDenied and the other I/O checks as the confinement invariants.
+        if (this.platform === "win32" && key === "statDenied") return typeof result[key] !== "boolean";
+        return result[key] !== true;
+      });
       const expectedKeySet = new Set(expectedKeys);
       const unexpectedKeyCount = Object.keys(result).filter((key) => !expectedKeySet.has(key)).length;
       if (
