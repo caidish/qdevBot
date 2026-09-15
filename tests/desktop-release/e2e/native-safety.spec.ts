@@ -193,7 +193,20 @@ async function recoverCrashedWebviewWithNewWindow(
     }, oldWebContentsId);
     await expect.poll(() => nativeApp.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed()).length), { timeout: 15_000 }).toBe(1);
-    return { page, frame };
+    // Retiring the poisoned window can rotate the shared supervisor connection
+    // after the replacement first reports ready. Reload once after retirement so
+    // the test never starts a control request on that obsolete generation.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const refreshedFrame = await discoverPrimaryWorkbenchFrame(page, { timeoutMs: 90_000 });
+    await expect(page.locator(PRIMARY_ROOT_SELECTOR)).toHaveAttribute("data-qdevbot-bridge-state", "attached", { timeout: 90_000 });
+    if (options.expectedSessionId) {
+      await expect(refreshedFrame.getByTestId("session-id")).toHaveText(options.expectedSessionId);
+    }
+    if (options.allowActiveControl) {
+      await expect(page.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeEnabled();
+      await expect(page.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeEnabled();
+    }
+    return { page, frame: refreshedFrame };
   }
   await nativeApp.evaluate(({ BrowserWindow }) => {
     const windows = BrowserWindow.getAllWindows().filter((candidate) => !candidate.isDestroyed());
