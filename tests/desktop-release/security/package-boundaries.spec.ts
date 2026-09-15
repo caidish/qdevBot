@@ -14,6 +14,7 @@ import {
 } from "../support/native-faults.js";
 import {
   packagedAppRoot,
+  packagedMainProcessId,
   packagedResourcesPath,
   reopenWindowThroughLaunchServices,
   test,
@@ -46,8 +47,8 @@ function processBoundaryEvidence(rootPid: number, appPath: string, rawCapability
     const expectedExecutable = realpathSync(process.env.QDEVBOT_EXPECTED_PACKAGE_EXECUTABLE!).toLowerCase();
     return windowsProcessSecurityInventory(rootPid).map((row) => {
       const productArguments = row.command
-        .replace(/ --inspect=0\b/g, "")
-        .replace(/ --remote-debugging-port=0\b/g, "");
+        .replace(/ (?:"--inspect=0"|--inspect=0)(?=\s|$)/g, "")
+        .replace(/ (?:"--remote-debugging-port=0"|--remote-debugging-port=0)(?=\s|$)/g, "");
       return {
         pid: row.pid,
         currentUser: row.sid === currentSid,
@@ -295,6 +296,7 @@ test("WB-PKG-SEC-01 cryptographically attests the package, process, frame, and p
   qdevbotWebview,
 }) => {
   const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
+  const mainProcessId = await packagedMainProcessId(nativeApp);
   const manifestPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_PACKAGE_MANIFEST!));
   const appRoot = packagedAppRoot(appPath);
   const extensionRoot = join(appRoot, "extensions", "qdevbot-desktop");
@@ -336,10 +338,10 @@ test("WB-PKG-SEC-01 cryptographically attests the package, process, frame, and p
   ));
   expect(forbiddenHookFindings, `forbidden packaged test hooks: ${JSON.stringify(forbiddenHookFindings, null, 2)}`).toEqual([]);
 
-  const rows = processBoundaryEvidence(nativeApp.process().pid!, appPath);
+  const rows = processBoundaryEvidence(mainProcessId, appPath);
   expect(rows.length).toBeGreaterThan(1);
   expect(rows.filter((row) => !row.currentUser).map(({ pid }) => pid)).toEqual([]);
-  expect(rows.filter((row) => row.packagedRootExecutable).map(({ pid }) => pid)).toEqual([nativeApp.process().pid]);
+  expect(rows.filter((row) => row.packagedRootExecutable).map(({ pid }) => pid)).toEqual([mainProcessId]);
   expect(rows.filter((row) => row.forbiddenProductArgument || row.forbiddenEnvironmentVariable || row.developerRuntimePath)).toEqual([]);
 });
 
@@ -350,6 +352,7 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   releaseHome,
 }) => {
   const appPath = realpathSync(resolve(process.env.QDEVBOT_DESKTOP_APP_PATH!));
+  const mainProcessId = await packagedMainProcessId(nativeApp);
   const appRoot = packagedAppRoot(appPath);
   const runtimeRoot = join(packagedResourcesPath(appPath), "qdevbot-runtime");
   const artifactRoot = realpathSync(resolve(process.env.QDEVBOT_RELEASE_ARTIFACT_DIRECTORY!));
@@ -371,7 +374,7 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   const historicalProcessLeakPids = new Set<number>();
   const snapshotGeneration = async (): Promise<void> => {
     historicalBrowserCorpora.push(await browserSecurityCorpus(appWindow, qdevbotWebview));
-    for (const row of processBoundaryEvidence(nativeApp.process().pid!, appPath, capabilityRepresentations(capabilities))) {
+    for (const row of processBoundaryEvidence(mainProcessId, appPath, capabilityRepresentations(capabilities))) {
       if (row.rawCapabilityLeak) historicalProcessLeakPids.add(row.pid);
     }
   };
@@ -487,10 +490,10 @@ test("WB-BRIDGE-05 proves the live packaged capability stays absent from frames,
   expect(/Bearer\s+[A-Za-z0-9._~-]{16,}|(?:api[_-]?key|authorization|credential|capability)\s*[=:]\s*["']?[A-Za-z0-9._~+\/-]{24,}/i.test(browserText)).toBe(false);
   expect(/\/Users\/[^/\s]+\/(?:anaconda|miniforge|instrMCP)(?:\/|\b)/i.test(browserText)).toBe(false);
 
-  const rows = processBoundaryEvidence(nativeApp.process().pid!, appPath, rawCapabilityRepresentations);
+  const rows = processBoundaryEvidence(mainProcessId, appPath, rawCapabilityRepresentations);
   expect(rows.length).toBeGreaterThan(1);
   expect(rows.filter((row) => !row.currentUser).map(({ pid }) => pid)).toEqual([]);
-  expect(rows.filter((row) => row.packagedRootExecutable).map(({ pid }) => pid)).toEqual([nativeApp.process().pid]);
+  expect(rows.filter((row) => row.packagedRootExecutable).map(({ pid }) => pid)).toEqual([mainProcessId]);
   expect(rows.filter((row) => row.forbiddenProductArgument || row.forbiddenEnvironmentVariable || row.developerRuntimePath)).toEqual([]);
   expect(rows.filter((row) => row.rawCapabilityLeak).map(({ pid }) => pid), "raw capability must be absent from every packaged process command and environment").toEqual([]);
   expect([...historicalProcessLeakPids], "raw capability must be absent from process snapshots taken while every generation was live").toEqual([]);

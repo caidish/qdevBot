@@ -206,7 +206,7 @@ describe("Windows packaged release evidence helpers", () => {
     expect(survey).toContain("name: survey-windows-latest");
   });
 
-  it("keeps the local Windows L3 harness on the persistent cache root", () => {
+  it("keeps the local Windows release harness on pinned persistent inputs through L7", () => {
     const source = readFileSync(new URL("../../desktop/windows/Invoke-LocalL3.ps1", import.meta.url), "utf8");
     expect(source).toContain('foreach ($child in @("node", "npm", "pip", "playwright", "shell", "python-qcodes", "tmp", "uv", "markers"))');
     expect(source).not.toContain('SetEnv "TEMP"');
@@ -219,7 +219,25 @@ describe("Windows packaged release evidence helpers", () => {
     expect(source).toContain("new Database(':memory:')");
     expect(source).toContain("process.versions.modules");
     expect(source).toContain("Node dependencies match package-lock but not Node ABI");
+    expect(source).toContain('[ValidateSet("L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7")]');
+    expect(source).toContain('if ($LevelIndex -lt 2) { return }');
+    expect(source).toContain('if ($LevelIndex -lt 3) { return }');
+    expect(source).toContain('SetEnv "QDEVBOT_TEST_PYTHON" $venvPython');
+    expect(source).toContain('SetEnv "QDEVBOT_DESKTOP_PYTHON" $venvPython');
+    expect(source).toContain('SetEnv "QDEVBOT_DESKTOP_APP_PATH" $DesktopAppPath');
+    expect(source).toContain('SetEnv "QDEVBOT_DESKTOP_PACKAGE_MANIFEST" $DesktopPackageManifest');
+    expect(source).toContain('SetEnv "QDEVBOT_DISPOSABLE_SESSION_ATTESTATION" $DisposableSessionAttestation');
+    expect(source).toContain('if ($LevelIndex -ge 7) { SetEnv "QDEVBOT_PAID_E2E" "1" }');
     expect(source).not.toContain("Repo pins Node $pinned; observed");
+  });
+
+  it("attests the real packaged main process instead of Playwright's Windows shell wrapper", () => {
+    const source = readFileSync(new URL("../desktop-release/security/package-boundaries.spec.ts", import.meta.url), "utf8");
+    expect(source).toContain("packagedMainProcessId");
+    expect(source).toContain("await packagedMainProcessId(nativeApp)");
+    expect(source).not.toContain("processBoundaryEvidence(nativeApp.process().pid");
+    expect(source).toContain('(?:"--inspect=0"|--inspect=0)(?=\\s|$)');
+    expect(source).toContain('(?:"--remote-debugging-port=0"|--remote-debugging-port=0)(?=\\s|$)');
   });
 
   it("keeps local Authenticode setup script-based and password-free", () => {

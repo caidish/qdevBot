@@ -2,7 +2,11 @@
 [CmdletBinding()]
 param(
   [string]$CacheRoot = "D:\qdevbot-cache",
-  [ValidateSet("L0", "L1", "L2", "L3")][string]$Level = "L3",
+  [ValidateSet("L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7")][string]$Level = "L3",
+  [string]$ShellCacheRoot = "",
+  [string]$DesktopAppPath = "",
+  [string]$DesktopPackageManifest = "",
+  [string]$DisposableSessionAttestation = "",
   [switch]$PrepareOnly,
   [switch]$RefreshNodeModules,
   [switch]$RefreshPython,
@@ -179,6 +183,8 @@ if (@("AMD64", "X64") -notcontains $arch) { throw "This script supports native W
 $RepoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $CacheRoot = [System.IO.Path]::GetFullPath($CacheRoot)
 $Level = $Level.ToUpperInvariant()
+$ReleaseLevels = @("L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7")
+$LevelIndex = [Array]::IndexOf($ReleaseLevels, $Level)
 Set-Location $RepoRoot
 
 Step "Initialize D: cache root" {
@@ -196,7 +202,11 @@ Step "Initialize D: cache root" {
   SetEnv "npm_config_fetch_timeout" "300000"
   SetEnv "PIP_CACHE_DIR" (Join-Path $CacheRoot "pip")
   SetEnv "PLAYWRIGHT_BROWSERS_PATH" (Join-Path $CacheRoot "playwright")
-  SetEnv "QDEVBOT_SHELL_CACHE" (Join-Path $CacheRoot "shell")
+  if (-not $ShellCacheRoot) { $ShellCacheRoot = $env:QDEVBOT_SHELL_CACHE }
+  if (-not $ShellCacheRoot) { $ShellCacheRoot = Join-Path $CacheRoot "shell" }
+  $ShellCacheRoot = [System.IO.Path]::GetFullPath($ShellCacheRoot)
+  New-Item -ItemType Directory -Force -Path $ShellCacheRoot | Out-Null
+  SetEnv "QDEVBOT_SHELL_CACHE" $ShellCacheRoot
   SetEnv "UV_CACHE_DIR" (Join-Path $CacheRoot "uv")
 }
 
@@ -283,9 +293,10 @@ Step "Install or reuse Playwright Chromium" {
   }
 }
 
-Step "Prepare or reuse compiled Code OSS L3 host" {
-  if ($Level -ne "L3") { return }
+Step "Prepare or reuse release sources" {
+  if ($LevelIndex -lt 2) { return }
   Run $npm @("run", "desktop:prepare")
+  if ($LevelIndex -lt 3) { return }
   $compiledOk = $false
   if (-not $ForceCodeOssBuild) { $compiledOk = RunOk $node @("desktop/shell/attest-compiled.mjs") }
   if ($SkipCodeOssBuild -and -not $compiledOk) { throw "-SkipCodeOssBuild was set, but compiled Code OSS outputs are missing or stale." }
@@ -295,9 +306,36 @@ Step "Prepare or reuse compiled Code OSS L3 host" {
   Run $npm @("run", "desktop:attest-compiled")
 }
 
+if ($LevelIndex -ge 4) {
+  if (-not $DesktopAppPath) { $DesktopAppPath = $env:QDEVBOT_DESKTOP_APP_PATH }
+  if (-not $DesktopPackageManifest) { $DesktopPackageManifest = $env:QDEVBOT_DESKTOP_PACKAGE_MANIFEST }
+  if (-not $DisposableSessionAttestation) { $DisposableSessionAttestation = $env:QDEVBOT_DISPOSABLE_SESSION_ATTESTATION }
+  if (-not $DesktopAppPath -or -not $DesktopPackageManifest) {
+    if (-not $env:LOCALAPPDATA) { throw "LOCALAPPDATA is required to locate the installed QDevBot package." }
+    $installRoot = Join-Path $env:LOCALAPPDATA "Programs\QDevBot Desktop"
+    if (-not $DesktopAppPath) { $DesktopAppPath = Join-Path $installRoot "VSCode-win32-x64" }
+    if (-not $DesktopPackageManifest) { $DesktopPackageManifest = Join-Path $installRoot "PACKAGE-windows-x64.json" }
+  }
+  if (-not $DisposableSessionAttestation) {
+    if (-not $env:USERPROFILE) { throw "USERPROFILE is required to locate disposable-session evidence." }
+    $DisposableSessionAttestation = Join-Path $env:USERPROFILE ".qdevbot-disposable-session.json"
+  }
+  $DesktopAppPath = [System.IO.Path]::GetFullPath($DesktopAppPath)
+  $DesktopPackageManifest = [System.IO.Path]::GetFullPath($DesktopPackageManifest)
+  $DisposableSessionAttestation = [System.IO.Path]::GetFullPath($DisposableSessionAttestation)
+  if (-not (Test-Path -LiteralPath $DesktopAppPath -PathType Container)) { throw "Installed QDevBot app is missing: $DesktopAppPath" }
+  if (-not (Test-Path -LiteralPath $DesktopPackageManifest -PathType Leaf)) { throw "Installed package manifest is missing: $DesktopPackageManifest" }
+  if (-not (Test-Path -LiteralPath $DisposableSessionAttestation -PathType Leaf)) { throw "Disposable-session attestation is missing: $DisposableSessionAttestation" }
+  SetEnv "QDEVBOT_DESKTOP_APP_PATH" $DesktopAppPath
+  SetEnv "QDEVBOT_DESKTOP_PACKAGE_MANIFEST" $DesktopPackageManifest
+  SetEnv "QDEVBOT_DISPOSABLE_SESSION_ATTESTATION" $DisposableSessionAttestation
+}
+
+if ($LevelIndex -ge 7) { SetEnv "QDEVBOT_PAID_E2E" "1" }
+
 if ($PrepareOnly) {
   Write-Host ""
-  Write-Host "Local Windows L3 prerequisites are ready. Release gate was not executed because -PrepareOnly was set."
+  Write-Host "Local Windows release prerequisites are ready. Release gate was not executed because -PrepareOnly was set."
   exit 0
 }
 

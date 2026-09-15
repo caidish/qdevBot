@@ -1,6 +1,6 @@
-# Windows Local L3 Cache
+# Windows Local Release Gate
 
-Use `Invoke-LocalL3.ps1` on a native Windows x64 machine to keep the slow L0-L3 prerequisites on a persistent drive, normally `D:\qdevbot-cache`.
+Use `Invoke-LocalL3.ps1` on a native Windows x64 machine to run L0-L7 with the pinned Node.js, Python/QCoDeS, Playwright, and Code OSS prerequisites. Slow inputs stay on a persistent drive, normally `D:\qdevbot-cache`.
 
 Recommended layout:
 
@@ -67,6 +67,10 @@ Useful options:
 # Populate caches without running the release gate.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\windows\Invoke-LocalL3.ps1 -PrepareOnly
 
+# Run the installed package through L6 or the real-model L7 gate.
+powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\windows\Invoke-LocalL3.ps1 -Level L6 -ShellCacheRoot D:\qdb-cache
+powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\windows\Invoke-LocalL3.ps1 -Level L7 -ShellCacheRoot D:\qdb-cache
+
 # Use a different persistent cache root.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\windows\Invoke-LocalL3.ps1 -CacheRoot E:\qdevbot-cache
 
@@ -85,6 +89,8 @@ The script sets these variables for the current process and its child commands:
 - `UV_CACHE_DIR`
 - `QDEVBOT_TEST_PYTHON`
 - `QDEVBOT_DESKTOP_PYTHON`
+
+For L4-L7 it also uses the installer-owned app, adjacent package manifest, and current user's disposable-session attestation by default. Override them with `-DesktopAppPath`, `-DesktopPackageManifest`, and `-DisposableSessionAttestation` when testing a different installed package. L7 is an explicit paid-test opt-in and still requires `OPENAI_BASE_URL` and `OPENAI_API_KEY` in the environment or repository `.env`.
 
 Prerequisites that are still machine-level:
 
