@@ -240,6 +240,15 @@ describe("Windows packaged release evidence helpers", () => {
     expect(source).toContain('(?:"--remote-debugging-port=0"|--remote-debugging-port=0)(?=\\s|$)');
   });
 
+  it("distinguishes an exited Windows supervisor from a live ownership ambiguity", () => {
+    const source = readFileSync(new URL("../desktop-release/support/native-app.ts", import.meta.url), "utf8");
+    expect(source).toContain("Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop");
+    expect(source).toContain('Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue');
+    expect(source).toContain("if (-not $remaining) { exit 3 }");
+    expect(source).toContain("if ((error as { status?: unknown }).status === 3) return null");
+    expect(source).toContain("if ($remaining) { [pscustomobject]@{ pid = $pidValue; owned = $false");
+  });
+
   it("keeps local Authenticode setup script-based and password-free", () => {
     const manifest = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as {
       scripts: Record<string, string>;

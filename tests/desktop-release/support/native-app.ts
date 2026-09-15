@@ -204,7 +204,12 @@ function attestedProcess(pid: number): AttestedProcess | null {
       // Compare SIDs, not names. A SID is ASCII and locale-independent, and it
       // is the identity Windows actually authorises against; domain\\user is a
       // display form that varies with language and can be ambiguous.
-      "$sid = (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid",
+      "try { $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction Stop } catch {",
+      `  $remaining = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue`,
+      "  if (-not $remaining) { exit 3 }",
+      "  throw",
+      "}",
+      "$sid = $owner.Sid",
       "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
       "[pscustomobject]@{ owned = ($sid -eq $me); command = $p.CommandLine; executable = $p.ExecutablePath } | ConvertTo-Json -Compress",
     ].join("; ");
@@ -215,8 +220,12 @@ function attestedProcess(pid: number): AttestedProcess | null {
         ["-NoProfile", "-NonInteractive", "-Command", script],
         { encoding: "utf8" },
       );
-    } catch {
-      return null;
+    } catch (error) {
+      // A supervisor may exit between the process lookup and GetOwnerSid. Only
+      // that exact, rechecked condition means there is nothing left to clean;
+      // every live-but-unattested process remains a hard failure.
+      if ((error as { status?: unknown }).status === 3) return null;
+      throw new Error(`Could not attest Desktop supervisor process ${pid}`);
     }
     const reported = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)!);
     return {
@@ -247,8 +256,14 @@ function attestedPackagedWindowsProcesses(expectedApplicationPath: string): Arra
     "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='QDevBot Desktop.exe'\" -ErrorAction Stop | ForEach-Object {",
     "  if ($_.ExecutablePath -and [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($_.ExecutablePath), $expected)) {",
-    "    $sid = (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid",
-    "    [pscustomobject]@{ pid = [int]$_.ProcessId; owned = ($sid -eq $me); command = $_.CommandLine; executable = $_.ExecutablePath }",
+    "    $pidValue = [int]$_.ProcessId",
+    "    $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue",
+    "    if ($owner) {",
+    "      [pscustomobject]@{ pid = $pidValue; owned = ($owner.Sid -eq $me); command = $_.CommandLine; executable = $_.ExecutablePath }",
+    "    } else {",
+    "      $remaining = Get-CimInstance Win32_Process -Filter (\"ProcessId=\" + $pidValue) -ErrorAction SilentlyContinue",
+    "      if ($remaining) { [pscustomobject]@{ pid = $pidValue; owned = $false; command = $_.CommandLine; executable = $_.ExecutablePath } }",
+    "    }",
     "  }",
     "})",
     "ConvertTo-Json -InputObject $rows -Compress",
