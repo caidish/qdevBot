@@ -216,7 +216,7 @@ function tutorialFixture(): TutorialFixture {
           const driver: DesktopRuntimeDriver = {
             getRuntimeIdentity: () => ({
               interpreter: "/managed/python",
-              dependencies: ["instrmcp==2.4.3", "qcodes==0.56.0"],
+              dependencies: ["instrmcp==2.4.4", "qcodes==0.56.0"],
               endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
             }),
             startProjectServer: vi.fn(async () => ({ url: "http://127.0.0.1:9999/lab" })),

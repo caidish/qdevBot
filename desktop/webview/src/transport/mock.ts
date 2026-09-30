@@ -368,7 +368,7 @@ export class MockTransport implements DesktopTransport {
       pythonPath: "/Users/scientist/miniforge3/envs/instrMCPdev/bin/python",
       selected: false,
       status: "ready",
-      versions: { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.3" },
+      versions: { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.4" },
       issues: [],
     },
     {

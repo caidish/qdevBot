@@ -30,7 +30,7 @@ export function fixtureManagedRuntime(state: DesktopManagedRuntimeSummary["state
     manifestHash: state === "ready" || state === "update-available" ? "sha256:runtime-manifest-9f2c" : undefined,
     versions:
       state === "ready" || state === "update-available"
-        ? { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.3", jupyterlab: "4.2.5" }
+        ? { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.4", jupyterlab: "4.2.5" }
         : {},
     issues:
       state === "invalid"
@@ -346,7 +346,7 @@ export function fixtureStationHealth(): DesktopStationHealth {
         status: "healthy",
         readings: { field_T: 0, vti_K: 4.21 },
         limits: { "field_T.min": -1.5, "field_T.max": 1.5 },
-        driver: { type: "instrmcp.drivers.VIMapper", version: "2.4.3", revision: "sha256:vi-mapper-driver" },
+        driver: { type: "instrmcp.drivers.VIMapper", version: "2.4.4", revision: "sha256:vi-mapper-driver" },
         logs: [{ occurredAt: "2026-07-28T09:42:00.000Z", level: "info", message: "Fresh Station health readbacks verified." }],
       },
       {
@@ -427,7 +427,7 @@ export function fixtureConfig(): DesktopResponsePayloads["config.get"] {
       pythonPath: "/Users/scientist/.qdevbot/runtime/py311/bin/python",
       selected: true,
       status: "ready",
-      versions: { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.3" },
+      versions: { python: "3.11.9", qcodes: "0.56.0", instrmcp: "2.4.4" },
       issues: [],
     },
   };

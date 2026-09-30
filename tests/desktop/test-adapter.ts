@@ -333,7 +333,7 @@ function setup(options: {
         sha256: createHash("sha256").update(driverSource).digest("hex"),
       }],
       interpreter: "/managed/python",
-      dependencies: ["instrmcp==2.4.3", "qcodes==0.56.0"],
+      dependencies: ["instrmcp==2.4.4", "qcodes==0.56.0"],
       endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
       createdAt: "2026-07-30T00:00:00.000Z",
       executionTrustStatus: "bundled-pinned",
@@ -383,7 +383,7 @@ function setup(options: {
   const runtimeDriver: DesktopRuntimeDriver = {
     getRuntimeIdentity: () => ({
       interpreter: "/managed/python",
-      dependencies: ["instrmcp==2.4.3", "qcodes==0.56.0"],
+      dependencies: ["instrmcp==2.4.4", "qcodes==0.56.0"],
       endpoint: { url: "http://127.0.0.1:8123/mcp", transport: "http", local: true },
     }),
     startProjectServer: vi.fn(async () => ({ url: "http://127.0.0.1:9999/lab" })),

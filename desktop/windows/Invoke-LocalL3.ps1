@@ -264,13 +264,17 @@ Step "Install or reuse Python/QCoDeS environment" {
   Run $venvPython @("-c", "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 'Python 3.12 is required')")
 
   $constraints = Join-Path $RepoRoot "desktop\runtime\managed-runtime.constraints.txt"
-  $packages = "instrmcp==2.4.3`njupyterlab==4.6.2`nqcodes==0.56.0`nqmeasure==1.2.7`nruamel-yaml==0.19.1`n"
+  $runtimeLock = Get-Content -LiteralPath (Join-Path $RepoRoot "desktop\runtime\managed-runtime.win32-x64.lock.json") -Raw | ConvertFrom-Json
+  $instrmcpRevision = $runtimeLock.sources.instrmcp.revision
+  if ($instrmcpRevision -notmatch '^[a-f0-9]{40}$') { throw "Managed runtime instrMCP revision is invalid: $instrmcpRevision" }
+  $instrmcpRequirement = "instrmcp @ git+https://github.com/AndrewWayne/instrMCP.git@$instrmcpRevision"
+  $packages = "$instrmcpRequirement`njupyterlab==4.6.2`nqcodes==0.56.0`nqmeasure==1.2.7`nruamel-yaml==0.19.1`n"
   $key = HashText ((HashFile $constraints) + "`n" + $packages)
   $marker = Join-Path $CacheRoot "markers\l3-python.sha256"
   if (-not $RefreshPython -and ((Marker $marker) -eq $key) -and (TestL3Python $venvPython)) {
     Write-Host "Python/QCoDeS environment is already usable: $venvPython"
   } else {
-    Run $venvPython @("-m", "pip", "install", "--disable-pip-version-check", "-c", $constraints, "instrmcp==2.4.3", "jupyterlab==4.6.2", "qcodes==0.56.0", "qmeasure==1.2.7", "ruamel-yaml==0.19.1")
+    Run $venvPython @("-m", "pip", "install", "--disable-pip-version-check", "-c", $constraints, $instrmcpRequirement, "jupyterlab==4.6.2", "qcodes==0.56.0", "qmeasure==1.2.7", "ruamel-yaml==0.19.1")
     Run $venvPython @("-m", "pip", "check")
     if (-not (TestL3Python $venvPython)) { throw "The real QCoDeS import probe failed after install." }
     PutMarker $marker $key

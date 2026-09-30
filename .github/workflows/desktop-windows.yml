@@ -63,9 +63,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          instrmcp_revision=$(node -p "require('./desktop/runtime/managed-runtime.win32-x64.lock.json').sources.instrmcp.revision")
           python -m pip install --disable-pip-version-check \
             -c desktop/runtime/managed-runtime.constraints.txt \
-            instrmcp==2.4.3 jupyterlab==4.6.2 qcodes==0.56.0 \
+            "instrmcp @ git+https://github.com/AndrewWayne/instrMCP.git@${instrmcp_revision}" jupyterlab==4.6.2 qcodes==0.56.0 \
             qmeasure==1.2.7 ruamel-yaml==0.19.1
           python_path=$(python -c 'import sys; print(sys.executable)')
           echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
@@ -247,9 +248,10 @@ jobs:
       - name: Prepare survey Python
         shell: bash
         run: |
+          instrmcp_revision=$(node -p "require('./desktop/runtime/managed-runtime.win32-x64.lock.json').sources.instrmcp.revision")
           python -m pip install --disable-pip-version-check \
             -c desktop/runtime/managed-runtime.constraints.txt \
-            instrmcp==2.4.3 jupyterlab==4.6.2 qcodes==0.56.0 \
+            "instrmcp @ git+https://github.com/AndrewWayne/instrMCP.git@${instrmcp_revision}" jupyterlab==4.6.2 qcodes==0.56.0 \
             qmeasure==1.2.7 ruamel-yaml==0.19.1
           python_path=$(python -c 'import sys; print(sys.executable)')
           echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
