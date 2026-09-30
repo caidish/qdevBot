@@ -4,11 +4,11 @@
   "arch": "arm64",
   "python": "3.12.12",
   "constraints": "managed-runtime.constraints.txt",
-  "constraintsSha256": "bb4b4cac9fe3915a8c8adf9dba2aa329c737ceccf1d83357f57a8e3a19993f70",
+  "constraintsSha256": "f6837ecfbe681bdc2b94e6eab085c5007159c0dc30575f82d772d84656ce38d0",
   "sources": {
     "instrmcp": {
-      "version": "2.4.3",
-      "revision": "a128d29f73f99994135a008fab7ce2fa1bc0ef8a"
+      "version": "2.4.4",
+      "revision": "cdccd7ca3dfdbda7ef75cc63225a571b7d8db21f"
     },
     "qmeasure": {
       "version": "1.2.7",

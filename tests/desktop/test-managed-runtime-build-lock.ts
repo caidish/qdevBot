@@ -29,7 +29,7 @@ function fixture(constraints: string, overrides: Record<string, unknown> = {}): 
     constraints: "constraints.txt",
     constraintsSha256: sha256(constraints),
     sources: {
-      instrmcp: { version: "2.4.3", revision: "1".repeat(40) },
+      instrmcp: { version: "2.4.4", revision: "1".repeat(40) },
       qmeasure: { version: "1.2.7", revision: "2".repeat(40) },
     },
     ...overrides,
@@ -40,7 +40,7 @@ function fixture(constraints: string, overrides: Record<string, unknown> = {}): 
 }
 
 const minimumConstraints = [
-  "instrmcp==2.4.3",
+  "instrmcp==2.4.4",
   "ipykernel==6.31.0",
   "jupyterlab==4.6.2",
   "qcodes==0.56.0",
@@ -62,13 +62,13 @@ describe("managed runtime build lock", () => {
       arch: "arm64",
       python: "3.12.12",
       sources: {
-        instrmcp: { version: "2.4.3", revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
+        instrmcp: { version: "2.4.4", revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
         qmeasure: { version: "1.2.7", revision: expect.stringMatching(/^[a-f0-9]{40}$/) },
       },
     });
     expect(result.constraints.size).toBeGreaterThan(100);
     expect(result.constraints.get("qcodes")).toBe("0.56.0");
-    expect(result.constraints.get("instrmcp")).toBe("2.4.3");
+    expect(result.constraints.get("instrmcp")).toBe("2.4.4");
     expect(result.constraints.get("qmeasure")).toBe("1.2.7");
     // Riverbank ships macOS wheels past 5.15.2; Windows does not. Both hosts
     // must keep resolving their own pin from the one shared constraint file.
@@ -112,7 +112,7 @@ describe("managed runtime build lock", () => {
 
   it("resolves one version per platform when a distribution is pinned per platform", () => {
     const constraints = [
-      "instrmcp==2.4.3",
+      "instrmcp==2.4.4",
       "ipykernel==6.31.0",
       "jupyterlab==4.6.2",
       "pywin32==311; sys_platform == \"win32\"",
@@ -135,7 +135,7 @@ describe("managed runtime build lock", () => {
     ["two markers that both cover one platform", "split==2.0; sys_platform == \"darwin\"\nsplit==1.0; sys_platform != \"win32\""],
   ])("rejects %s", (_label, splitPins) => {
     const constraints = [
-      "instrmcp==2.4.3",
+      "instrmcp==2.4.4",
       "ipykernel==6.31.0",
       "jupyterlab==4.6.2",
       "qcodes==0.56.0",
