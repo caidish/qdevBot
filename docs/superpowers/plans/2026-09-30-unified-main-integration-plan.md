@@ -1,0 +1,315 @@
+# qdevBot 统一 main 施工计划
+
+- 起草：2026-09-30
+- 状态：项目经理已裁定（第 2 节），instrMCP 过渡方案已定。开工前置检查见第 3a 节。开工的唯一闸门是项目经理批准建整合分支（涉及分支操作）。当前进度和下一步见第 9 节。
+- 配套文档：
+  - 待拍板条目台账：`2026-09-30-unified-main-decision-ledger.md`
+  - 冲突逐处分类：`2026-09-30-unified-main-conflicts-A-src-desktop.md`、`2026-09-30-unified-main-conflicts-B-shell-pr68-main.md`
+  - instrMCP 依赖现状：`docs/reports/2026-09-30-instrmcp-dependency-audit.md`
+- 本计划经过一轮独立评审，结论是有条件通过，15 条修改意见已并入。
+
+## 1. 目标与完成定义
+
+下一阶段的修补与开发都从同一个 main 结点开始。满足以下五条，才算这个结点成立：
+
+1. main 包含全部仍在推进的代码线：Desktop（macOS）、Desktop 的 Windows 移植、main 自 07-05 以来的修复（#62）。
+2. 全仓库只有一套工具链事实：一个 Pi SDK 版本、一个 Node 口径、一个 instrMCP pin。过渡期这个 pin 是 Shenhao fork 上的 `cdccd7c`（见第 2 节）；待拿到 instrMCP 上游管理权限后，再迁到 `caidish/instrMCP` 上，跟踪在 issue #69。
+3. 只有一份活的待办清单：GitHub issues。已知缺陷全部登记为 issue，可以暂不修复，但不能只写在某条分支的 TODO 里。
+4. 门禁有明确的执行位置，证据附在 PR 上：
+   - 核心 CLI 测试、Windows 源码门禁：在本机 Windows 上用仓库自带的本地门禁脚本跑。
+   - macOS 门禁：由项目经理与 Shenhao Miao 在各自的 Mac 上跑。
+   - Actions CI 不作为施工期间的验证手段（见第 2 节"CI 计费"一行）。
+5. 除 main 外，不再有长期存活的产品线分支；旧分支的末端以 tag 形式保留。
+
+本轮不修复各条线已知的产品缺陷，包括 Windows 安装包 L4–L7、Desktop 的 LONG-03、#64–#67。例外是第 6 节列出的 10 处合并隐患：它们是合并本身造成的，本轮全部修复。
+
+## 2. 项目经理裁定（2026-09-30）
+
+| 事项 | 裁定 |
+|---|---|
+| main 与 Desktop | main 承载 Desktop |
+| CLI/benchmark 原生 Windows | 方向继续，放到统一结点之后，以 issue 跟踪 |
+| 已合并或已废弃的 9 个分支 | 已删除（恢复方法见 `.opencode/artifacts/branch-survey/deleted-branches-2026-09-30.tsv`，本机私有） |
+| 冲突解决方式 | 方案 b：施工代理处理机械部分；P 类与 S 类由施工代理逐条解释，项目经理拍板（台账） |
+| 10 处合并隐患 | 全部修复，不以"做不到"收场 |
+| macOS 验证 | 项目经理和 Shenhao Miao 都有 Mac，两边同步 |
+| 分支保护 | 不设保护规则。凡是创建、推送、删除分支，都先问项目经理 |
+| 产品范围 | Windows x64 正式纳入产品范围 |
+| 唯一待办清单 | GitHub issues |
+| 本机开发时的 Docker E2E 冒烟 | 模型 `deepseek-flash`，密钥只从系统环境变量 `DEEPSEEK_API_KEY` 读取 |
+| instrMCP pin（第二轮，同日） | 过渡期统一使用 Shenhao fork 的 `cdccd7c`（`AndrewWayne/instrMCP` 分支 `codex/qdevbot-kernel-ready-timeout`）。feiniao fork 上的 `a128d29` 暂不处理。项目经理拿到 `caidish/instrMCP` 管理权限后，自己把两边的功能合进上游，再做最终合并与兼容。待补、待修的功能全部记在 GitHub issue 里：issue #69 |
+| evolve 分支 | 暂不删除 |
+| CI 的 instrMCP 来源（第三轮，同日） | 改 CI：测试 Python 从 fork 安装 `cdccd7c`。拿到上游管理权限后，CI 改用上游（记在 issue #69） |
+| 施工位置 | 在整合分支 `integration/unified-main` 上施工，main 保持在 8af81d3，直到步骤 5 才动。建分支与推送都要先经项目经理批准。建分支已于 09-30 批准 |
+| CI 计费（第四轮，同日） | 施工期间不消耗 Actions 分钟。Windows 线的 workflow 本来就是按这个意图设计的：push 只在 `codex/qdevbot-desktop-windows` 上触发，另外只有指向 `codex/qdevbot-desktop-windows`、`qdevbot-desktop`、`main` 的 PR 和手动 dispatch 会触发。所以推送 `integration/unified-main` 本身不触发 CI；施工期间不开 PR，验证用本地门禁 `desktop/windows/Invoke-LocalL3.ps1`。步骤 5 开 PR 到 main 时会自动跑一次，是否接受这一次待项目经理定 |
+
+DeepSeek 实测结果：API 接受 `deepseek-flash` 和 `deepseek-v4-pro` 两个名字；`deepseek-v4.1-flash` 返回 400。
+
+## 3. 冻结基线
+
+整合期间，下列分支不再接受推送。执行前需要通知 Shenhao Miao、feiniao0071、harleyru。
+
+| 分支 | 冻结 SHA | 日期 |
+|---|---|---|
+| main | 8af81d35e36f24be69b7f1db1f12d87258a0742e | 07-10 |
+| qdevbot-desktop | c26bf24ff7aaee73922099a03ec094bc546542c5 | 09-04 |
+| codex/qdevbot-desktop-windows | a9a488643815ad4ef0a0f1f268b68009ecafaf84 | 08-23（是下一行的祖先） |
+| codex/windows-release-hardening | 006b0a47420c2304a64a5ce3721dab80b3f415f7 | 09-16 |
+| review/qdevbot-main-instrmcp-20260827（PR #68） | 549b5f319c6d6ec2d3e0b056ff67f86ccd963a4f | 08-27 |
+| Windows_Release | 3468bfa755a3932875871534b8d16faaab2edaab | 06-10 |
+
+测试基线：合并前后按测试 ID 做集合比较，不比较数量。
+
+- **Windows（已取得）**：CI run 35001815862（09-15），跑在 006b0a4 上。strict L3 的 11 个套件全部通过；survey 共 1490 个测试，1458 通过、0 失败、32 pending。
+- **macOS（待测）**：照 `2026-09-30-unified-main-macos-baseline-runbook.md` 在 c26bf24 上执行，把 zip 回传。执行人是项目经理或 Shenhao Miao。
+
+## 3a. 开工前置检查（2026-09-30）
+
+**已具备**
+- 本机账号对 qdevBot 有写权限，可以推分支、开 PR。
+- 两条主线从上次盘点后没有新提交，冻结 SHA 仍是最新。
+- Windows 本机工具链齐全：Node 24.16（package.json 要求 ≥22.19，满足；打包脚本自己会用 `npx node@20.18.0`）、VS 2022 C++ 工具、uv、Docker 29.4、gh；C 盘剩余 192 GB，D 盘剩余 308 GB。
+- instrMCP 的 `cdccd7c` 用 `caidish/instrMCP` 的 URL 按 SHA 也能 fetch 到，CI 里的"revision 是否存在"检查不会被卡。
+- 两个 fork 的 `save_active_notebook` 协议相同，Windows 侧的调用代码可以直接沿用。
+- managed runtime 的 constraints 已经把版本钉死为 `fastmcp==3.4.5`、`mcp==1.29.0`，所以 `cdccd7c` 缺上游 `fastmcp<4` 上限这件事不影响 Desktop（已记在 issue #69）。
+
+**Pi SDK 的来源（09-30 核实）**
+- qdevBot 从第一个脚手架提交 `c74378e`（02-11）起，就是把 Pi 当作 npm 依赖来用。git 历史里从来没有出现过复制进来的 Pi 源码。如果"复制源码"这件事确实发生过，那是在本仓库之外。
+- `@mariozechner/pi-*` 是 `badlogic/pi-mono` 发布的包，npm 上已整体标记为 deprecated，提示改用 `@earendil-works/pi-coding-agent`。新包来自 `earendil-works/pi`，截至 09-30 最新版本是 0.99.2。
+- 各线使用的版本：
+  - main 与 Windows 线：旧包 0.69；
+  - PR #68：新包 0.74；
+  - Desktop：新包 0.84.4，精确锁定，08-28 发布。
+- 统一后的 main 用 0.84.4。升级到更新版本不在本轮范围内。
+- 嵌入方式：qdevBot 是一个把 SDK 当库来用的应用，不是 Pi 的插件。
+  - `src/agent.ts` 自己构造 `Agent` 和 `AgentSession`，绕开了 `createAgentSession()`。
+  - qdevBot 的能力都以 `customTools` 的形式注入。
+  - Desktop 线把 Pi 的项目本地扩展发现关掉了（`noExtensions: true`），因为扩展是可执行代码。
+  - 所以 Pi 的插件或扩展机制，qdevBot 自身没有用到。
+
+**施工中必须处理、不阻塞开工（全部由施工代理完成）**
+
+| 事项 | 处理 |
+|---|---|
+| CI 测的 instrMCP 与产品不一致：CI 从 PyPI 装 2.4.3。合并后 constraints 会写 2.4.4，CI 安装会直接冲突 | 改 `desktop-windows.yml`，改成从 fork 安装 `cdccd7c` |
+| Node 口径：Pi 0.84.4 要求 Node ≥22.19，CI 用 `.nvmrc`（20.19.0） | 整合分支的第一个功能提交只把 `.nvmrc` 改成 22.19.0，先跑一次 CI，得到"Node 22 下的 Windows 基线"，然后再合入 Desktop。这样 Node 升级和 Desktop 合并两个变量分开验证。打包继续用 `npx node@20.18.0`（Electron 32 自带的是 Node 20） |
+| DeepSeek 冒烟：qdevBot 的 `model.json` 只接受写死的 `apiKey`，不能从环境变量读 | 新增 provider 配置字段 `apiKeyEnv`（设计沿用 PR #68 的 `resolveProviderApiKey`），单独一个提交。#68 rebase 时去掉它自己那份重复实现。密钥不落任何文件。注意 `src/agent.ts` 里的两处"取第一个配置的 key"回退：`firstKey` 和 `configApiKeyResolver`。这两处也必须能解析 `apiKeyEnv`，否则会出现配置了却取不到 key 的情况 |
+| Docker 冒烟需要 `qdevbench-sidecar-base:latest` 镜像，本机没有。本机 `D:\qdevbench` 是 BB-84C 的 fork，比上游 caidish/qdevbench 落后 9 个提交 | 在 `.opencode/artifacts/` 下全新 clone 上游 caidish/qdevbench，从里面构建镜像。你的 `D:\qdevbench` 不动 |
+| macOS 基线 | 照 `2026-09-30-unified-main-macos-baseline-runbook.md` 执行，需要项目经理或 Shenhao 在 Mac 上跑 |
+
+**需要项目经理配合的时间点**
+- Windows 打包冒烟：自托管的 Windows GUI runner 看不到可用记录。打包 workflow 唯一一次运行是 09-09，失败；09-16 手动触发的那次排队后被取消。所以 Windows 的打包、启动、Tutorial 启停只能在本机跑，会在你的桌面上弹出 QDevBot Desktop 窗口。到那一步时先约时间。
+- Actions 费用：施工期间不开 PR，推送整合分支不触发 CI（见第 2 节）。参考数字：一次完整的 PR 触发会跑 Windows strict（约 92 分钟）、Windows survey（约 50 分钟）和 Ubuntu（约 1.5 分钟）。私有仓库的 Windows 分钟按 2 倍计费，合计约 285 计费分钟，记在仓库所有者 caidish 的账上。
+- 本机门禁 `desktop/windows/Invoke-LocalL3.ps1`：
+  - 缓存根目录用参数 `-CacheRoot` 指到 `.opencode/artifacts/win-local-gate-cache`，不用默认的 `D:\qdevbot-cache`。
+  - L3 里的 `codeoss-fixture` 会启动 Code OSS 的 Electron 窗口，会占用项目经理的桌面，所以每次跑 L3 都要先约时间。L0–L2 不弹窗，可以随时跑。
+  - 这个脚本和 CI 一样，从 PyPI 装 `instrmcp==2.4.3`（第 267、273 行）。步骤 0 要一起改成从 fork 安装。
+
+## 4. 施工顺序
+
+```
+步骤0  instrMCP 统一 pin 到 fork cdccd7c（I1 已裁定；lock 与 CI 同时修改）
+步骤1  建 integration/unified-main（以 Windows 线为底）并推送，不开 PR             [已批准]
+步骤2  merge qdevbot-desktop：施工代理处理机械部分 -> 台账逐条送审 -> 按裁定施工 -> 修 10 处隐患
+步骤3  merge main（#62）
+步骤4  验收
+步骤5  用 merge commit 合入 main，打 tag unified-main-v0                             [先问]
+步骤6  PR #68 在新 main 上重做
+步骤7  待办迁到 GitHub issues，关闭 #63，旧线分支转 tag 后删除                         [先问]
+```
+
+以 Windows 线为底的理由：两个方向产生的冲突集合相同，但这个方向下，合并提交相对第一父提交只多出 Desktop 的 33 个提交和冲突解法，要审的内容最少。
+
+以下做法不采用：
+- 先合 #68：会把旧 API 回退带进 main。
+- cherry-pick：同一区域的冲突要反复解。
+- squash：会抹掉约 730 个提交的历史。
+
+提交形状：
+- 合并提交只放冲突解法；
+- 每个台账裁定单独一个提交；
+- 每处隐患修复单独一个提交；
+- 审阅时用 `git show --remerge-diff`。
+
+### 步骤 0：instrMCP 统一 pin
+
+现状与推荐见 `docs/reports/2026-09-30-instrmcp-dependency-audit.md`。摘要：
+
+- Desktop 线钉在 Shenhao 个人 fork 上的一串 qdevBot 专用修复（cdccd7c）。
+- Windows 线在 08-19 误判这些提交"不存在"，退回 v2.4.3，再补了 1 个自己的提交（a128d29）。之后在 qdevBot 这一侧写了补偿代码。
+- 项目经理裁定（09-30）：过渡期统一用 Shenhao fork 的 `cdccd7c`；上游合并由项目经理拿到 instrMCP 管理权限后自己做，跟踪在 issue #69。
+
+施工内容（过渡期）：
+1. qdevBot 的 macOS 与 win32 两份 lock 都钉 `cdccd7c`（2.4.4），重新计算 `constraintsSha256`。
+2. CI 的测试 Python 当前是从 PyPI 装 `instrmcp==2.4.3`，要改成从 fork 安装 `cdccd7c`。PyPI 上的 2.4.4 是上游 `841f2e0`，不含 fork 功能，所以不能用。
+   - CI 里"revision 是否存在"这一项检查，查的是 `caidish/instrMCP` 下的 commit API。已实测 `cdccd7c` 能通过 fork 网络查到，这一项不用改。
+3. Windows 线在 qdevBot 这一侧写的补偿代码，按台账 I2 的裁定处理。换成 fork pin 之后，Windows 那段自己发布前端证明的代码可能和 instrMCP 原生的实现重复，这一点要在 Windows 的 real-runtime 测试里看清楚。
+4. 最终迁回上游不阻塞统一结点，跟踪在 issue #69。
+
+### 步骤 1：建整合分支
+
+从 `codex/windows-release-hardening` 建出 `integration/unified-main`。它已经包含 `codex/qdevbot-desktop-windows` 和 PR #63 的全部内容。
+
+施工期间不开 PR：`desktop-windows.yml` 的 pull_request 触发包含 main，一开 PR 就会计费。审阅按提交进行，用分支比较页查看：`https://github.com/caidish/qdevBot/compare/main...integration/unified-main`。
+
+合并 Desktop 之前先落两个提交：
+1. 本批 docs；
+2. 把 `.nvmrc` 改为 22.19.0。
+
+改完 `.nvmrc` 后，在本机跑一次 Windows 门禁（本地脚本会使用 `.nvmrc` 里钉的 Node），得到 Node 22 下的 Windows 基线，然后再开始步骤 2。L3 会弹窗，需要先约时间；时间约不上的话，先跑 L0–L2 作为基线。
+
+### 步骤 2：合入 qdevbot-desktop
+
+冲突共 79 处：机械 24、平台结构 21、行为决定 19、测试期望 10、版本 5。另外 `package-lock.json` 有 49 处冲突，采用重新生成，不逐处合并。
+
+施工节奏：
+1. 施工代理先解 M、T、V 类，重新生成 lockfile，按补丁队列重新生成补丁 0014。P 类与 S 类暂时取 Windows 一侧并加 `TODO(ledger:<ID>)` 标记，保证分支可以编译、CI 可以跑，但不据此声称通过。
+2. 台账按主题分批解释，项目经理拍板。
+3. 每个裁定一个提交，同时去掉对应的 `TODO(ledger:...)`。
+4. 修 10 处隐患（第 6 节）。
+
+Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil-works/pi-*` 0.84.4 精确版本、`node >=22.19.0`。Windows 开发机与 CI 的 Node 需要升到 22.19 以上。
+
+### 步骤 3：合入 main（#62）
+
+2 个文件冲突。按台账 S13 处理：会话恢复只保留 Desktop 的实现，补上 #62 的 ID 前缀/路径支持；先确认 Pi 0.84 的 `SessionManager.list` 是否按 cwd 过滤，再补一条跨 cwd 恢复的测试。
+
+### 步骤 4：验收（全部在整合分支的同一个 SHA 上）
+
+1. `npm run build`、`desktop:typecheck` 通过。
+2. Windows L0–L3（本机 `Invoke-LocalL3.ps1`）：失败的测试 ID 集合不能超出基线。基线是 006b0a4 的 CI 结果，以及步骤 1 在 Node 22 下跑出的本地结果。
+3. macOS L0–L3 与 `npm test`：在两台 Mac 中至少一台上跑，失败集合不多于 c26bf24 的基线。证据附在 PR 上。
+4. 第 6 节 10 处隐患各自的检查全部通过。
+5. 打包冒烟：两个平台各做一次打包、启动、Tutorial 启停。
+6. 跨平台依赖：重新生成的 lockfile 在另一个平台跑一次 `npm ci`；`prepare.mjs` 在两个平台得到同一个 `preparedSourceSha256`。
+7. instrMCP 负向场景：端口被占用、冷启动 kernel、前端晚连接、前端 comm 断开、外部修改 notebook 后保存、只追加执行输出、`\n`/`\t` 字面量、analysis kernel 拿不到 control comm。
+8. 核心 CLI 回归：`npx vitest run`、`pytest tests/test_compat.py`，外加一次 Docker E2E 冒烟。
+   - 模型用 `deepseek-flash`，走 OpenAI 兼容接口 `https://api.deepseek.com`。
+   - 现在的 `docker/agent/entrypoint.sh` 只接受 `ANTHROPIC_API_KEY` 或挂载的 `model.json`，所以冒烟要通过主机 `model.json` 配置一个 DeepSeek provider，密钥在运行时从环境变量传入，不写进任何文件。
+   - benchmark 表现本轮登记为"未测"。
+
+### 步骤 5：合入 main
+
+开 PR 到 main，选 "Create a merge commit" 合入，打 `unified-main-v0` tag。此步先问项目经理。开 PR 会自动触发一次 CI（约 285 计费分钟）。是否接受这一次，由项目经理决定；如果不接受，就先从 workflow 的 pull_request 分支列表里删掉 main。
+
+### 步骤 6：PR #68 在新 main 上重做
+
+由 harleyru rebase 到新 main，只保留真正的新增内容：Station onboarding 工具、standalone 提示词与开关、`resolveProviderApiKey`、instrMCP adapter 的结构化接口，以及相关测试。台账 S14、S15 在这个 PR 里裁定。
+
+### 步骤 7：收口
+
+- 待办迁移到 GitHub issues，来源包括：`TODO.md` 顶部"Open release work"、`docs/desktop-reliability-portability-backlog.md` 的未决项、`TODO.md` 中 Windows 的 NO-GO 项、instrMCP 后续两项、"CLI/benchmark 原生 Windows"、benchmark 回归"未测"。每条 issue 注明来源位置。迁移完成后，在 `TODO.md` 与 backlog 顶部各加一行"已迁至 GitHub issues"，本轮不改动历史条目。
+- PRD 修订：Windows x64 纳入产品范围，并注明当前安装包仍为 NO-GO。
+- `AGENTS.md` 补充 Desktop 与 Windows 的结构，以及门禁命令。
+- `desktop-windows.yml` 的 push 触发改为 main。
+- PR #63 关闭，并注明内容已随整合 PR 进入 main。
+- 分支处理（先问）：`qdevbot-desktop`、`codex/qdevbot-desktop-windows`、`codex/windows-release-hardening`、`Windows_Release` 打 `archive/<名>-20260930` tag 后删除分支。
+
+## 5. evolve 分支
+
+15 个 `evolve/issue-N` 分支，都是 06-21/22 自进化流程自动建的（`qdevbot/evolve/stages/fix.py` 按这个格式命名分支并推送）。
+
+- 10 个已随 PR 合并，内容全部在 main 里：#11、#12、#13、#15、#19、#21、#23、#25、#27、#30。
+- 5 个 PR 已关闭、未合并：#14、#16、#17、#18、#24。关闭理由都写在 PR 评论里（被 #50、#37 取代，或决定不走这条路），对应的 issue 也都已关闭。
+
+项目经理裁定（09-30）：暂不删除，本轮不动。
+
+## 6. 10 处合并隐患：全部修复，每处配一个能失败的检查
+
+| # | 隐患 | 修法 | 检查 |
+|---|---|---|---|
+| 1 | `package-macos.mjs` 出现三个同名 `export function packageMacOS` | 保留一个导出，与 P12 一起重构为 `packageDesktopUnlocked` 加两个带锁的平台导出 | `node --check` 该文件；在两个平台各跑一次打包冒烟 |
+| 2 | 自动合并进 try 块的代码写死 `.VSCode-darwin-`、`vscode-darwin-*-min-ci` | 改用 `targetSlug` 推导 | Windows 打包冒烟；新增一个断言：win32 构建路径中不出现 `darwin` |
+| 3 | 构建锁在 `.cache/qdevbot-desktop-shell`，与 Windows 迁移后的缓存目录不同 | 锁放进 `shellCacheDir` | 两进程并发 prepare 的测试：第二个进程必须被锁挡住 |
+| 4 | `stage-adapter.mjs` 只认 `bin/rg` | 按平台识别 `rg.exe` | 现有 stage-adapter 测试加 win32 用例 |
+| 5 | 状态目录分裂：`qdevbotHome()` 与 `join(homedir(), ".qdevbot")` 并存 | 全部改用 `qdevbotHome()` | 用 `QDEVBOT_HOME` 指向临时目录跑一次，断言 homedir 下没有写入；另加源码扫描测试：`src/` 中不再出现 `homedir(), ".qdevbot"` |
+| 6 | `status()` 已改为 async，仍有同步调用方 | 全部调用点改为 await | 用 TypeScript 类型检查拦截"把 Promise 当 status 用"的写法；加一条调用方单测 |
+| 7 | runtime 目录：Windows 是 `runtime/r`，POSIX 是 `runtime/releases`，有代码写死 `releases` | 统一走布局 helper | managed-runtime 测试分别覆盖两种布局 |
+| 8 | instrMCP 改为动态端口，仍有代码假定 8123 | 端口一律从运行时获取 | 端口被占用的负向测试：必须换端口并连上 |
+| 9 | 冻结 Station runtime 后，控制启动路径可能仍使用当前选中的 Python | 启动路径统一走 retained runtime | 冻结后切换所选 Python，断言控制 kernel 仍用冻结的那个 |
+| 10 | supervisor 协议：客户端可能不等关闭完成，或绕过 pipe 认证 | 客户端等待 `closed`；认证放在处理器之前 | 未认证连接必须被拒；关闭后 pipe key 必须被清理 |
+
+## 7. 本轮不做：CLI 与 benchmark 在 Windows 原生运行
+
+统一结点建成后以 issue 登记：
+
+- 参考实现：`archive/Windows_Release-20260930`（06-10，38 个文件）。它基于旧 main，需要重写，不能直接合并。
+- 待裁定：Windows_Release 在没有 Git Bash 时会退回 PowerShell；统一后的 main 要求必须有 bash 兼容 shell。
+- 可复用：`src/qdevbot-home.ts` 与 Windows_Release 的 `QDEVBOT_HOME` 是同一件事。
+
+## 8. 评审修订记录
+
+采纳的修改：
+- 用冻结点上实测的测试 ID 集合作基线。
+- 增加双平台打包冒烟与跨平台依赖检查。
+- 每处隐患配一个能失败的检查。
+- instrMCP 只阻塞验收，不阻塞施工开工。
+- lock 继续钉 git SHA。
+- #62 的等价性改为"待确认 cwd 行为"。
+- 用 merge commit 合入。
+- 提前开 draft PR（后来被第 2 节"CI 计费"推翻：施工期间不开 PR）。
+- 合并提交只放冲突解法。
+- 去掉 silver benchmark 抽样。
+- 不迁移 TODO 历史条目。
+- evolve 分支登记处理。
+- 删除分支前检查有没有以它为 base 的 PR。
+
+评审曾判断 006b0a4 的 strict 门禁"很可能不是全绿"。取回 CI 产物后确认是全绿，Windows 基线据此设定。
+
+## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
+
+写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
+
+**当前状态**
+- 本批 docs 全部未提交，放在本机 `D:\qdevBot` 的 main 工作区里（main = 8af81d3），共 6 个文件：
+  - `docs/reports/2026-09-30-instrmcp-dependency-audit.md`
+  - `docs/superpowers/plans/2026-09-30-unified-main-*.md`，共 5 个
+- 远端还没有建任何新分支。
+- 已完成：
+  - 删除 9 个分支（SHA 与恢复命令在 `.opencode/artifacts/branch-survey/deleted-branches-2026-09-30.tsv`）；
+  - 开了 issue #69（instrMCP 上游收口）；
+  - 取得 Windows 基线（CI run 35001815862）。
+- 台账里的 P、S 条目一条都还没有解释，也没有拍板。只有 I1 已裁定。
+
+**下一步（依次）**
+1. 项目经理 09-30 已批准建分支。操作如下：
+   - `git switch -c integration/unified-main origin/codex/windows-release-hardening`。未跟踪的 docs 会随工作区一起带过去；这些文件名在 Windows 线里都不存在，不会冲突。
+   - 第一个提交：docs。第二个提交：`.nvmrc` 改为 22.19.0。
+   - push，不开 PR。
+   - 约时间，在本机跑 `Invoke-LocalL3.ps1`，结果作为 Node 22 下的 Windows 基线。
+2. 通知项目经理可以在 Mac 上跑基线。手册路径：`https://github.com/caidish/qdevBot/blob/integration/unified-main/docs/superpowers/plans/2026-09-30-unified-main-macos-baseline-runbook.md`。
+3. 步骤 0 与步骤 2 的机械部分：
+   - lock 改钉 `cdccd7c`。CI 和本地门禁都改为从 fork 安装，涉及 `desktop-windows.yml` 第 66–69、250–253 行，`desktop/windows/Invoke-LocalL3.ps1` 第 267、273 行，把其中的 `instrmcp==2.4.3` 换掉。
+   - merge `origin/qdevbot-desktop`，先解决 M、T、V 类。
+   - P、S 类先取 Windows 一侧，并加上 `TODO(ledger:<ID>)` 标记。
+4. 台账按主题分批向项目经理解释。建议的顺序：I2 → E（会话）→ C（安全与 supervisor）→ B（runtime 启动）→ D（打包）。
+   - 每条都要写清楚：两边各自为什么改、不同选择的后果、推荐方案、怎么验证、证据。
+   - 裁定写回台账，每条裁定单独一个提交。
+5. 修复第 6 节列出的 10 处隐患，每处单独一个提交，每处都要带一个能失败的检查。
+
+**约束**
+- 凡是建分支、推送、删分支、合 main，都要先问项目经理。
+- 施工期间不开 PR，也不手动 dispatch workflow，不消耗 Actions 分钟。验证一律用本机门禁；跑 L3 之前先约时间，因为会弹窗。
+- DeepSeek 冒烟：模型用 `deepseek-flash`，密钥只从环境变量 `DEEPSEEK_API_KEY` 读取，不写进任何文件、日志或提交。
+- 本机的 `D:\qdevbench` 不要动。
+- 系统临时目录禁止写入。临时产物一律放在 `.opencode/artifacts/`。
+- Windows 打包冒烟会在项目经理的桌面上弹出窗口，做之前先约时间。
+
+**施工中要核实、再登记为 issue 的观察**（目前还没有开 issue）
+1. **凭据可能串到别家 provider。**
+   - `src/agent.ts` 在当前 provider 没配 key 时，会拿"第一个配置了 key 的 provider"的 key 顶上。涉及两处：`firstKey`，以及 `configApiKeyResolver`。
+   - Desktop 只在"精确模型解析"时拦住了这种回退（c26bf24 `src/agent.ts:231-238`），`configApiKeyResolver` 那处没拦。main 和 Windows 两处都没拦。
+   - 后果：同时配了多家 provider 时，可能把一家的 key 发到另一家的 endpoint。
+   - 要做的：在整合分支上确认实际触发路径，然后开 issue。
+2. **`AGENTS.md` 对 Pi 用法的描述和代码不一致。**
+   - 文档写的是"Embeds Pi-Agent SDK via createAgentSession()"，代码实际绕开了 `createAgentSession()`。
+   - 放在步骤 7 更新 `AGENTS.md` 时一起改。
+3. **main 在普通模式下会加载项目本地的 Pi 扩展。**
+   - main 上 `noExtensions` 只在 ephemeral 模式为真；Desktop 已改为始终为真。
+   - 整合后以 Desktop 为准。需要核实合并结果确实是 `noExtensions: true`。
+
+**本机私有调查产物**（`.opencode/artifacts/`，不进仓库，但都可以重建）
+- `branch-integration/conflicts/P1_* P2_* P3_*`：zdiff3 冲突现场，以及逐文件的提交来源和提交信息。可以用各附录开头给出的 merge-tree 命令重建。
+- `branch-integration/baseline-windows-006b0a4/`：Windows 基线的 CI 产物，含 strict L3 的 `result.json` 和 survey 的 `vitest-survey.json`。
+- `instrmcp-survey/instrMCP/`：instrMCP 的克隆，已经加好 `AndrewWayne`、`feiniao0071` 两个 remote，也 fetch 了上游所有 PR 的 head。`patches/` 里是 fork 提交的补丁，已排除构建产物。
+- `mac-baseline-src/per-suite.mjs`：手册 2.6 节用到的逐 suite 运行脚本的原件，已经过 `node --check` 检查。
