@@ -331,6 +331,30 @@ describe("desktop build lock ownership", () => {
     expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
+  it.each(["EPERM", "EACCES", "EBUSY"])("fails closed on a denied hard link (%s) and points at permissions and security software, not the filesystem", (code) => {
+    const { root, cacheDir, lockPath } = cacheFixture();
+    const realLink = fs.linkSync;
+    vi.spyOn(fs, "linkSync").mockImplementation((existing: fs.PathLike, created: fs.PathLike) => {
+      if (String(created) === lockPath) throw Object.assign(new Error(`${code}: simulated denial`), { code });
+      return realLink(existing, created);
+    });
+    syncBuiltinESMExports();
+    let message = "";
+    try {
+      acquireDesktopBuildLock(cacheDir, "denied");
+    } catch (error) {
+      message = String((error as Error).message);
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+    expect(message).toContain(`(${code}: hard-link creation was denied)`);
+    expect(message).toMatch(/permissions.*security software/);
+    expect(message).not.toMatch(/does not support hard links|hard links unavailable/);
+    expect(existsSync(lockPath)).toBe(false);
+    expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  });
+
   it("retries when the lock disappears between the exclusive create and the read (ENOENT is a retry)", () => {
     const { cacheDir, lockPath } = cacheFixture();
     writeLock(lockPath, { pid: process.pid });

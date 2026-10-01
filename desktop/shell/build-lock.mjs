@@ -41,6 +41,8 @@ const MAX_ATTEMPTS = 200;
 const BUSY_WAIT_MS = 20;
 const RELEASE_ATTEMPTS = 12;
 const RETRYABLE_RELEASE = new Set(["EPERM", "EACCES", "EBUSY"]);
+const UNSUPPORTED_LINK = new Set(["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EINVAL"]);
+const DENIED_LINK = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 export function desktopBuildLockPath(cacheDir) {
   return `${resolve(cacheDir)}.build.lock`;
@@ -260,10 +262,22 @@ function publishRecord(path, record) {
     try {
       linkSync(temporary, path);
     } catch (error) {
-      if (["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL"].includes(error?.code)) {
+      // Fail closed either way, but name the likely cause: permissions and
+      // security software also make link() fail on NTFS/APFS.
+      if (UNSUPPORTED_LINK.has(error?.code)) {
         throw new Error(
-          `Desktop build lock cannot be published atomically here (${error.code}: hard links unavailable): ${path}.`
+          `Desktop build lock cannot be published atomically here (${error.code}: this filesystem does not support hard links): ${path}.`
           + " Keep the shell cache on a local filesystem that supports hard links (NTFS, APFS, ext4).",
+          { cause: error },
+        );
+      }
+      if (DENIED_LINK.has(error?.code)) {
+        throw new Error(
+          `Desktop build lock could not be published (${error.code}: hard-link creation was denied): ${path}.`
+          + " Check permissions on the shell cache's parent directory and whether security software"
+          + " (antivirus, Controlled Folder Access) is blocking it, then retry; move the cache only if the"
+          + " filesystem itself cannot create hard links.",
+          { cause: error },
         );
       }
       throw error;
