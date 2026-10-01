@@ -145,12 +145,96 @@ describe("persistent Session resume by ID", () => {
     }
   });
 
+  it("resolves sessions across folders and runs in the recorded folder with one warning", async () => {
+    const item = await fixture();
+    const otherCwd = mkdtempSync(join(tmpdir(), "qdevbot-session-other-cwd-"));
+    tempDirs.push(otherCwd);
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+    const config = await import("../src/config.js");
+    const prior = SessionManager.create(item.cwd, config.getSessionsDir());
+    prior.appendMessage({ role: "assistant", content: [{ type: "text", text: "recorded history" }] } as never);
+    const { createQdevBotSession } = await import("../src/agent.js");
+    const writes: string[] = [];
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const resumed = await createQdevBotSession({ cwd: otherCwd, sessionId: prior.getSessionId(), instrumentAccess: "disabled" });
+    try {
+      expect(resumed.sessionManager.getCwd()).toBe(item.cwd);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain(item.cwd);
+      expect(writes[0]).toContain(otherCwd);
+      expect(writes[0]).toMatch(/Warning:/);
+      expect(resumed.sessionManager.buildSessionContext().messages.some((message) => JSON.stringify(message).includes("recorded history"))).toBe(true);
+    } finally {
+      stderrWrite.mockRestore();
+      await resumed.dispose();
+    }
+  });
+
+  it("accepts unique prefixes, file names, and jsonl paths, while --cwd overrides recorded cwd", async () => {
+    const item = await fixture();
+    const overrideCwd = mkdtempSync(join(tmpdir(), "qdevbot-session-override-cwd-"));
+    tempDirs.push(overrideCwd);
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+    const config = await import("../src/config.js");
+    const prior = SessionManager.create(item.cwd, config.getSessionsDir());
+    prior.appendMessage({ role: "assistant", content: [{ type: "text", text: "forms" }] } as never);
+    const file = prior.getSessionFile()!;
+    const fileName = file.slice(file.lastIndexOf("\\") + 1);
+    const { createQdevBotSession } = await import("../src/agent.js");
+    for (const reference of [prior.getSessionId().slice(0, 12), fileName, file]) {
+      const resumed = await createQdevBotSession({ cwd: item.cwd, sessionId: reference, instrumentAccess: "disabled" });
+      expect(resumed.sessionManager.getSessionId()).toBe(prior.getSessionId());
+      await resumed.dispose();
+    }
+    const writes: string[] = [];
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const overridden = await createQdevBotSession({ cwd: overrideCwd, cwdOverride: true, sessionId: prior.getSessionId(), instrumentAccess: "disabled" });
+    try {
+      expect(overridden.sessionManager.getCwd()).toBe(overrideCwd);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]).toContain("--cwd override");
+    } finally {
+      stderrWrite.mockRestore();
+      await overridden.dispose();
+    }
+  });
+
+  it("rejects a missing recorded folder and suggests --cwd", async () => {
+    const item = await fixture();
+    const config = await import("../src/config.js");
+    const missingFolder = join(item.homeDir, "removed-project");
+    const path = join(config.getSessionsDir(), "2026-07-29T00-00-00-000Z_missing-folder.jsonl");
+    writeFileSync(path, `${JSON.stringify({ type: "session", version: 3, id: "missing-folder", timestamp: new Date(0).toISOString(), cwd: missingFolder })}\n`);
+    const { createQdevBotSession } = await import("../src/agent.js");
+    await expect(createQdevBotSession({ cwd: item.cwd, sessionId: "missing-folder", instrumentAccess: "disabled" })).rejects.toThrow(/recorded session folder.*--cwd/i);
+  });
+
+  it("rejects an ambiguous ID prefix and lists the candidate folders", async () => {
+    const item = await fixture();
+    const config = await import("../src/config.js");
+    for (const [index, folder] of [item.cwd, item.homeDir].entries()) {
+      writeFileSync(join(config.getSessionsDir(), `2026-07-29T00-00-0${index}-000Z_prefix-${index}.jsonl`), `${JSON.stringify({
+        type: "session", version: 3, id: "prefix-shared-" + index, timestamp: new Date(0).toISOString(), cwd: folder,
+      })}\n`);
+    }
+    const { createQdevBotSession } = await import("../src/agent.js");
+    await expect(createQdevBotSession({ cwd: item.cwd, sessionId: "prefix-shared", instrumentAccess: "disabled" })).rejects.toThrow(
+      /ambiguous.*prefix-shared-0.*prefix-shared-1/s,
+    );
+  });
+
   it("fails with an actionable error when the requested ID does not exist", async () => {
     const item = await fixture();
     const { resolveSessionFileById } = await import("../src/agent.js");
 
     await expect(resolveSessionFileById("missing-session", item.cwd)).rejects.toThrow(
-      /Session 'missing-session' was not found.*\.qdevbot\/sessions/s,
+      /Session 'missing-session' was not found.*sessions/s,
     );
   });
 });

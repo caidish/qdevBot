@@ -63,12 +63,15 @@ import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
 import { persistSessionFileImmediately } from "./session-file-persistence.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 
 export interface CreateQdevBotSessionOptions {
   /** Working directory for the agent (default: process.cwd()) */
   cwd?: string;
   /** Resume a persisted session by ID, unique ID prefix, file name, or path (default: new random session) */
   sessionId?: string;
+  /** Treat cwd as an explicit --cwd override when resuming a persisted session. */
+  cwdOverride?: boolean;
   /** Resume an existing session file path */
   resumeSession?: string;
   /** Override model (format: "provider/modelId") */
@@ -147,24 +150,61 @@ export interface QdevBotSession {
   trace?: TraceEmitter;
 }
 
-/** Resolve a persisted Pi-Agent session ID to its JSONL file. */
-export async function resolveSessionFileById(sessionId: string, cwd: string): Promise<string> {
+export interface ResolvedSessionFile {
+  path: string;
+  recordedCwd: string;
+}
+
+function readSessionHeader(path: string): { id: string; cwd: string } {
+  const firstLine = readFileSync(path, "utf8").split(/\r?\n/, 1)[0];
+  const header = JSON.parse(firstLine) as { type?: unknown; id?: unknown; cwd?: unknown };
+  if (header.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string" || !header.cwd) {
+    throw new Error(`Session file '${path}' has an invalid session header.`);
+  }
+  return { id: header.id, cwd: resolve(header.cwd) };
+}
+
+export async function resolveSessionFileById(sessionId: string, cwd = process.cwd()): Promise<string> {
+  return (await resolveSessionReference(sessionId, cwd)).path;
+}
+
+export async function resolveSessionReference(sessionId: string, _cwd = process.cwd()): Promise<ResolvedSessionFile> {
   const normalizedId = sessionId.trim();
   if (!normalizedId) throw new Error("Session ID must be non-empty.");
 
   const sessionsDir = getSessionsDir();
-  const matches = (await SessionManager.list(cwd, sessionsDir))
-    .filter((session) => session.id === normalizedId);
+  const pathLike = normalizedId.includes("/") || normalizedId.includes("\\");
+  if (pathLike) {
+    const path = resolve(normalizedId);
+    if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) {
+      throw new Error(`Session '${normalizedId}' was not found. Use an existing session ID or file path.`);
+    }
+    const header = readSessionHeader(path);
+    return { path, recordedCwd: header.cwd };
+  }
+  const candidates = existsSync(sessionsDir) ? readdirSync(sessionsDir).filter((name) => name.endsWith(".jsonl")) : [];
+  const matches: Array<{ path: string; name: string; id: string; recordedCwd: string }> = [];
+  for (const name of candidates) {
+    const path = join(sessionsDir, name);
+    try {
+      const header = readSessionHeader(path);
+      if (name === normalizedId || header.id === normalizedId || header.id.startsWith(normalizedId)) {
+        matches.push({ path, name, id: header.id, recordedCwd: header.cwd });
+      }
+    } catch {
+      // Ignore unrelated malformed files during global lookup.
+    }
+  }
   if (matches.length === 0) {
     throw new Error(
       `Session '${normalizedId}' was not found in ${sessionsDir}. ` +
-      "Use a session ID from an existing ~/.qdevbot/sessions/*.jsonl file.",
+      "Use a session ID, unique ID prefix, session file name, or .jsonl path.",
     );
   }
   if (matches.length > 1) {
-    throw new Error(`Session ID '${normalizedId}' is ambiguous in ${sessionsDir}.`);
+    throw new Error(`Session '${normalizedId}' is ambiguous: ${matches.map((match) => `${match.id} (${match.recordedCwd})`).join(", ")}.`);
   }
-  return matches[0].path;
+  return matches[0]!;
 }
 
 /**
@@ -194,18 +234,27 @@ export async function createQdevBotSession(
   } else if (opts.resumeSession) {
     sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir(), cwd);
   } else if (opts.sessionId) {
-    // TODO(ledger:S13): integration side kept pending PM ruling. main #62 side: resolves --session by id prefix, file name or .jsonl path, without a cwd filter.
-    const sessionFile = await resolveSessionFileById(opts.sessionId, cwd);
-    sessionManager = SessionManager.open(sessionFile, getSessionsDir());
+    const resolved = await resolveSessionReference(opts.sessionId, cwd);
+    const selectedCwd = opts.cwdOverride === true ? cwd : resolved.recordedCwd;
+    if (opts.cwdOverride !== true && !existsSync(resolved.recordedCwd)) {
+      throw new Error(`The recorded session folder '${resolved.recordedCwd}' no longer exists. Re-run with --cwd <path>.`);
+    }
+    if (resolve(cwd) !== resolved.recordedCwd) {
+      process.stderr.write(opts.cwdOverride === true
+        ? `Warning: session recorded folder '${resolved.recordedCwd}' differs from --cwd override '${cwd}'.\n`
+        : `Warning: session recorded folder '${resolved.recordedCwd}' differs from current folder '${cwd}'; using the recorded folder.\n`);
+    }
+    sessionManager = SessionManager.open(resolved.path, getSessionsDir(), selectedCwd);
   } else {
     sessionManager = SessionManager.create(cwd, getSessionsDir());
   }
+  const effectiveCwd = sessionManager.getCwd();
 
   const settingsManager = opts.ephemeral
     ? SettingsManager.inMemory({
         defaultThinkingLevel: opts.thinkingLevel || config.agent.thinkingLevel,
       })
-    : SettingsManager.create(cwd, agentDir);
+    : SettingsManager.create(effectiveCwd, agentDir);
 
   // --- Auth & Model Registry ---
   // QDevBot supplies credentials from its own config. Do not let the embedded
@@ -355,7 +404,7 @@ export async function createQdevBotSession(
   const toolsConfig = resolveToolsConfig({ ...config, profile });
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
-  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
+  const baseToolsOverride = createBaseToolsOverride(effectiveCwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
 
   // Loop + goal mode controllers (Spec 1 + 2) — created before the session so
   // their tools (end_loop / update_goal) can be registered; the session is
@@ -373,7 +422,7 @@ export async function createQdevBotSession(
 
   const customTools = [
     ...createCustomTools(
-      cwd,
+      effectiveCwd,
       toolsConfig,
       hooksConfig,
       snapshots,
@@ -410,7 +459,7 @@ export async function createQdevBotSession(
 
   // --- Resource Loader (injects our prompt) ---
   const resourceLoader = new DefaultResourceLoader({
-    cwd,
+    cwd: effectiveCwd,
     agentDir,
     settingsManager,
     systemPrompt,
@@ -480,7 +529,7 @@ export async function createQdevBotSession(
     settingsManager,
     modelRuntime,
     initialActiveToolNames: activeToolNames,
-    cwd,
+    cwd: effectiveCwd,
   });
 
   // --- Disable SDK auto-compaction (we manage it ourselves) ---

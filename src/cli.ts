@@ -59,6 +59,7 @@ interface CLIArgs {
   model?: string;
   thinkingLevel?: ThinkingLevel;
   cwd: string;
+  cwdExplicit: boolean;
   command: CLICommand;
   setupRunDir?: string;
   sessionId?: string;
@@ -71,6 +72,7 @@ function parseArgs(argv: string[]): CLIArgs {
   const args: CLIArgs = {
     mode: "interactive",
     cwd: process.cwd(),
+    cwdExplicit: false,
     command: "run",
   };
 
@@ -115,6 +117,7 @@ function parseArgs(argv: string[]): CLIArgs {
       }
       case "--cwd":
         args.cwd = resolve(optionValue(arg, i));
+        args.cwdExplicit = true;
         i++;
         break;
       case "--session":
@@ -327,9 +330,10 @@ async function runInteractive(args: CLIArgs): Promise<void> {
 
   const botSession = await createQdevBotSession({
     cwd: args.cwd,
+    sessionId: args.sessionId,
+    cwdOverride: args.cwdExplicit,
     model: args.model,
     thinkingLevel: args.thinkingLevel,
-    sessionId: args.sessionId,
     profile: args.profile,
   });
 
@@ -407,6 +411,8 @@ async function runJSON(args: CLIArgs): Promise<void> {
     model: args.model,
     thinkingLevel: args.thinkingLevel,
     profile: args.profile,
+    sessionId: args.sessionId,
+    cwdOverride: args.cwdExplicit,
     trace,
     // Not ephemeral — memory_save needs the user's workspace to persist data
   });
