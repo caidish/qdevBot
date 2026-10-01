@@ -8,12 +8,13 @@ import {
   realpathSync,
   readdirSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseSessionEntries, type SessionEntry } from "@mariozechner/pi-coding-agent";
+import { parseSessionEntries, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { parse as parseYaml } from "yaml";
 import { createQdevBotSession, type QdevBotSession } from "../agent.js";
+import { qdevbotHome, qdevbotUserHome } from "../qdevbot-home.js";
+import { repairMissingZeroTurnSessionFile } from "../session-file-persistence.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import {
   getQdevBotDir,
@@ -73,6 +74,7 @@ import {
   type DesktopStationDriverExecutionAuthorizationReceiptVerifier,
   type DesktopStationDriverExecutionAuthorizationRuntimeVerifier,
   type DesktopStationRecord,
+  type DesktopStationSnapshot,
 } from "./station-registry.js";
 import { DesktopStationDraftService } from "./station-draft-service.js";
 import { readPinnedStationImportFile } from "./station-import-file.js";
@@ -123,8 +125,15 @@ import {
   isDeclarativeStationSafetyDescriptor,
 } from "./declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "./declarative-station-safety-runner.js";
-import { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  DesktopRuntimeEnvironmentService,
+  frozenSourceAuthorizationRuntimeIsCompatible,
+  installedPackageAuthorityMatchesRuntime,
+  runtimeFingerprintEvidenceMatches,
+} from "./runtime-environment-service.js";
+export { frozenSourceAuthorizationRuntimeIsCompatible } from "./runtime-environment-service.js";
 import { DesktopManagedRuntimeService } from "./managed-runtime-service.js";
+import { resolveFrozenPackageRuntime } from "./frozen-runtime-recovery.js";
 import { DesktopStationResourceService } from "./station-resource-service.js";
 import { DesktopCredentialStore } from "./credential-store.js";
 import { DesktopStationHealthService } from "./station-health-service.js";
@@ -989,6 +998,7 @@ async function createDefaultAgentBridge(
     instrMcpAdapter: options.instrMcpAdapter,
     instrumentAccess: options.instrumentAccess,
     desktopObservability: options.instrumentAccess === "required",
+    persistSessionImmediately: true,
     ephemeral: false,
   });
   return new QdevBotDesktopAgentBridge(bot);
@@ -1088,7 +1098,7 @@ export class DesktopAdapter {
         return new DesktopDeclarativeStationSafetyProvider(
           station.stationRevisionId,
           (mode, operationId) => runDeclarativeStationSafety({
-            pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
+            pythonPath: this.controlPythonPathForStation(station),
             executionPayload,
             descriptor,
             mode,
@@ -1125,6 +1135,7 @@ export class DesktopAdapter {
     });
     this.stationDriverCapabilityService = options.stationDriverCapabilityService ?? new DesktopStationDriverCapabilityService({
       storagePath: join(this.configService.configDirectory, "stations", ".capabilities"),
+      isPackagedManagedRuntime: (runtime) => this.runtimeEnvironmentService.isPackagedManagedRuntime(runtime),
     });
     if (typeof this.stationDriverAssistantService.setInstalledPackageCapabilityVerifier === "function") {
       this.stationDriverAssistantService.setInstalledPackageCapabilityVerifier(({
@@ -1145,6 +1156,8 @@ export class DesktopAdapter {
         runtimeFingerprintHash,
         structuredModelSha256: binding.structuredModelSha256,
         instrumentName: binding.instrumentName,
+        inventoryId: binding.capabilityInventoryId,
+        capabilityReviewId: binding.capabilityReviewId,
       });
       return (
         reviewed && reviewed.inventory.inventoryId === binding.capabilityInventoryId &&
@@ -1176,30 +1189,45 @@ export class DesktopAdapter {
     });
     this.stationDriverProbeReceiptVerifier = (evidence, receipt) =>
       this.stationProfileRevisionService.verifyDriverProbeReceipt(evidence, receipt);
-    this.stationDriverProbeRuntimeVerifier = (station) => {
+    const stationAuthorizationRuntimeVerifier = (station: DesktopStationRecord) => {
       try {
         const dependencies = [...new Set([
           ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
           ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
         ])].sort();
-        return this.runtimeEnvironmentService.verifyFingerprint(dependencies, station.runtimeFingerprintHash ?? "");
+        if (!station.stationRevisionId || !station.runtimeFingerprintHash) return false;
+        const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId);
+        const current = this.runtimeEnvironmentService.fingerprint(dependencies);
+        const currentPackageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+          (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+            authority: driver.driverManifest.authority,
+            currentRuntime: current,
+            currentRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(current),
+          }));
+        return station.runtimeFingerprintHash === bundle.runtimeFingerprint.fingerprintHash && (
+          ((station.packageDrivers?.length ?? 0) > 0
+            ? this.retainedPackageRuntimeForStation(station) !== null ||
+              runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint) ||
+              currentPackageRuntimeCompatible
+            : runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint)) ||
+          frozenSourceAuthorizationRuntimeIsCompatible({
+            authorizedRuntimeKind: bundle.runtimeFingerprint.environment.kind,
+            authorizedRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+            currentRuntimeFingerprintHash: current.fingerprintHash,
+            selectedRuntimeKind: current.environment.kind,
+            selectedRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(current),
+            snapshotRuntimeFingerprintHash: station.runtimeFingerprintHash,
+            sourceOnlyAuthorization: (station.packageDrivers?.length ?? 0) === 0,
+          })
+        );
       } catch {
         return false;
       }
     };
+    this.stationDriverProbeRuntimeVerifier = stationAuthorizationRuntimeVerifier;
     this.stationDriverExecutionAuthorizationReceiptVerifier = (authorization, receipt) =>
       this.stationProfileRevisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt);
-    this.stationDriverExecutionAuthorizationRuntimeVerifier = (station) => {
-      try {
-        const dependencies = [...new Set([
-          ...(station.drivers ?? []).flatMap((driver) => driver.dependencies),
-          ...(station.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
-        ])].sort();
-        return this.runtimeEnvironmentService.verifyFingerprint(dependencies, station.runtimeFingerprintHash ?? "");
-      } catch {
-        return false;
-      }
-    };
+    this.stationDriverExecutionAuthorizationRuntimeVerifier = stationAuthorizationRuntimeVerifier;
     this.stationPromotionService = options.stationPromotionService ?? null;
     this.stationDriverProbeService = options.stationDriverProbeService ?? null;
     this.stationConnectivityService = options.stationConnectivityService ?? null;
@@ -1245,6 +1273,7 @@ export class DesktopAdapter {
         pythonPath: this.runtimeEnvironmentService.getSelectedPythonPath(),
         stationSnapshotExecutionAuthorizationVerifier: (authorization, receipt, snapshot) => {
           if (!this.stationDriverExecutionAuthorizationReceiptVerifier(authorization, receipt)) return false;
+          if (!snapshot.runtimeFingerprintHash) return false;
           try {
             const dependencies = [...new Set([
               ...authorization.authority.drivers.flatMap((driver) => driver.dependencies),
@@ -1254,8 +1283,26 @@ export class DesktopAdapter {
             const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(
               authorization.authority.stationRevisionId,
             );
-            return runtime.fingerprintHash === authorization.authority.runtimeFingerprintHash &&
-              snapshot.runtimeFingerprintHash === runtime.fingerprintHash &&
+            const currentPackageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+              (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+                authority: driver.driverManifest.authority,
+                currentRuntime: runtime,
+                currentRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(runtime),
+              }));
+            const runtimeCompatible = (authorization.authority.packageDrivers?.length ?? 0) > 0
+              ? this.retainedPackageRuntimeForStation(snapshot) !== null ||
+                runtimeFingerprintEvidenceMatches(runtime, bundle.runtimeFingerprint) ||
+                currentPackageRuntimeCompatible
+              : frozenSourceAuthorizationRuntimeIsCompatible({
+              authorizedRuntimeKind: bundle.runtimeFingerprint.environment.kind,
+              authorizedRuntimeFingerprintHash: authorization.authority.runtimeFingerprintHash,
+              currentRuntimeFingerprintHash: runtime.fingerprintHash,
+              selectedRuntimeKind: runtime.environment.kind,
+              selectedRuntimeIsPackagedManaged: this.runtimeEnvironmentService.isPackagedManagedRuntime(runtime),
+              snapshotRuntimeFingerprintHash: snapshot.runtimeFingerprintHash,
+              sourceOnlyAuthorization: true,
+            });
+            return runtimeCompatible &&
               bundle.manifestSha256 === authorization.authority.manifestSha256 &&
               bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256 &&
               bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;
@@ -1263,6 +1310,7 @@ export class DesktopAdapter {
             return false;
           }
         },
+        resolveControlPythonPath: (snapshot) => this.controlPythonPathForStation(snapshot),
       }));
     this.adapterVersion = options.adapterVersion ?? QDEVBOT_DESKTOP_ADAPTER_VERSION;
     this.codeOssRevision = options.codeOssRevision ?? QDEVBOT_CODE_OSS_REVISION;
@@ -1272,6 +1320,13 @@ export class DesktopAdapter {
   async dispose(): Promise<void> {
     await this.closeCurrentProject(true);
     await this.stationOwnedVirtualStateHost.stopAll();
+  }
+
+  async shutdownIfIdle(): Promise<void> {
+    const lifecycle = this.lifecycle;
+    if (lifecycle?.getStatus().safetyLock || lifecycle?.getControlSession()) {
+      throw new Error("An active control Experiment or unresolved safety lock still owns the runtime.");
+    }
   }
 
   async handle<M extends DesktopRequestMethod>(request: DesktopRequest<M>): Promise<DesktopResponse<M>> {
@@ -1465,7 +1520,7 @@ export class DesktopAdapter {
         }
         case "tutorial.create": {
           const payload = request.payload as { path?: string };
-          const projectPath = payload.path ?? join(homedir(), "QDevBot Projects", "QDevBot Tutorial");
+          const projectPath = payload.path ?? join(qdevbotUserHome(), "QDevBot Projects", "QDevBot Tutorial");
           const requestedPath = resolve(projectPath);
           if (existsSync(requestedPath)) {
             const requestedStats = lstatSync(requestedPath);
@@ -2113,10 +2168,95 @@ export class DesktopAdapter {
         }
         case "safety.resolve": {
           const payload = request.payload as DesktopRequest<"safety.resolve">["payload"];
-          this.requireProject(payload.projectId);
+          const project = this.requireProject(payload.projectId);
+          let recoveryAuthority: {
+            stationSnapshotId: string;
+            stationId: string;
+            stationRevisionId?: string;
+            profileHash: string;
+            controlDescriptorHash: string;
+          } | undefined;
+          if (payload.recoveryStationId) {
+            const experiment = this.requireExperiment(project, payload.experimentId);
+            if (!experiment.stationSnapshotId) throw new Error("The Experiment has no frozen Station snapshot to recover.");
+            if (payload.recoveryStationId === experiment.stationId) {
+              throw new Error("Choose a newer compatible Station revision for recovery, not the frozen failed Station.");
+            }
+            const snapshotRoot = resolve(project.projectPath, ".qdevbot", "station-snapshots", experiment.stationSnapshotId);
+            const manifest = JSON.parse(readPinnedStationImportFile(
+              join(snapshotRoot, "snapshot.json"),
+              1024 * 1024,
+              "Frozen Station manifest",
+            )) as {
+              snapshotId?: unknown;
+              profileHash?: unknown;
+              runtimeFingerprintHash?: unknown;
+            };
+            if (
+              manifest.snapshotId !== experiment.stationSnapshotId
+              || typeof manifest.profileHash !== "string"
+              || typeof manifest.runtimeFingerprintHash !== "string"
+            ) throw new Error("The frozen Station recovery identity is incomplete.");
+            const recoveryStation = this.requireStationRegistry().get(payload.recoveryStationId);
+            if (recoveryStation.profileHash !== manifest.profileHash) {
+              throw new Error("The selected recovery Station is not the same physical Station profile.");
+            }
+            const identity = this.runtimeDriver?.getRuntimeIdentity?.();
+            if (!identity) throw new Error("The Desktop runtime cannot freeze a recovery Station identity.");
+            const recoverySnapshot = this.requireStationRegistry().snapshot(
+              project.projectPath,
+              recoveryStation.stationId,
+              identity,
+            );
+            const authorize = this.runtimeDriver?.authorizeStationSafetyProvider;
+            if (!authorize) throw new Error("The Desktop runtime cannot record recovery Station safety acceptance.");
+            let confirmation: { confirmed: true; manualEvidenceSha256: string } | undefined;
+            if (payload.confirmSafetyProvider === true) {
+              if (typeof payload.manualSafetyEvidence !== "string") {
+                throw new Error("Enter the recovery Station safety acceptance record.");
+              }
+              const manualEvidence = payload.manualSafetyEvidence.trim();
+              if (
+                manualEvidence.length === 0
+                || manualEvidence.length > 500
+                || /[\u0000-\u001f\u007f]/.test(manualEvidence)
+              ) throw new Error("The safety acceptance record must be 1–500 printable characters.");
+              confirmation = {
+                confirmed: true,
+                manualEvidenceSha256: createHash("sha256").update(manualEvidence).digest("hex"),
+              };
+            }
+            const authorization = await authorize.call(
+              this.runtimeDriver,
+              recoverySnapshot.snapshotId,
+              confirmation,
+            );
+            if (authorization.issued) {
+              this.appendAudit("consent", "Recovery Station safety acceptance authorized", {
+                stationSnapshotId: recoverySnapshot.snapshotId,
+                recoveryStationId: recoverySnapshot.stationId,
+                authorizationId: authorization.authorizationId,
+                authoritySha256: authorization.authoritySha256,
+                manualEvidenceSha256: authorization.manualEvidenceSha256,
+                providerId: authorization.providerId,
+                providerRevision: authorization.providerRevision,
+                plainEvidenceStored: false,
+              }, experiment.experimentId);
+            }
+            recoveryAuthority = {
+              stationSnapshotId: recoverySnapshot.snapshotId,
+              stationId: recoverySnapshot.stationId,
+              ...(recoverySnapshot.stationRevisionId
+                ? { stationRevisionId: recoverySnapshot.stationRevisionId }
+                : {}),
+              profileHash: recoverySnapshot.profileHash,
+              controlDescriptorHash: recoverySnapshot.controlDescriptorHash,
+            };
+          }
           const result = await this.requireLifecycle().resolveSafetyLock(
             payload.experimentId,
             payload.confirmVerifiedRecovery,
+            recoveryAuthority,
           );
           const recoveryEvidence = this.requireLifecycle().getLastRecoveryEvidence();
           if (!recoveryEvidence) throw new Error("Verified safety recovery evidence is unavailable.");
@@ -2754,7 +2894,7 @@ export class DesktopAdapter {
           const matches = this.reviewedCapabilitiesForModel(payload)
             .filter(({ inventory }) => inventory.inventoryId === payload.inventoryId);
           if (matches.length !== 1) {
-            throw new Error("Reviewed Station capability is unavailable or stale for the current draft, model, and runtime.");
+            throw new Error("Reviewed Station capability is unavailable or stale for the current draft, model, and Driver source.");
           }
           return this.success(request, { capability: matches[0]! }) as DesktopResponse<M>;
         }
@@ -3056,9 +3196,20 @@ export class DesktopAdapter {
           const frozenExperiment = this.requireProject().getProject().experiments.find(
             (candidate) => candidate.stationId === station.stationId && candidate.stationSnapshotId,
           );
-          const providerVerification = frozenExperiment?.stationSnapshotId
-            ? await this.runtimeDriver?.verifySafetyState(frozenExperiment.stationSnapshotId)
-            : undefined;
+          // Built-in safety verification writes the declared safe values and
+          // therefore must never run as part of an ordinary health refresh.
+          // External providers expose a read-only checkHealth operation whose
+          // verified provider identity remains useful in this response.
+          let providerVerification: Awaited<ReturnType<DesktopRuntimeDriver["verifySafetyState"]>> | undefined;
+          if (frozenExperiment?.stationSnapshotId) {
+            const frozenProvider = this.frozenSafetyProviderTuple(frozenExperiment.experimentId);
+            if (
+              frozenProvider.providerId !== SIMULATED_STATION_PROVIDER_ID &&
+              frozenProvider.providerId !== DECLARATIVE_STATION_SAFETY_PROVIDER_ID
+            ) {
+              providerVerification = await this.runtimeDriver?.verifySafetyState(frozenExperiment.stationSnapshotId);
+            }
+          }
           const status = health.endpointStatus !== "reachable" || health.failures.length > 0
             ? "failed" as const
             : health.instruments.some((instrument) => instrument.status === "degraded")
@@ -3451,6 +3602,7 @@ export class DesktopAdapter {
     } else if (!sourceSession.endedAt) {
       sourceSession = project.updateSession(sourceSession.sessionId, { endedAt: new Date().toISOString() });
     }
+    // TODO(ledger:S01): Windows side kept pending PM ruling. Desktop side: when the history file is missing, fail if the audit holds prior Agent activity, otherwise repair a header-only zero-turn history file (repairMissingZeroTurnSessionFile) and audit "Missing zero-turn Agent history repaired before resume".
     if (!sourceSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
     const sourceHistory = readPersistentSessionHistory(sourceSessionRef, project.projectPath, {
       allowUnmaterialized: true,
@@ -3908,7 +4060,7 @@ export class DesktopAdapter {
 
   private requireStationRegistry(): DesktopStationRegistry {
     if (!this.stationRegistry) {
-      this.stationRegistry = new DesktopStationRegistry(join(homedir(), ".qdevbot", "stations"), {
+      this.stationRegistry = new DesktopStationRegistry(join(qdevbotHome(), "stations"), {
         driverProbeReceiptVerifier: this.stationDriverProbeReceiptVerifier,
         driverProbeRuntimeVerifier: this.stationDriverProbeRuntimeVerifier,
         driverExecutionAuthorizationReceiptVerifier: this.stationDriverExecutionAuthorizationReceiptVerifier,
@@ -4023,7 +4175,6 @@ export class DesktopAdapter {
           relativePath: payload.relativePath,
           outputId: payload.outputId,
           measurementId: payload.measurementId,
-          expectedSha256: payload.contentSha256,
         });
         this.appendAudit("data", "Measurement output recorded automatically", {
           outputId: payload.outputId,
@@ -4031,6 +4182,7 @@ export class DesktopAdapter {
           sourceKind: payload.sourceKind,
           relativePath: provenance.sourcePath,
           sha256: provenance.sha256,
+          publishedSha256: payload.contentSha256,
         }, event.experimentId, event.sessionId);
         this.observeTutorialAuthority({
           type: "output-recorded",
@@ -4501,6 +4653,75 @@ export class DesktopAdapter {
     this.tutorialNotebookFlushes.set(sessionId, operation);
   }
 
+  private retainedPackageRuntimeForStation(
+    station: Pick<
+      DesktopStationRecord | DesktopStationSnapshot,
+      "stationRevisionId" | "runtimeFingerprintHash" | "packageDrivers" | "driverExecutionAuthorization"
+    >,
+  ): { environmentPath: string; pythonPath: string } | null {
+    if (
+      !station.stationRevisionId
+      || !station.runtimeFingerprintHash
+      || !station.packageDrivers?.length
+      || !station.driverExecutionAuthorization?.authority.packageDrivers?.length
+    ) return null;
+    try {
+      const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId);
+      if (
+        bundle.runtimeFingerprint.fingerprintHash !== station.runtimeFingerprintHash
+        || station.driverExecutionAuthorization.authority.runtimeFingerprintHash !== station.runtimeFingerprintHash
+      ) return null;
+      const dependencies = [...new Set([
+        ...station.driverExecutionAuthorization.authority.drivers.flatMap((driver) => driver.dependencies),
+        ...station.driverExecutionAuthorization.authority.packageDrivers.flatMap((driver) => driver.dependencies),
+      ])].sort();
+      return resolveFrozenPackageRuntime({
+        authorities: station.packageDrivers.map((driver) => driver.authority),
+        dependencies,
+        expectedRuntime: bundle.runtimeFingerprint,
+        managedRuntimeService: this.managedRuntimeService,
+        runtimeEnvironmentService: this.runtimeEnvironmentService,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  private controlPythonPathForStation(
+    station: Pick<
+      DesktopStationRecord | DesktopStationSnapshot,
+      "stationRevisionId" | "runtimeFingerprintHash" | "packageDrivers" | "driverExecutionAuthorization"
+    >,
+  ): string {
+    if (!station.packageDrivers?.length) return this.runtimeEnvironmentService.getSelectedPythonPath();
+    const retained = this.retainedPackageRuntimeForStation(station);
+    if (retained) return retained.pythonPath;
+    if (station.stationRevisionId && station.driverExecutionAuthorization?.authority.packageDrivers?.length) {
+      try {
+        const bundle = this.stationProfileRevisionService.getVerifiedCommittedRevisionBundle(station.stationRevisionId);
+        const dependencies = [...new Set([
+          ...station.driverExecutionAuthorization.authority.drivers.flatMap((driver) => driver.dependencies),
+          ...station.driverExecutionAuthorization.authority.packageDrivers.flatMap((driver) => driver.dependencies),
+        ])].sort();
+        const current = this.runtimeEnvironmentService.fingerprint(dependencies);
+        if (
+          this.runtimeEnvironmentService.isPackagedManagedRuntime(current) &&
+          (bundle.packageDrivers ?? []).length === station.packageDrivers.length &&
+          (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+            authority: driver.driverManifest.authority,
+            currentRuntime: current,
+            currentRuntimeIsPackagedManaged: true,
+          }))
+        ) return this.runtimeEnvironmentService.getSelectedPythonPath();
+      } catch {
+        // Fall through to the actionable recovery message below.
+      }
+    }
+    throw new Error(
+      "This Station's reviewed Python or Driver package content changed. Open Station setup, review the current package, run its isolated Driver check, and commit a new Station revision before starting control.",
+    );
+  }
+
   private stationSummary(station: DesktopStationRecord): DesktopStationSummary {
     return {
       stationId: station.stationId,
@@ -4561,7 +4782,10 @@ export class DesktopAdapter {
     });
     const drivers = new Map(reviewedDrivers.map((candidate) => [candidate.driver.driverRevisionId, candidate]));
     const dependencies = [...new Set(reviewedDrivers.flatMap((candidate) => candidate.driver.dependencies))].sort();
-    const runtimeFingerprintHash = this.runtimeEnvironmentService.fingerprint(dependencies).fingerprintHash;
+    const runtimeFingerprint = this.runtimeEnvironmentService.fingerprint(dependencies);
+    const runtimeFingerprintHash = runtimeFingerprint.fingerprintHash;
+    const acceptsManagedRuntimeUpdate = runtimeFingerprint.environment.kind === "managed" &&
+      this.runtimeEnvironmentService.isPackagedManagedRuntime(runtimeFingerprint);
     const structuredModelSha256 = createHash("sha256").update(canonicalJson(input.model)).digest("hex");
     return this.stationDriverCapabilityService.listReviewedParameterCapabilities().filter(({ inventory, review }) => {
       const instrument = input.model.instruments.find((candidate) => candidate.name === inventory.instrumentName);
@@ -4569,7 +4793,7 @@ export class DesktopAdapter {
       return Boolean(
         instrument && driver && inventory.driverRevisionId === instrument.driverRevisionId &&
         inventory.sourceSha256 === driver.driver.sourceSha256 && inventory.reviewId === driver.review.reviewId &&
-        inventory.runtimeFingerprintHash === runtimeFingerprintHash &&
+        (inventory.runtimeFingerprintHash === runtimeFingerprintHash || acceptsManagedRuntimeUpdate) &&
         inventory.structuredModelSha256 === structuredModelSha256 &&
         inventory.observationStatus === "observed" && inventory.trustedInventoryCompletion === false &&
         inventory.complete === false && inventory.runtimeVerified === false &&

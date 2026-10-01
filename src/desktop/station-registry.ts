@@ -318,6 +318,7 @@ function assertDriverProbeEvidence(evidence: DesktopStationDriverProbeEvidence):
         ], ["failureCode"]) ||
         ![result.authoritySha256, result.moduleSourceSha256, result.runtimeFingerprintHash]
           .every((value) => SHA256_PATTERN.test(value)) ||
+        result.runtimeFingerprintHash !== evidence.runtimeFingerprintHash ||
         !/^[a-z0-9][a-z0-9.-]{0,127}$/.test(result.distribution) ||
         !result.version || result.version.length > 256 || /[\u0000-\u001f\u007f]/.test(result.version)
       ) throw new Error("Station package driver probe result is invalid.");
@@ -514,6 +515,9 @@ export class DesktopStationRegistry {
     if (!this.driverProbeReceiptVerifier?.(input.evidence, input.receipt)) {
       throw new Error("Station driver probe receipt is unavailable or invalid.");
     }
+    const probeRuntimeMatchesAuthority = input.evidence.runtimeFingerprintHash === input.runtimeFingerprintHash ||
+      input.evidence.status === "failed" ||
+      this.driverProbeRuntimeVerifier?.({ ...record, driverProbe: input.evidence }) === true;
     if (
       !input.stationId.startsWith("qdst_") ||
       record.stationId !== input.stationId ||
@@ -523,7 +527,7 @@ export class DesktopStationRegistry {
       input.evidence.stationId !== input.stationId ||
       input.evidence.stationRevisionId !== input.stationRevisionId ||
       input.evidence.manifestSha256 !== input.stationRevisionManifestSha256 ||
-      input.evidence.runtimeFingerprintHash !== input.runtimeFingerprintHash ||
+      !probeRuntimeMatchesAuthority ||
       input.evidence.stationAuthoritySha256 !== stationDriverProbeAuthorityHash(record)
     ) throw new Error("Station driver probe evidence does not match the immutable Library authority.");
     const evidence = structuredClone(input.evidence);
@@ -549,7 +553,7 @@ export class DesktopStationRegistry {
       const result = results.get(driver.driverRevisionId);
       if (
         !result || result.artifactKind !== "installed-package" || result.authoritySha256 !== driver.authoritySha256 ||
-        result.runtimeFingerprintHash !== driver.runtimeFingerprintHash || result.distribution !== driver.distribution ||
+        result.runtimeFingerprintHash !== evidence.runtimeFingerprintHash || result.distribution !== driver.distribution ||
         result.version !== driver.version || result.moduleName !== driver.moduleName || result.className !== driver.className
       ) throw new Error("Station package driver probe result does not match the immutable driver binding.");
       let probeStatus: DesktopStationLibraryPackageDriver["probeStatus"] = result.status === "observed" ? "observed" : "failed";
@@ -1209,7 +1213,6 @@ export class DesktopStationRegistry {
         !record.driverProbe || record.driverProbe.stationId !== record.stationId ||
         record.driverProbe.stationRevisionId !== record.stationRevisionId ||
         record.driverProbe.manifestSha256 !== record.stationRevisionManifestSha256 ||
-        record.driverProbe.runtimeFingerprintHash !== record.runtimeFingerprintHash ||
         record.driverProbe.stationAuthoritySha256 !== stationDriverProbeAuthorityHash(record) ||
         (record.controlDescriptorPath !== undefined && (
           record.controlDescriptorPath !== join(stationPath, "station.control.json") ||
@@ -1225,15 +1228,15 @@ export class DesktopStationRegistry {
           source!.sha256 === driver.sourceSha256 && hashFile(source!.path) === driver.sourceSha256;
       });
       if (!sourceArtifactsMatch) return false;
+      if (!this.driverProbeRuntimeVerifier?.(structuredClone(record))) return false;
       const packageResults = new Map((record.driverProbe?.drivers ?? [])
         .filter((result) => result.artifactKind === "installed-package")
         .map((result) => [result.driverRevisionId, result]));
       if (packageResults.size !== (record.packageDrivers ?? []).length) return false;
-      if ((record.packageDrivers?.length ?? 0) > 0 && !this.driverProbeRuntimeVerifier?.(structuredClone(record))) return false;
       return (record.packageDrivers ?? []).every((driver) => {
         const result = packageResults.get(driver.driverRevisionId);
         return Boolean(result) && result!.authoritySha256 === driver.authoritySha256 &&
-          result!.runtimeFingerprintHash === driver.runtimeFingerprintHash && result!.distribution === driver.distribution &&
+          result!.runtimeFingerprintHash === record.driverProbe!.runtimeFingerprintHash && result!.distribution === driver.distribution &&
           result!.version === driver.version && result!.moduleName === driver.moduleName && result!.className === driver.className;
       });
     } catch {

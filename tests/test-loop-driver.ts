@@ -7,8 +7,8 @@
  */
 
 import { describe, it, expect } from "vitest";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { AgentSession } from "@mariozechner/pi-coding-agent";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { ContinuationDriver } from "../src/loop/driver.js";
 import {
   LoopController,

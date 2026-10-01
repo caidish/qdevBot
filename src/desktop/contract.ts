@@ -1249,12 +1249,15 @@ export interface DesktopSafetyState {
   pendingOperation?: {
     operationId: string;
     kind: "safety-finalization" | "emergency-stop";
+    experimentId?: string;
     stationSnapshotId: string;
     startedAt: string;
   };
   lastFailure?: {
     occurredAt: string;
     summary: string;
+    /** Persisted owner; older Project files may not contain it. */
+    experimentId?: string;
     operationId?: string;
     kind?: "safety-finalization" | "emergency-stop";
     failedInstruments: string[];
@@ -1586,7 +1589,16 @@ export interface DesktopRequestPayloads {
   "runtime.status": { projectId: string };
   "runtime.recover": { projectId: string; experimentId: string; component: string };
   "safety.status": { projectId: string };
-  "safety.resolve": { projectId: string; experimentId: string; confirmVerifiedRecovery: boolean };
+  "safety.resolve": {
+    projectId: string;
+    experimentId: string;
+    confirmVerifiedRecovery: boolean;
+    /** Optional newer, control-ready revision of the same physical Station used only for recovery verification. */
+    recoveryStationId?: string;
+    /** Required when the recovery snapshot has no existing Project-scoped safety acceptance. */
+    confirmSafetyProvider?: boolean;
+    manualSafetyEvidence?: string;
+  };
   "runtime.environment.list": Record<string, never>;
   "runtime.environment.probe": { kind: "managed" | "conda" | "venv"; path: string };
   "runtime.environment.select": { kind: "managed" | "conda" | "venv"; path: string };

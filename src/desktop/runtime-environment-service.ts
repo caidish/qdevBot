@@ -13,10 +13,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
-import type { DesktopRuntimeFingerprint } from "./contract.js";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import type {
+  DesktopInstalledPackageDriverAuthority,
+  DesktopRuntimeFingerprint,
+} from "./contract.js";
 import { desktopRuntimeDistributions } from "./runtime-packages.js";
 import { applyPrivateMode, isolatedExecutablePath, platformSystemEnvironment, renameReplaceSync } from "./platform-filesystem.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 
 const DESKTOP_RUNTIME_DISTRIBUTIONS = desktopRuntimeDistributions();
 
@@ -186,6 +190,120 @@ function canonicalJson(value: unknown): string {
       .join(",")}}`;
   }
   return JSON.stringify(value);
+}
+
+export type RuntimeFingerprintEvidence = Omit<DesktopRuntimeFingerprint, "createdAt"> & {
+  createdAt?: DesktopRuntimeFingerprint["createdAt"];
+};
+
+function verifiedFingerprintIdentity(
+  evidence: RuntimeFingerprintEvidence,
+): Omit<DesktopRuntimeFingerprint, "fingerprintHash" | "createdAt"> | null {
+  const { fingerprintHash, createdAt: _createdAt, ...identity } = evidence;
+  if (
+    !/^[a-f0-9]{64}$/.test(fingerprintHash) ||
+    createHash("sha256").update(canonicalJson(identity)).digest("hex") !== fingerprintHash
+  ) return null;
+  return identity;
+}
+
+function managedRuntimeLocation(
+  path: string,
+  python: DesktopRuntimeFingerprint["python"],
+): string | null {
+  if (!isAbsolute(path)) return null;
+  for (const [label, root] of [["environment", python.prefixRealPath], ["base", python.basePrefixRealPath]] as const) {
+    if (!isAbsolute(root)) return null;
+    const relation = relative(root, path);
+    if (relation === "") return label;
+    if (!relation.startsWith("..") && !isAbsolute(relation)) {
+      return `${label}/${relation.split(sep).join("/")}`;
+    }
+  }
+  return null;
+}
+
+function managedRelocationIdentity(
+  identity: Omit<DesktopRuntimeFingerprint, "fingerprintHash" | "createdAt">,
+): unknown | null {
+  if (identity.environment.kind !== "managed") return null;
+  const executableLocation = managedRuntimeLocation(identity.python.executableRealPath, identity.python);
+  const sitePackagesLocations = identity.python.sitePackagesRealPaths.map(
+    (path) => managedRuntimeLocation(path, identity.python),
+  );
+  const qcodesSchemaLocation = managedRuntimeLocation(identity.qcodesSchema.path, identity.python);
+  if (!executableLocation || !qcodesSchemaLocation || sitePackagesLocations.some((path) => path === null)) return null;
+  const {
+    executableRealPath: _executableRealPath,
+    prefixRealPath: _prefixRealPath,
+    basePrefixRealPath: _basePrefixRealPath,
+    environmentMarkerSha256: _environmentMarkerSha256,
+    sitePackagesRealPaths: _sitePackagesRealPaths,
+    ...python
+  } = identity.python;
+  const { path: _qcodesSchemaPath, ...qcodesSchema } = identity.qcodesSchema;
+  return {
+    ...identity,
+    python: { ...python, executableLocation, sitePackagesLocations },
+    qcodesSchema: { ...qcodesSchema, location: qcodesSchemaLocation },
+  };
+}
+
+/**
+ * Compare authenticated runtime evidence while treating QDevBot's verified,
+ * relocatable managed-runtime release directory as a deployment detail.
+ * Ordinary venv/Conda paths and every content-bearing hash remain exact.
+ */
+export function runtimeFingerprintEvidenceMatches(
+  current: RuntimeFingerprintEvidence,
+  expected: RuntimeFingerprintEvidence,
+): boolean {
+  const currentIdentity = verifiedFingerprintIdentity(current);
+  const expectedIdentity = verifiedFingerprintIdentity(expected);
+  if (!currentIdentity || !expectedIdentity) return false;
+  if (canonicalJson(currentIdentity) === canonicalJson(expectedIdentity)) return true;
+  const currentManaged = managedRelocationIdentity(currentIdentity);
+  const expectedManaged = managedRelocationIdentity(expectedIdentity);
+  return currentManaged !== null && expectedManaged !== null &&
+    canonicalJson(currentManaged) === canonicalJson(expectedManaged);
+}
+
+/** Keep source-only Driver approval across QDevBot's own attested managed
+ * Runtime updates. Installed-package Drivers use their own package-scoped
+ * compatibility check; user-managed environments remain exactly bound. */
+export function frozenSourceAuthorizationRuntimeIsCompatible(input: {
+  authorizedRuntimeKind: "managed" | "conda" | "venv";
+  authorizedRuntimeFingerprintHash: string;
+  currentRuntimeFingerprintHash: string;
+  selectedRuntimeKind: "managed" | "conda" | "venv";
+  selectedRuntimeIsPackagedManaged: boolean;
+  snapshotRuntimeFingerprintHash: string;
+  sourceOnlyAuthorization: boolean;
+}): boolean {
+  if (input.snapshotRuntimeFingerprintHash !== input.authorizedRuntimeFingerprintHash) return false;
+  if (input.currentRuntimeFingerprintHash === input.authorizedRuntimeFingerprintHash) return true;
+  return input.authorizedRuntimeKind === "managed" &&
+    input.selectedRuntimeKind === "managed" &&
+    input.selectedRuntimeIsPackagedManaged &&
+    input.sourceOnlyAuthorization;
+}
+
+/** Accept an installed Driver after a packaged managed Runtime update only
+ * when that exact installed distribution is byte-identical. Changes elsewhere
+ * in the host-attested Runtime do not invalidate an unrelated Driver. */
+export function installedPackageAuthorityMatchesRuntime(input: {
+  authority: DesktopInstalledPackageDriverAuthority;
+  currentRuntime: RuntimeFingerprintEvidence;
+  currentRuntimeIsPackagedManaged: boolean;
+}): boolean {
+  const { authority, currentRuntime } = input;
+  const currentArtifact = currentRuntime.packageArtifacts[authority.distribution];
+  const packageMatches = currentRuntime.packages[authority.distribution] === authority.version &&
+    currentArtifact !== undefined &&
+    canonicalJson(currentArtifact) === canonicalJson(authority.packageArtifact);
+  if (!packageMatches) return false;
+  if (currentRuntime.fingerprintHash === authority.runtimeFingerprintHash) return true;
+  return currentRuntime.environment.kind === "managed" && input.currentRuntimeIsPackagedManaged;
 }
 
 function validateFingerprintDependencyInputs(values: string[]): string[] {
@@ -489,10 +607,10 @@ export class DesktopRuntimeEnvironmentService {
   }>();
 
   constructor(options: DesktopRuntimeEnvironmentServiceOptions = {}) {
-    const configDirectory = options.configDirectory ?? join(homedir(), ".qdevbot", "config");
+    const configDirectory = options.configDirectory ?? join(qdevbotHome(), "config");
     this.selectionPath = join(configDirectory, "desktop-runtime.json");
     this.managedEnvironmentPath = resolve(
-      options.managedEnvironmentPath ?? join(homedir(), ".qdevbot", "runtime", "managed"),
+      options.managedEnvironmentPath ?? join(qdevbotHome(), "runtime", "managed"),
     );
     this.processEnvironment = options.processEnvironment ?? process.env;
     this.configuredEnvironment = this.processEnvironment.QDEVBOT_DESKTOP_PYTHON
@@ -643,12 +761,85 @@ export class DesktopRuntimeEnvironmentService {
     return selected.pythonPath;
   }
 
+  isPackagedManagedRuntime(fingerprint: RuntimeFingerprintEvidence): boolean {
+    try {
+      if (
+        fingerprint.environment.kind !== "managed" ||
+        resolve(fingerprint.environment.path) !== this.managedEnvironmentPath ||
+        resolve(fingerprint.environment.pythonPath) !== join(this.managedEnvironmentPath, "bin", "python")
+      ) return false;
+      const layout = resolveSelectedPythonLayout(fingerprint.environment.pythonPath);
+      return layout.managedRelocatable &&
+        layout.declaredRootRealPath === realpathSync(this.managedEnvironmentPath) &&
+        fingerprint.python.executableRealPath === layout.executableRealPath &&
+        fingerprint.python.prefixRealPath === layout.prefixRealPath &&
+        fingerprint.python.basePrefixRealPath === layout.managedBasePrefixRealPath;
+    } catch {
+      return false;
+    }
+  }
+
   fingerprint(dependencies: string[] = []): DesktopRuntimeFingerprint {
-    const dependencyInputs = validateFingerprintDependencyInputs(dependencies);
     const environment = this.getSelected();
     if (environment.status !== "ready") {
       throw new Error(`No compatible Desktop Python runtime is selected: ${environment.issues.join(" ")}`);
     }
+    return this.fingerprintEnvironment(environment, environment, dependencies);
+  }
+
+  fingerprintRetainedManagedRelease(
+    releasePath: string,
+    dependencies: string[],
+    recordedEnvironment: DesktopRuntimeFingerprint["environment"],
+  ): DesktopRuntimeFingerprint {
+    try {
+      const releasesPath = realpathSync(join(dirname(this.managedEnvironmentPath), "releases"));
+      const canonicalReleasePath = realpathSync(releasePath);
+      const relation = relative(releasesPath, canonicalReleasePath);
+      if (
+        !relation || relation === ".." || relation.startsWith(`..${sep}`) || relation.includes(sep)
+        || lstatSync(canonicalReleasePath).isSymbolicLink()
+        || !lstatSync(canonicalReleasePath).isDirectory()
+        || recordedEnvironment.kind !== "managed"
+        || resolve(recordedEnvironment.path) !== this.managedEnvironmentPath
+        || resolve(recordedEnvironment.pythonPath) !== join(this.managedEnvironmentPath, "bin", "python")
+      ) throw new Error("invalid retained release");
+      const environment = this.probe("managed", canonicalReleasePath, false);
+      if (environment.status !== "ready") throw new Error("retained release is not compatible");
+      return this.fingerprintEnvironment(environment, recordedEnvironment, dependencies);
+    } catch (error) {
+      if (error instanceof Error && /Runtime (?:dependency|fingerprint)|package|Python identity|QCoDeS/.test(error.message)) throw error;
+      throw new Error("The retained managed release is missing, invalid, or incompatible.");
+    }
+  }
+
+  fingerprintRecordedEnvironment(
+    recordedEnvironment: DesktopRuntimeFingerprint["environment"],
+    dependencies: string[],
+  ): DesktopRuntimeFingerprint {
+    try {
+      if (
+        recordedEnvironment.kind === "managed"
+        || !isAbsolute(recordedEnvironment.path)
+        || resolve(recordedEnvironment.pythonPath) !== join(resolve(recordedEnvironment.path), "bin", "python")
+      ) throw new Error("invalid recorded environment");
+      const environment = this.probe(recordedEnvironment.kind, recordedEnvironment.path, false);
+      if (environment.status !== "ready" || environment.pythonPath !== resolve(recordedEnvironment.pythonPath)) {
+        throw new Error("recorded environment is not compatible");
+      }
+      return this.fingerprintEnvironment(environment, recordedEnvironment, dependencies);
+    } catch (error) {
+      if (error instanceof Error && /Runtime (?:dependency|fingerprint)|package|Python identity|QCoDeS/.test(error.message)) throw error;
+      throw new Error("The recorded Python environment is missing, invalid, or incompatible.");
+    }
+  }
+
+  private fingerprintEnvironment(
+    environment: DesktopRuntimeEnvironment,
+    identityEnvironment: Pick<DesktopRuntimeEnvironment, "kind" | "path" | "pythonPath">,
+    dependencies: string[],
+  ): DesktopRuntimeFingerprint {
+    const dependencyInputs = validateFingerprintDependencyInputs(dependencies);
     let dependencyExpectations: NormalizedRuntimeDependency[];
     try {
       dependencyExpectations = dependencyInputs.length === 0
@@ -694,7 +885,11 @@ export class DesktopRuntimeEnvironmentService {
     const result = this.normalizeFingerprintProbe(rawResult, normalizedExpectations, environment);
     const identity = {
       schemaVersion: "qdevbot.runtime-fingerprint/1" as const,
-      environment: { kind: environment.kind, path: environment.path, pythonPath: environment.pythonPath },
+      environment: {
+        kind: identityEnvironment.kind,
+        path: identityEnvironment.path,
+        pythonPath: identityEnvironment.pythonPath,
+      },
       python: result.python,
       packages: Object.fromEntries(Object.entries(result.packages).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)),
       packageArtifacts: Object.fromEntries(Object.entries(result.packageArtifacts).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)),

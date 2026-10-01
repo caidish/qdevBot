@@ -399,8 +399,10 @@ describe("DesktopStationRegistry driver probe evidence", () => {
   });
 
   it("revalidates every Station after a runtime change even when another record is unreadable", () => {
-    const { registry } = setup({ runtimeVerifier: () => false });
+    let runtimeMatches = true;
+    const { registry } = setup({ runtimeVerifier: () => runtimeMatches });
     const observed = persist(registry, observedEvidence());
+    runtimeMatches = false;
     const unreadableStationId = `qdst_${sha256("unreadable-station")}`;
     const unreadablePath = join(registry.registryPath, unreadableStationId);
     mkdirSync(unreadablePath, { mode: 0o700 });

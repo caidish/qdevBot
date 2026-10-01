@@ -8,7 +8,7 @@
  * See: docs/superpowers/specs/2026-06-22-loop-goal-mode-spec.html#loop-api
  */
 
-import type { AgentSession } from "@mariozechner/pi-coding-agent";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 /** Why a driver run stopped. */
 export type StopReason =

@@ -219,7 +219,12 @@ describe("Workspace", () => {
     const stop = await screen.findByTestId("abort-button");
     fireEvent.click(stop);
 
+    expect(screen.getByTestId("abort-button").textContent).toBe("Stopping…");
+    expect((screen.getByTestId("abort-button") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("composer-status").textContent).toContain("Stopping QDevBot");
+
     await screen.findByTestId("send-button");
+    expect(screen.getByTestId("turn-stopped").textContent).toContain("Stopped by user");
     // The stream stopped early: the full scripted reply never completed.
     const assistant = screen.queryByTestId("msg-assistant");
     expect(assistant?.textContent ?? "").not.toContain("Ready for the next step");

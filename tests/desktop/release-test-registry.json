@@ -5,6 +5,7 @@
   "oraclePlan": "docs/superpowers/plans/2026-07-30-qdevbot-code-oss-primary-workbench-test-plan.md",
   "manualPlan": "manual_test.md",
   "manualCases": [
+    { "id": "MANUAL-QDB-SAFETY-RECONCILE-01", "test": "Test: QDB safe-value setup and Reconcile verify every target" },
     { "id": "MANUAL-STATION-SETUP-UX-01", "test": "Test: Two clear Station setup paths" },
     { "id": "MANUAL-DASHBOARD-LIVE-01", "test": "Test: Measurement Dashboard is a live scientific view" },
     { "id": "MANUAL-ANALYSIS-UX-01", "test": "Test: Optional data analysis is not confused with running an experiment" },
@@ -25,7 +26,10 @@
     { "id": "MANUAL-RELAUNCH-CONTINUE-01", "test": "Test: Relaunch offers an honest continuation path for a persisted running Session" },
     { "id": "MANUAL-MANAGEMENT-01", "test": "Test: Reversible Project, Experiment, Session, and Station management" },
     { "id": "MANUAL-MOCKDAC-E2E-01", "test": "Test: Home-to-Project journey with local MockDAC Station YAML" },
-    { "id": "MANUAL-QDB-E2E-01", "test": "Test: New benchmark Project with QDB_XNEDOFZGI Station YAML" }
+    { "id": "MANUAL-QDB-E2E-01", "test": "Test: New benchmark Project with QDB_XNEDOFZGI Station YAML" },
+    { "id": "MANUAL-MANAGED-PACKAGE-UPGRADE-01", "test": "Test: Installed-package Station survives an unrelated managed Runtime update" },
+    { "id": "MANUAL-MANAGED-SOURCE-UPGRADE-01", "test": "Test: Legacy frozen source Station starts after a managed Runtime upgrade" },
+    { "id": "MANUAL-BUILTIN-STATION-FIRST-AUTH-01", "test": "Test: Imported built-in Station health and first safety authorization" }
   ],
   "artifactRoot": "artifacts/desktop-release",
   "levels": [
@@ -555,7 +559,7 @@
     { "id": "WB-SAFE-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work" },
     { "id": "WB-SAFE-CHROME-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-SAFE-CHROME-SRC-01 refreshes native safety state from real control lifecycle events" },
     { "id": "WB-SAFE-MAIN-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-SAFE-MAIN-SRC-01 routes native safety through validated main-frame IPC and the direct supervisor socket" },
-    { "id": "WB-SAFE-SRC-02", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-SAFE-SRC-02 rejects raw safety methods while preserving analysis session.stop" },
+    { "id": "WB-SAFE-SRC-02", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-SAFE-SRC-02 keeps Emergency Stop host-owned while permitting normal Stop and analysis Stop" },
     { "id": "WB-SAFE-UNIT-01", "suite": "codeoss-unit", "file": "tests/desktop-codeoss/runtime-contracts.unit.ts", "test": "WB-SAFE-UNIT-01 binds sender/owner/revision/expiry and deduplicates operation IDs" },
     { "id": "WB-NOTIFY-SRC-01", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-NOTIFY-SRC-01 subscribes Electron main directly and delivers validated notification clicks through the fixed native channel" },
     { "id": "WB-DEEP-SRC-02", "suite": "contracts", "file": "tests/desktop-ui/test-primary-workbench-source.ts", "test": "WB-DEEP-SRC-02 sends rejected OS URLs only to the fixed branded safe-state channel" },
@@ -590,7 +594,7 @@
     { "id": "WB-PKG-TERM-01", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/advanced-terminal.spec.ts", "test": "WB-PKG-TERM-01 shows only the real integrated Terminal with outer Back and native safety" },
     { "id": "WB-SAFE-PKG-01", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops pre-live" },
     { "id": "WB-SAFE-PKG-02", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-02 executes the eight real fault × Stop/E-stop cases exactly once" },
-    { "id": "WB-SAFE-PKG-03", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-03 rejects malicious raw iframe safety RPCs without impairing native controls" },
+    { "id": "WB-SAFE-PKG-03", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-03 rejects a malicious raw iframe Emergency Stop RPC without impairing native controls" },
     { "id": "WB-SAFE-PKG-04", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-04 deduplicates double activation, Enter+click, and real outer-renderer response loss" },
     { "id": "WB-SAFE-PKG-05", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-05 traps and restores safety-dialog focus, cancels without dispatch, and announces completion" },
     { "id": "WB-SAFE-PKG-06", "suite": "native-simulated-boundaries", "file": "tests/desktop-release/e2e/native-safety.spec.ts", "test": "WB-SAFE-PKG-06 keeps native safety in keyboard and OS accessibility order for every dead-frame fault" },

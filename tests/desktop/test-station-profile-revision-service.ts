@@ -24,7 +24,12 @@ import type {
 } from "../../src/desktop/contract.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { DesktopStationProfileRevisionService } from "../../src/desktop/station-profile-revision-service.js";
+import type { DesktopStationDriverParameterCapability } from "../../src/desktop/station-driver-capability-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
+import {
+  DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+  DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+} from "../../src/desktop/declarative-station-safety.js";
 import { suitePython } from "./suite-python.js";
 import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
 
@@ -50,17 +55,27 @@ function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function fingerprint(createdAt: string, dependencyInputs: string[] = [], suffix = ""): DesktopRuntimeFingerprint {
+function fingerprint(
+  createdAt: string,
+  dependencyInputs: string[] = [],
+  suffix = "",
+  kind: "managed" | "conda" = "conda",
+): DesktopRuntimeFingerprint {
+  const releaseRoot = kind === "managed"
+    ? `/controlled/runtime/releases/runtime${suffix || "-initial"}`
+    : "/controlled/runtime";
   const identity = {
     schemaVersion: "qdevbot.runtime-fingerprint/1" as const,
-    environment: { kind: "conda" as const, path: "/controlled/runtime", pythonPath: "/controlled/runtime/bin/python" },
+    environment: kind === "managed"
+      ? { kind, path: "/controlled/runtime/managed", pythonPath: "/controlled/runtime/managed/bin/python" }
+      : { kind, path: "/controlled/runtime", pythonPath: "/controlled/runtime/bin/python" },
     python: {
-      executableRealPath: "/controlled/runtime/bin/python",
+      executableRealPath: `${releaseRoot}/bin/python`,
       executableSha256: hash(`python${suffix}`),
-      prefixRealPath: "/controlled/runtime",
-      basePrefixRealPath: "/controlled/runtime",
+      prefixRealPath: releaseRoot,
+      basePrefixRealPath: releaseRoot,
       basePackagesIncluded: false,
-      sitePackagesRealPaths: ["/controlled/runtime/lib/python3.12/site-packages"],
+      sitePackagesRealPaths: [`${releaseRoot}/lib/python3.12/site-packages`],
       siteStartup: {
         policy: "hashed-not-executed-v1" as const,
         targetsAttested: false as const,
@@ -75,7 +90,7 @@ function fingerprint(createdAt: string, dependencyInputs: string[] = [], suffix 
     },
     packages: { qcodes: "0.56.0" },
     packageArtifacts: {},
-    qcodesSchema: { path: "/controlled/runtime/qcodes/station.schema.json", sha256: hash("qcodes-schema") },
+    qcodesSchema: { path: `${releaseRoot}/qcodes/station.schema.json`, sha256: hash("qcodes-schema") },
     dependencies: dependencyInputs.map((requirement) => ({
       requirement,
       distribution: requirement.split(/[<>=!~]/, 1)[0]!.toLowerCase(),
@@ -105,6 +120,8 @@ interface FixtureHooks {
   validatorReadiness?: DesktopStationDraftValidation["controlReadiness"];
   validationExecutableSuffix?: () => string;
   reviewedParameterCapability?: boolean;
+  reviewedParameterValidator?: DesktopStationDriverParameterCapability["validator"];
+  runtimeKind?: "managed" | "conda";
 }
 
 async function setup(hooks: FixtureHooks = {}) {
@@ -166,7 +183,10 @@ async function setup(hooks: FixtureHooks = {}) {
   const runtime = {
     fingerprint(dependencies: string[] = []) {
       fingerprintCalls.push([...dependencies]);
-      return fingerprint(now.toISOString(), dependencies, hooks.runtimeSuffix?.() ?? "");
+      return fingerprint(now.toISOString(), dependencies, hooks.runtimeSuffix?.() ?? "", hooks.runtimeKind);
+    },
+    isPackagedManagedRuntime(value: DesktopRuntimeFingerprint) {
+      return hooks.runtimeKind === "managed" && value.environment.kind === "managed";
     },
   };
   const validator = {
@@ -176,8 +196,15 @@ async function setup(hooks: FixtureHooks = {}) {
     ): Promise<DesktopStationDraftValidation> {
       validationPythonPaths.push(typeof pinnedRuntime === "string" ? pinnedRuntime : pinnedRuntime?.pythonPath ?? "");
       hooks.afterValidate?.();
-      const fp = fingerprint(now.toISOString(), ["example-sdk==1.0.0"], hooks.runtimeSuffix?.() ?? "");
-      const validatorFp = fingerprint(now.toISOString(), ["example-sdk==1.0.0"], hooks.validationExecutableSuffix?.() ?? hooks.runtimeSuffix?.() ?? "");
+      const fp = fingerprint(
+        now.toISOString(), ["example-sdk==1.0.0"], hooks.runtimeSuffix?.() ?? "", hooks.runtimeKind,
+      );
+      const validatorFp = fingerprint(
+        now.toISOString(),
+        ["example-sdk==1.0.0"],
+        hooks.validationExecutableSuffix?.() ?? hooks.runtimeSuffix?.() ?? "",
+        hooks.runtimeKind,
+      );
       return {
         importable: true,
         controlReady: false,
@@ -217,7 +244,12 @@ async function setup(hooks: FixtureHooks = {}) {
           inventory: {
             instrumentName: input.instrumentName,
             inventoryId: hash(`inventory:${input.instrumentName}`),
-            parameters: [{ path: "voltage", gettable: true, settable: true }],
+            parameters: [{
+              path: "voltage",
+              gettable: true,
+              settable: true,
+              ...(hooks.reviewedParameterValidator ? { validator: hooks.reviewedParameterValidator } : {}),
+            }],
           },
           review: {
             reviewId: "00000000-0000-4000-8000-000000000001",
@@ -705,6 +737,52 @@ describe("DesktopStationProfileRevisionService", () => {
     expect(preview.validationToken).toBeUndefined();
   });
 
+  it("rejects declarative safety values outside the reviewed Driver validator", async () => {
+    const cases: Array<{
+      validator: NonNullable<DesktopStationDriverParameterCapability["validator"]>;
+      safeValue: string | number;
+      code: string;
+    }> = [
+      { validator: { kind: "Enum", allowedValues: ["tr_rkerr", "tr_shg"] }, safeValue: "0", code: "CONTROL_SAFETY_VALUE_NOT_ALLOWED" },
+      { validator: { kind: "Numbers", min: 0.55, max: 1.65 }, safeValue: 0, code: "CONTROL_SAFETY_VALUE_OUT_OF_RANGE" },
+    ];
+    for (const entry of cases) {
+      const fixture = await setup({
+        reviewedParameterCapability: true,
+        reviewedParameterValidator: entry.validator,
+      });
+      const descriptor: DesktopStationControlDescriptorV1 = {
+        schemaVersion: "qdevbot.station-control/1",
+        health: { readbacks: [{ instrument: "meter", parameter: "voltage" }], identityQueries: [] },
+        safetyProvider: {
+          providerId: DECLARATIVE_STATION_SAFETY_PROVIDER_ID,
+          providerRevision: DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION,
+          abortSummary: "Return the reviewed parameter to its safe value.",
+          finalizationSummary: "Set and verify the reviewed safe value.",
+          finalReadbacks: [{ instrument: "meter", parameter: "voltage" }],
+          preserveStateSupported: false,
+          safetyPlan: {
+            schemaVersion: "qdevbot.declarative-safety-plan/1",
+            actions: [{ instrument: "meter", parameter: "voltage", safeValue: entry.safeValue }],
+          },
+        },
+      };
+      fixture.saveCandidate(fixture.model, descriptor, fixture.draft);
+
+      const preview = await fixture.service.preview({
+        draftId: fixture.draft.draftId,
+        expectedRevision: fixture.draft.revision,
+      });
+
+      expect(preview.issues).toContainEqual(expect.objectContaining({
+        severity: "error",
+        code: entry.code,
+        path: "$.controlDescriptor.safetyProvider.safetyPlan.actions[0].safeValue",
+      }));
+      expect(preview.validationToken).toBeUndefined();
+    }
+  });
+
   it("fails closed on token, revision-directory, and fixed-artifact symlinks", async () => {
     const tokenFixture = await setup();
     const tokenPreview = await tokenFixture.service.preview({ draftId: tokenFixture.draft.draftId, expectedRevision: tokenFixture.draft.revision });
@@ -1066,6 +1144,35 @@ describe("DesktopStationProfileRevisionService", () => {
     );
     expectPrivateMode(receiptPath, 0o600);
     expect(readFileSync(receiptPath, "utf8")).toContain("recordMac");
+  });
+
+  it("keeps source Driver review usable after an attested managed Runtime update", async () => {
+    let runtimeSuffix = "";
+    const fixture = await setup({
+      runtimeKind: "managed",
+      runtimeSuffix: () => runtimeSuffix,
+    });
+    const preview = await fixture.service.preview({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+    });
+    const revision = await fixture.service.commit({
+      draftId: fixture.draft.draftId,
+      expectedRevision: fixture.draft.revision,
+      validationToken: preview.validationToken!,
+    });
+
+    runtimeSuffix = "-app-update";
+    const review = fixture.service.reviewDriverExecutionTrust({ stationRevisionId: revision.stationRevisionId });
+    const authorization = fixture.service.confirmDriverExecutionTrust({
+      stationRevisionId: revision.stationRevisionId,
+      confirmationToken: review.confirmationToken,
+      confirmed: true,
+    });
+
+    expect(authorization.authority.stationRevisionId).toBe(revision.stationRevisionId);
+    expect(authorization.authority.runtimeFingerprintHash).toBe(revision.runtimeFingerprintHash);
+    expect(existsSync(join(fixture.root, "candidate-executed.txt"))).toBe(false);
   });
 
   it("rejects forged, expired, cross-revision, runtime-drifted, and non-explicit execution confirmations", async () => {

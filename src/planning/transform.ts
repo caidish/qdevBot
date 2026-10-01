@@ -4,8 +4,8 @@
  * the block is re-injected only when the active set changes.
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { UserMessage } from "@mariozechner/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { UserMessage } from "@earendil-works/pi-ai";
 import type { TodoManager } from "./manager.js";
 
 function buildReminderBlock(manager: TodoManager): string | null {

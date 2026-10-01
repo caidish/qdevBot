@@ -58,6 +58,7 @@ export type StreamItem =
   | { kind: "user"; id: number; sourceId?: string; text: string }
   | { kind: "assistant"; id: number; sourceId?: string; text: string }
   | { kind: "thinking"; id: number; sourceId?: string; text: string }
+  | { kind: "status"; id: number; sourceId?: string; text: string }
   | {
       kind: "tool";
       id: number;
@@ -430,6 +431,7 @@ export interface DesktopState {
   agentSessionId: string | null;
   stream: StreamItem[];
   turnActive: boolean;
+  abortInFlight: boolean;
   agentError: string | null;
   harness: DesktopHarnessState | null;
   approval: DesktopHarnessState["approval"];
@@ -635,6 +637,7 @@ const initialState: DesktopState = {
   agentSessionId: null,
   stream: [],
   turnActive: false,
+  abortInFlight: false,
   agentError: null,
   harness: null,
   approval: { pending: false },
@@ -2819,11 +2822,20 @@ export class DesktopStore {
     }
   };
 
-  resolveSafety = async (): Promise<void> => {
+  resolveSafety = async (recoveryStationId?: string, manualSafetyEvidence?: string): Promise<void> => {
     const project = this.state.project;
-    const experimentId = this.state.runtime?.controlExperimentId ?? (
-      this.state.safety?.safetyLock ? this.state.selection.experimentId : null
+    const selectedExperiment = project?.experiments.find(
+      (candidate) => candidate.experimentId === this.state.selection.experimentId,
     );
+    const legacyCandidates = project?.experiments.filter((candidate) => (
+      Boolean(candidate.stationSnapshotId)
+      && candidate.sessions.some((session) => ["failed", "interrupted", "stopped"].includes(session.status))
+    )) ?? [];
+    const experimentId = this.state.runtime?.controlExperimentId
+      ?? this.state.safety?.lastFailure?.experimentId
+      ?? this.state.recoveryNotice?.experimentId
+      ?? (selectedExperiment?.stationSnapshotId ? selectedExperiment.experimentId : null)
+      ?? (legacyCandidates.length === 1 ? legacyCandidates[0]!.experimentId : null);
     if (!project || !experimentId) {
       this.pushToast("warning", "Nothing to reconcile", "No active control Experiment owns the instruments.");
       return;
@@ -2841,9 +2853,15 @@ export class DesktopStore {
         projectId: project.projectId,
         experimentId,
         confirmVerifiedRecovery: true,
+        ...(recoveryStationId ? { recoveryStationId } : {}),
+        ...(recoveryStationId && manualSafetyEvidence ? {
+          confirmSafetyProvider: true,
+          manualSafetyEvidence: manualSafetyEvidence.trim(),
+        } : {}),
       });
       this.runtimeStatusSequence += 1;
       this.set({ safety, runtime, recoveryNotice: restoredRuntimeRecoveryNotice(runtime), controlFrontend: null });
+  // TODO(ledger:S12): Windows-side recovery priority is kept pending PM ruling. Desktop side: recoveryStationId takes precedence over tutorial Resume.
       if (tutorialRequiresExplicitResume) {
         this.pushToast(
           "success",
@@ -2854,10 +2872,16 @@ export class DesktopStore {
       }
       const resumed = await this.resumeRecoverySession(experimentId, failedSessionId);
       this.pushToast(
-        resumed ? "success" : "warning",
-        resumed ? "Station safe; Session recovered" : "Station safe; failed run ended",
+        resumed || recoveryStationId ? "success" : "warning",
+        resumed
+          ? "Station safe; Session recovered"
+          : recoveryStationId
+            ? "Station safe; use the corrected Station"
+            : "Station safe; failed run ended",
         resumed
           ? `Fresh readbacks verified and a new control runtime is attached to the same Agent context and Notebook. ${JSON.stringify(verificationReadbacks)}`
+          : recoveryStationId
+            ? `Fresh readbacks from the corrected Station revision verified every declared safe target. The failed Experiment keeps its immutable history; create a new Experiment with the corrected Station. ${JSON.stringify(verificationReadbacks)}`
           : `Fresh readbacks verified. Select the failed Session and use Continue Session to keep its context. ${JSON.stringify(verificationReadbacks)}`,
       );
     } catch (error) {
@@ -3557,18 +3581,24 @@ export class DesktopStore {
     this.set({ runtimeSetup: { ...this.state.runtimeSetup, managed: runtime, environments, loading: false, error: null } });
 
     const selected = environments.find((environment) => environment.selected);
-    if (selected) {
+    if (selected && selected.kind !== "managed") {
       if (selected.status !== "ready") {
         throw new Error(`The selected Desktop runtime is not ready: ${selected.issues.join(" ")}`);
       }
       return;
     }
 
-    if (runtime.state === "not-installed") {
+    if (runtime.state === "not-installed" || runtime.state === "update-available") {
       if (await this.installManagedRuntime({ repair: false })) return;
       throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be installed.");
     }
-    if (runtime.state === "ready" || runtime.state === "update-available") {
+    if (runtime.state === "ready" && selected) {
+      if (selected.status !== "ready") {
+        throw new Error(`The selected Desktop runtime is not ready: ${selected.issues.join(" ")}`);
+      }
+      return;
+    }
+    if (runtime.state === "ready") {
       if (await this.selectEnvironment("managed", runtime.managedPath)) return;
       throw new Error(this.state.runtimeSetup.error ?? "The managed Desktop runtime could not be selected.");
     }
@@ -3961,6 +3991,25 @@ export class DesktopStore {
     }
   };
 
+  openStationRevisionSetup = async (stationRevisionId: string): Promise<boolean> => {
+    if (!stationRevisionId) return false;
+    try {
+      const { revision } = await this.client.call("station.revision.get", { stationRevisionId });
+      const loaded = await this.wizardLoadDraft(revision.draftId);
+      if (loaded) {
+        this.pushToast(
+          "info",
+          "Station setup opened",
+          "Review the current Driver, run its isolated check, and commit a new Station revision. The old revision was kept unchanged.",
+        );
+      }
+      return loaded;
+    } catch (error) {
+      this.pushToast("error", "Station setup could not be opened", describeError(error));
+      return false;
+    }
+  };
+
   /**
    * Confirm the exact-revision driver execution authorization with the
    * review's confirmation token, then re-promote so promotion v2 authorization
@@ -4078,6 +4127,7 @@ export class DesktopStore {
       await this.ensureRuntimeReady();
       const { project, journey } = await this.client.call("tutorial.create", {});
       this.set({ tutorial: journey, tutorialDeleted: null });
+      await this.loadStations();
       await this.enterWorkspace(project);
       this.pushToast("success", "Tutorial ready", "Sample Project created or reopened with its simulated Station.");
       return true;
@@ -5277,7 +5327,7 @@ export class DesktopStore {
           (candidate) => candidate.driver.driverRevisionId === instrument?.driverRevisionId,
         );
         if (!instrument || !attachment || !this.isRecoveredCapabilityExact(summary, capability, modelSha256, attachment)) {
-          throw new Error("Recovered capability detail did not match the current model, runtime, or driver source; re-inspect every instrument.");
+          throw new Error("Recovered capability detail did not match the current model or Driver source; re-inspect every instrument.");
         }
         next[instrument.name] = {
           inventory: capability.inventory,
@@ -5290,7 +5340,7 @@ export class DesktopStore {
 
       const missing = sourceInstruments.filter((instrument) => !next[instrument.name]).map((instrument) => instrument.name);
       const error = summaries.length === 0
-        ? "No exact durable capability review matches this draft revision, model, driver source, and runtime. Re-inspect every instrument."
+        ? "No saved capability review matches this draft revision, model, and Driver source. Inspect each instrument once."
         : missing.length > 0
           ? `Recovered ${summaries.length} exact review${summaries.length === 1 ? "" : "s"}; re-inspect: ${missing.join(", ")}.`
           : null;
@@ -6177,11 +6227,40 @@ export class DesktopStore {
   };
 
   abort = async (): Promise<void> => {
+    if (this.state.abortInFlight) return;
+    const sessionId = this.state.selection.sessionId;
+    const key = this.eventKey(sessionId);
+    const wasTurnActive = this.contextKey() === key
+      ? this.state.turnActive
+      : (this.state.viewBySession[key]?.turnActive ?? false);
+    this.set({ abortInFlight: true });
     try {
-      this.client.setSessionContext(this.state.selection.sessionId);
+      this.client.setSessionContext(sessionId);
       await this.client.call("abort", {});
+      const bucket = this.state.viewBySession[key] ?? emptySessionView();
+      const stopped = wasTurnActive
+        ? { kind: "status" as const, id: (streamSeq += 1), text: "Stopped by user." }
+        : null;
+      this.set({
+        ...(this.contextKey() === key
+          ? {
+              turnActive: false,
+              ...(stopped ? { stream: [...this.state.stream, stopped] } : {}),
+            }
+          : {}),
+        viewBySession: {
+          ...this.state.viewBySession,
+          [key]: {
+            ...bucket,
+            turnActive: false,
+            ...(stopped ? { stream: [...bucket.stream, stopped] } : {}),
+          },
+        },
+      });
     } catch (error) {
       this.set({ agentError: describeError(error) });
+    } finally {
+      this.set({ abortInFlight: false });
     }
   };
 

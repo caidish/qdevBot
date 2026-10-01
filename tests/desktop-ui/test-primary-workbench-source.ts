@@ -594,6 +594,10 @@ describe("primary Workbench executable source architecture", () => {
     expect(quitItems[0].getText(menubar)).toContain("qdevbot-quit-requested");
     expect(quitItems[0].getText(menubar)).toContain("CommandOrControl+Q");
     expect(menubar.getText()).toContain("fileMenu.append(quitItem)");
+    const application = sourceFile(applicationPath).getText();
+    expect(application).toContain("desktop.supervisor.shutdown");
+    expect(application).toContain("await this.shutdownQdevbotSupervisor()");
+    expect(application).toContain("Leave Running");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
@@ -665,6 +669,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(requestMethods.sort()).toEqual([
       "desktop.state.get",
       "desktop.state.get",
+      "desktop.supervisor.shutdown",
       "experiment.emergencyStop",
       "experiment.stop",
       "experiment.stop.preview",
@@ -807,5 +812,15 @@ describe("primary Workbench executable source architecture", () => {
       if (reference === webviewBinding.identifier || isIdentifierWrite(reference)) continue;
       expect(ts.isPropertyAccessExpression(reference.parent) && reference.parent.expression === reference && allowedWebviewUses.has(reference.parent.name.text), `IWebviewElement has an untraceable alias/escape at ${reference.getStart(host)}`).toBe(true);
     }
+  });
+
+  it("WB-JUPYTER-COOKIE-SRC-01 removes only legacy port-named localhost login cookies", () => {
+    const application = sourceFile(applicationPath).getText();
+    expect(application).toContain("this.removeLegacyQdevbotJupyterCookies();");
+    expect(application).toContain("cookies.get({ domain: 'localhost' })");
+    expect(application).toContain("/^username-localhost-(\\d{1,5})$/");
+    expect(application).toContain("cookie.domain === 'localhost' && cookie.path === '/' && cookie.httpOnly");
+    expect(application).toContain("port > 0 && port <= 65535");
+    expect(application).toContain("cookies.remove(`${cookie.secure ? 'https' : 'http'}://localhost/`, cookie.name)");
   });
 });

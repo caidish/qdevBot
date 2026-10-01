@@ -13,7 +13,7 @@
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync, chmodSync } from "fs";
 import { join, resolve, relative, sep as pathSep } from "path";
-import { homedir } from "os";
+import { qdevbotHome } from "./qdevbot-home.js";
 import {
   type CompactionConfig,
   type ToolResultPruningConfig,
@@ -209,7 +209,7 @@ export interface SettingConfig {
 
 // --- Path constants ---
 
-const QDEVBOT_DIR = join(homedir(), ".qdevbot");
+const QDEVBOT_DIR = qdevbotHome();
 const LEGACY_CONFIG_PATH = join(QDEVBOT_DIR, "config.json");
 const CONFIG_DIR = join(QDEVBOT_DIR, "config");
 const MODEL_CONFIG_PATH = join(CONFIG_DIR, "model.json");
@@ -804,7 +804,7 @@ export { resolveCompactionConfig };
 
 const DEFAULT_SUBAGENT: SubagentConfig = {
   enabled: true,
-  logDir: join(homedir(), ".qdevbot", "subagent-logs"),
+  logDir: join(qdevbotHome(), "subagent-logs"),
   maxLogFiles: 100,
   roles: {},
 };

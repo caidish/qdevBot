@@ -37,7 +37,7 @@ describe("canonicalizeArgs", () => {
 });
 
 import { extractSignatures, extractErrorMap } from "../../src/hooks/doom-loop.js";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
 function asstWithToolUse(id: string, name: string, args: unknown): AgentMessage {
   return {

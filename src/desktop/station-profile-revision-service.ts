@@ -43,11 +43,17 @@ import type {
   DesktopStationDriverAssistantService,
 } from "./station-driver-assistant-service.js";
 import type { DesktopStationDraftService } from "./station-draft-service.js";
-import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  frozenSourceAuthorizationRuntimeIsCompatible,
+  installedPackageAuthorityMatchesRuntime,
+  runtimeFingerprintEvidenceMatches,
+  type DesktopRuntimeEnvironmentService,
+} from "./runtime-environment-service.js";
 import type { DesktopStationDriverCapabilityService } from "./station-driver-capability-service.js";
 import type {
   DesktopInstalledPackageDriverCapabilityInventoryV1,
   DesktopInstalledPackageDriverObservedParameterReviewV1,
+  DesktopStationDriverParameterCapability,
 } from "./station-driver-capability-service.js";
 import {
   DesktopStationYamlBuilderService,
@@ -90,7 +96,8 @@ const BUNDLE_NAME_PATTERN = /^([a-f0-9]{64})\.([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9
 type DriverAssistant = Pick<DesktopStationDriverAssistantService,
   "getProfileCandidate" | "resolveReviewedStaticCapabilities" | "withProfileCandidateLock">;
 type DraftValidator = Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
-type RuntimeEnvironment = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+type RuntimeEnvironment = Pick<DesktopRuntimeEnvironmentService, "fingerprint"> &
+  Partial<Pick<DesktopRuntimeEnvironmentService, "isPackagedManagedRuntime">>;
 
 interface RevisionDriverArtifact {
   binding: DesktopStationProfileDriverBinding;
@@ -554,6 +561,7 @@ function parameterReferenceIssues(
   bindings: ReadonlyMap<string, { binding: DesktopStationYamlResolvedDriver }>,
   readableParametersByInstrument: ReadonlyMap<string, ReadonlySet<string>>,
   settableParametersByInstrument: ReadonlyMap<string, ReadonlySet<string>>,
+  validatorsByInstrument: ReadonlyMap<string, ReadonlyMap<string, DesktopStationDriverParameterCapability["validator"]>>,
 ): DesktopStationDraftIssue[] {
   if (!descriptor) return [];
   const allowed = new Map<string, Set<string>>();
@@ -615,6 +623,28 @@ function parameterReferenceIssues(
         path: `$.controlDescriptor.safetyProvider.safetyPlan.actions[${index}].parameter`,
         message: "Built-in safety actions require a parameter reviewed as both readable and writable.",
       });
+    } else {
+      const validator = validatorsByInstrument.get(action.instrument)?.get(parameter.path);
+      const valuePath = `$.controlDescriptor.safetyProvider.safetyPlan.actions[${index}].safeValue`;
+      if (validator?.allowedValues && !validator.allowedValues.some((value) => Object.is(value, action.safeValue))) {
+        issues.push({
+          severity: "error",
+          code: "CONTROL_SAFETY_VALUE_NOT_ALLOWED",
+          path: valuePath,
+          message: `Safe value must be one of the Driver values: ${validator.allowedValues.map(String).join(", ")}.`,
+        });
+      } else if (validator && (validator.min !== undefined || validator.max !== undefined) && (
+        typeof action.safeValue !== "number" ||
+        validator.min !== undefined && action.safeValue < validator.min ||
+        validator.max !== undefined && action.safeValue > validator.max
+      )) {
+        issues.push({
+          severity: "error",
+          code: "CONTROL_SAFETY_VALUE_OUT_OF_RANGE",
+          path: valuePath,
+          message: `Safe value must be inside the Driver range ${validator.min ?? "−∞"} to ${validator.max ?? "+∞"}.`,
+        });
+      }
     }
   }
   return issues;
@@ -1432,6 +1462,8 @@ export class DesktopStationProfileRevisionService {
         runtimeFingerprintHash: attachment.driver.authority.runtimeFingerprintHash,
         structuredModelSha256: binding.structuredModelSha256,
         instrumentName: binding.instrumentName,
+        inventoryId: binding.capabilityInventoryId,
+        capabilityReviewId: binding.capabilityReviewId,
       });
       if (
         !reviewed || reviewed.inventory.inventoryId !== binding.capabilityInventoryId ||
@@ -1512,12 +1544,12 @@ export class DesktopStationProfileRevisionService {
     for (const { attachment } of packageCapabilities) {
       const authority = attachment.driver.authority;
       const current = this.options.runtimeEnvironmentService.fingerprint([`${authority.distribution}==${authority.version}`]);
-      if (
-        current.fingerprintHash !== authority.runtimeFingerprintHash ||
-        current.python.executableRealPath !== authority.pythonExecutableRealPath ||
-        current.python.executableSha256 !== authority.pythonExecutableSha256 ||
-        canonicalJson(current.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
-      ) throw new Error("Installed package runtime authority changed before Station preview.");
+      if (!installedPackageAuthorityMatchesRuntime({
+        authority,
+        currentRuntime: current,
+        currentRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true,
+      })) throw new Error("Installed package runtime authority changed before Station preview.");
     }
     const dependencies = [...new Set([
       ...staticCapabilities.flatMap((capability) => capability.driver.dependencies),
@@ -1531,6 +1563,7 @@ export class DesktopStationProfileRevisionService {
     const structuredModelSha256 = sha256(canonicalJson(candidate.model));
     const readableParametersByInstrument = new Map<string, Set<string>>();
     const settableParametersByInstrument = new Map<string, Set<string>>();
+    const validatorsByInstrument = new Map<string, Map<string, DesktopStationDriverParameterCapability["validator"]>>();
     const capabilities = staticCapabilities.map((capability) => {
       const instrumentModels = candidate.model.instruments.filter((instrument) => (
         instrument.driverRevisionId === capability.driver.driverRevisionId
@@ -1557,6 +1590,11 @@ export class DesktopStationProfileRevisionService {
           inventory.parameters
             .filter((parameter) => parameter.settable && review.allowedParameterPaths.includes(parameter.path))
             .map((parameter) => parameter.path),
+        ));
+        validatorsByInstrument.set(inventory.instrumentName, new Map(
+          inventory.parameters
+            .filter((parameter) => review.allowedParameterPaths.includes(parameter.path))
+            .map((parameter) => [parameter.path, parameter.validator]),
         ));
       }
       const allowedParameterPaths = exactReviews.slice(1).reduce(
@@ -1602,6 +1640,11 @@ export class DesktopStationProfileRevisionService {
         capability.inventory.parameters
           .filter((parameter) => parameter.settable && capability.capabilityReview.allowedParameterPaths.includes(parameter.path))
           .map((parameter) => parameter.path),
+      ));
+      validatorsByInstrument.set(capability.inventory.instrumentName, new Map(
+        capability.inventory.parameters
+          .filter((parameter) => capability.capabilityReview.allowedParameterPaths.includes(parameter.path))
+          .map((parameter) => [parameter.path, parameter.validator]),
       ));
     }
     const builder = new DesktopStationYamlBuilderService((driverRevisionId) => {
@@ -1653,6 +1696,7 @@ export class DesktopStationProfileRevisionService {
         capabilityMap,
         readableParametersByInstrument,
         settableParametersByInstrument,
+        validatorsByInstrument,
       ));
     }
     const controlReadiness: DesktopStationRevision["controlReadiness"] = validation.controlReadiness === "ready"
@@ -1823,12 +1867,12 @@ export class DesktopStationProfileRevisionService {
       const packageRuntime = this.options.runtimeEnvironmentService.fingerprint([
         `${authority.distribution}==${authority.version}`,
       ]);
-      if (
-        packageRuntime.fingerprintHash !== authority.runtimeFingerprintHash ||
-        packageRuntime.python.executableRealPath !== authority.pythonExecutableRealPath ||
-        packageRuntime.python.executableSha256 !== authority.pythonExecutableSha256 ||
-        canonicalJson(packageRuntime.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
-      ) throw new Error("Installed package runtime authority changed before the Station authority commit point.");
+      if (!installedPackageAuthorityMatchesRuntime({
+        authority,
+        currentRuntime: packageRuntime,
+        currentRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(packageRuntime) === true,
+      })) throw new Error("Installed package runtime authority changed before the Station authority commit point.");
     }
     const dependencies = [...new Set([
       ...built.capabilities.flatMap((capability) => capability.driver.dependencies),
@@ -2114,7 +2158,7 @@ export class DesktopStationProfileRevisionService {
           inventory.attachmentReviewId !== binding.reviewId || inventory.draftId !== manifest.provenance.draftId ||
           inventory.draftRevision !== manifest.provenance.draftRevision ||
           inventory.capabilityContextSha256 !== publicCapability.capabilityContextSha256 ||
-          inventory.runtimeFingerprintHash !== binding.runtimeFingerprintHash ||
+          !SHA256_PATTERN.test(inventory.runtimeFingerprintHash) ||
           inventory.qcodesVersion !== manifest.identity.qcodesValidation.version ||
           inventory.structuredModelSha256 !== publicCapability.structuredModelSha256 ||
           inventory.observationStatus !== "observed" || inventory.trustedInventoryCompletion !== false ||
@@ -2132,7 +2176,7 @@ export class DesktopStationProfileRevisionService {
           capabilityReview.draftId !== manifest.provenance.draftId ||
           capabilityReview.draftRevision !== manifest.provenance.draftRevision ||
           capabilityReview.capabilityContextSha256 !== publicCapability.capabilityContextSha256 ||
-          capabilityReview.runtimeFingerprintHash !== binding.runtimeFingerprintHash ||
+          capabilityReview.runtimeFingerprintHash !== inventory.runtimeFingerprintHash ||
           capabilityReview.structuredModelSha256 !== publicCapability.structuredModelSha256 ||
           capabilityReview.reviewedParameterPathsSha256 !== publicCapability.reviewedParameterPathsSha256 ||
           capabilityReview.reviewedParameterPathsSha256 !== sha256(canonicalJson(capabilityReview.allowedParameterPaths)) ||
@@ -2385,22 +2429,44 @@ export class DesktopStationProfileRevisionService {
       const packageRuntime = this.options.runtimeEnvironmentService.fingerprint([
         `${authority.distribution}==${authority.version}`,
       ]);
-      if (
-        packageRuntime.fingerprintHash !== authority.runtimeFingerprintHash ||
-        packageRuntime.python.executableRealPath !== authority.pythonExecutableRealPath ||
-        packageRuntime.python.executableSha256 !== authority.pythonExecutableSha256 ||
-        canonicalJson(packageRuntime.packageArtifacts[authority.distribution]) !== canonicalJson(authority.packageArtifact)
-      ) throw new Error("Installed package execution trust runtime authority changed after revision commit.");
+      if (!installedPackageAuthorityMatchesRuntime({
+        authority,
+        currentRuntime: packageRuntime,
+        currentRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(packageRuntime) === true,
+      })) throw new Error(
+        "Installed Driver package changed after this Station revision was committed. Open Station setup, review the current package, run its isolated Driver check, and commit a new Station revision.",
+      );
     }
     const dependencies = [...new Set([
       ...bundle.drivers.flatMap((driver) => driver.binding.dependencies),
       ...(bundle.packageDrivers ?? []).flatMap((driver) => driver.binding.dependencies),
     ])].sort();
     const current = this.options.runtimeEnvironmentService.fingerprint(dependencies);
+    const sourceOnlyRuntimeCompatible = frozenSourceAuthorizationRuntimeIsCompatible({
+      authorizedRuntimeKind: bundle.runtimeFingerprint.environment.kind,
+      authorizedRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      currentRuntimeFingerprintHash: current.fingerprintHash,
+      selectedRuntimeKind: current.environment.kind,
+      selectedRuntimeIsPackagedManaged:
+        this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true,
+      snapshotRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+      sourceOnlyAuthorization: (bundle.packageDrivers?.length ?? 0) === 0,
+    });
+    const packageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+      (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+        authority: driver.driverManifest.authority,
+        currentRuntime: current,
+        currentRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(current) === true,
+      }));
     if (
-      current.fingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
-      canonicalJson(withoutRuntimeTimestamp(current)) !== canonicalJson(bundle.runtimeFingerprint)
-    ) throw new Error("Driver execution trust runtime fingerprint changed after revision commit.");
+      !runtimeFingerprintEvidenceMatches(current, bundle.runtimeFingerprint) &&
+      !sourceOnlyRuntimeCompatible &&
+      !packageRuntimeCompatible
+    ) throw new Error(
+      "Driver execution trust runtime fingerprint changed. Open Station setup, recheck the Driver in the current Runtime, and commit a new Station revision before authorizing it.",
+    );
   }
 
   private decodeExecutionTrustToken(token: string): Buffer {

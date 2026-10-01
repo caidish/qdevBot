@@ -110,7 +110,7 @@ describe("DesktopDataProvenanceService", () => {
     expect(existsSync(`${destination}.tmp`)).toBe(false);
   });
 
-  it("correlates Project-owned runtime outputs to their Experiment and Session", () => {
+  it("correlates Project-owned runtime output revisions to their Experiment and Session", () => {
     const item = fixture();
     const relativePath = `artifacts/${item.experiment.experimentId}/scan-summary.json`;
     writeFileSync(join(item.projectPath, relativePath), '{"complete":true}\n', "utf8");
@@ -145,14 +145,16 @@ describe("DesktopDataProvenanceService", () => {
     }).provenanceId).toBe(output.provenanceId);
     expect(restartedService.list(item.experiment.experimentId)).toHaveLength(1);
     writeFileSync(join(item.projectPath, relativePath), '{"complete":false}\n', "utf8");
-    expect(() => restartedService.recordProjectOutput({
+    const revised = restartedService.recordProjectOutput({
       experimentId: item.experiment.experimentId,
       sessionId: item.session.sessionId,
       sourceKind: "qdevbot",
       relativePath,
       outputId: "scan-summary-v1",
       measurementId: "scan",
-    })).toThrow(/immutable/i);
+    });
+    expect(revised.provenanceId).not.toBe(output.provenanceId);
+    expect(restartedService.list(item.experiment.experimentId)).toHaveLength(2);
     expect(() => item.service.recordProjectOutput({
       experimentId: item.experiment.experimentId,
       sourceKind: "measureit",

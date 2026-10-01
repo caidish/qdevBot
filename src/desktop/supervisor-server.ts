@@ -9,12 +9,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import type { Writable } from "node:stream";
-import type { DesktopEvent } from "./contract.js";
+import { DESKTOP_SCHEMA_VERSION, type DesktopEvent, type DesktopRequest, type DesktopResponse } from "./contract.js";
 import { DesktopAdapter, type DesktopAdapterOptions } from "./adapter.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 import {
   runDesktopProtocolConnection,
   type DesktopRequestHandler,
@@ -38,10 +38,12 @@ export interface DesktopSupervisorServer {
   pidPath: string;
   buildPath: string;
   pipeKeyPath?: string;
+  closed: Promise<void>;
   close(): Promise<void>;
 }
 
 export const DESKTOP_SUPERVISOR_BUILD_FILE = "qdevbot-desktop-build.json";
+const DESKTOP_SUPERVISOR_SHUTDOWN_METHOD = "desktop.supervisor.shutdown";
 
 function validBuildId(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -153,7 +155,7 @@ export async function startDesktopSupervisorServer(
   options: DesktopSupervisorServerOptions = {},
 ): Promise<DesktopSupervisorServer> {
   const requestedDirectory = options.runtimeDirectory
-    ?? join(homedir(), ".qdevbot", "runtime", "desktop-supervisor");
+    ?? join(qdevbotHome(), "runtime", "desktop-supervisor");
   if (!isAbsolute(requestedDirectory)) throw new Error("Desktop supervisor runtime directory must be absolute.");
   mkdirSync(requestedDirectory, { recursive: true, mode: 0o700 });
   if (lstatSync(requestedDirectory).isSymbolicLink() || !lstatSync(requestedDirectory).isDirectory()) {
@@ -220,7 +222,66 @@ export async function startDesktopSupervisorServer(
   const windowsPipeKey = process.platform === "win32"
     ? writeWindowsNamedPipeKey(runtimeDirectory)
     : undefined;
+  let activeRequests = 0;
+  let shutdownRequested = false;
+  const response = (
+    request: DesktopRequest,
+    result: { payload: Record<string, unknown> } | { error: { code: string; message: string; recoverable: boolean } },
+  ): DesktopResponse => ({
+    schemaVersion: DESKTOP_SCHEMA_VERSION,
+    requestId: request.requestId,
+    sessionId: request.sessionId,
+    ...(result as object),
+    ok: "payload" in result,
+  } as DesktopResponse);
+  const handler: DesktopRequestHandler = {
+    async handle(request) {
+      if (String(request.method) === DESKTOP_SUPERVISOR_SHUTDOWN_METHOD) {
+        if (
+          request.schemaVersion !== DESKTOP_SCHEMA_VERSION
+          || request.sessionId !== null
+          || Object.keys(request.payload).length > 0
+        ) {
+          return response(request, {
+            error: { code: "INVALID_REQUEST", message: "Supervisor shutdown requires an empty process-level request.", recoverable: false },
+          });
+        }
+        if (shutdownRequested || activeRequests > 0 || !adapter.shutdownIfIdle) {
+          return response(request, {
+            error: { code: "SUPERVISOR_BUSY", message: "The Desktop supervisor is not idle.", recoverable: true },
+          });
+        }
+        shutdownRequested = true;
+        try {
+          await adapter.shutdownIfIdle();
+          return response(request, { payload: { shutdown: true } });
+        } catch (error) {
+          shutdownRequested = false;
+          return response(request, {
+            error: {
+              code: "SUPERVISOR_BUSY",
+              message: error instanceof Error ? error.message : String(error),
+              recoverable: true,
+            },
+          });
+        }
+      }
+      if (shutdownRequested) {
+        return response(request, {
+          error: { code: "SUPERVISOR_BUSY", message: "The Desktop supervisor is shutting down.", recoverable: true },
+        });
+      }
+      activeRequests += 1;
+      try {
+        return await adapter.handle(request);
+      } finally {
+        activeRequests -= 1;
+      }
+    },
+  };
+  let closeSupervisor!: () => Promise<void>;
   const server = createServer((socket) => {
+    // TODO(ledger:S08): Windows side kept pending PM ruling. Desktop side: served each connection through the close-aware `handler` above (supervisor shutdown RPC via additionalMethods, active-request tracking, afterResponseWritten -> closeSupervisor) with no named-pipe peer authentication; until the ruling that `handler` is unused and the shutdown RPC is not accepted.
     void (async () => {
       if (windowsPipeKey) await authenticateWindowsNamedPipeClient(socket, windowsPipeKey.value);
       clients.add(socket);
@@ -254,14 +315,17 @@ export async function startDesktopSupervisorServer(
   }
 
   let closed = false;
-  return {
-    socketPath,
-    pidPath,
-    buildPath,
-    ...(windowsPipeKey ? { pipeKeyPath: windowsPipeKey.path } : {}),
-    async close() {
-      if (closed) return;
-      closed = true;
+  // TODO(ledger:S08): Windows side kept pending PM ruling (pipe key cleanup, pipeKeyPath). Desktop side: replaced the inline idempotent close() with closeSupervisor plus an awaitable `closed` promise. Carried for compilation only: resolveClosed/rejectClosed/closedPromise/closeSupervisor (the auto-merged close body settles them and auto-merged src/cli.ts awaits `supervisor.closed`).
+  let resolveClosed!: () => void;
+  let rejectClosed!: (error: unknown) => void;
+  const closedPromise = new Promise<void>((resolvePromise, rejectPromise) => {
+    resolveClosed = resolvePromise;
+    rejectClosed = rejectPromise;
+  });
+  closeSupervisor = async () => {
+    if (closed) return await closedPromise;
+    closed = true;
+    try {
       for (const client of clients) client.destroy();
       await closeServer(server);
       await adapter.dispose?.();
@@ -275,6 +339,18 @@ export async function startDesktopSupervisorServer(
         const record = JSON.parse(readFileSync(buildPath, "utf8")) as { pid?: unknown };
         if (record.pid === process.pid) unlinkSync(buildPath);
       }
-    },
+      resolveClosed();
+    } catch (error) {
+      rejectClosed(error);
+      throw error;
+    }
+  };
+  return {
+    socketPath,
+    pidPath,
+    buildPath,
+    ...(windowsPipeKey ? { pipeKeyPath: windowsPipeKey.path } : {}),
+    closed: closedPromise,
+    close: closeSupervisor,
   };
 }

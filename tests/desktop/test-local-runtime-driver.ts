@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
+import { createServer, type Server } from "node:net";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
@@ -1248,14 +1249,13 @@ async function driverWithAuthorizedPreserveProvider(
   const executionAuthorizationVerifier = (
     authorization: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[0],
     receipt: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[1],
-    candidate: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[2],
+    _candidate: Parameters<NonNullable<LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"]>>[2],
   ) => {
     if (!revisionService.verifyDriverExecutionAuthorizationReceipt(authorization, receipt)) return false;
     const bundle = revisionService.getVerifiedCommittedRevisionBundle(authorization.authority.stationRevisionId);
     const dependencies = [...new Set(authorization.authority.drivers.flatMap((driver) => driver.dependencies))].sort();
     const currentRuntime = runtimeEnvironmentService.fingerprint(dependencies);
     return currentRuntime.fingerprintHash === authorization.authority.runtimeFingerprintHash
-      && candidate.runtimeFingerprintHash === currentRuntime.fingerprintHash
       && bundle.manifestSha256 === authorization.authority.manifestSha256
       && bundle.revision.stationYamlSha256 === authorization.authority.stationYamlSha256
       && bundle.revision.controlDescriptorSha256 === authorization.authority.controlDescriptorSha256;
@@ -1817,7 +1817,11 @@ interface FakeProjectServerInternals {
   runtimePath: string | null;
   token: string | null;
   getExactRuntimeDependencies(): string[];
-  getKernelImportPaths(dependencies?: readonly string[]): string[];
+  getKernelRuntime(pythonPath: string, dependencies?: readonly string[]): {
+    importPaths: string[];
+    environmentRoot: string;
+    scriptsPath: string;
+  };
   waitForJupyter(): Promise<void>;
 }
 
@@ -1927,7 +1931,11 @@ function fakeProjectServerHarness(
   });
   const internals = driver as unknown as FakeProjectServerInternals;
   vi.spyOn(internals, "getExactRuntimeDependencies").mockReturnValue([]);
-  vi.spyOn(internals, "getKernelImportPaths").mockReturnValue([]);
+  vi.spyOn(internals, "getKernelRuntime").mockImplementation((selectedPythonPath) => ({
+    importPaths: [],
+    environmentRoot: dirname(dirname(realpathSync(selectedPythonPath))),
+    scriptsPath: dirname(realpathSync(selectedPythonPath)),
+  }));
   vi.spyOn(internals, "waitForJupyter").mockImplementation(async () => {
     if (!childReadyPath) return;
     const deadline = Date.now() + 2_000;
@@ -2487,6 +2495,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         const configPath = join(runtimePath, "jupyter_server_config.py");
         expect(realpathSync(configPath)).toBe(realpathSync(expectedConfigPath));
         const config = readFileSync(configPath, "utf8");
+        expect(config).toContain("c.IdentityProvider.cookie_name = 'qdevbot-login'");
         const assignment = config.match(/^c\.LabApp\.workspaces_dir = (.+)$/m)?.[1];
         const settingsAssignment = config.match(/^c\.LabApp\.user_settings_dir = (.+)$/m)?.[1];
         const consumed = readFileSync(fakeRuntime.spawnLedgerPath, "utf8").trim().split("\n")
@@ -4660,6 +4669,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         className: "MockDAC",
         instrumentName: "mock_dac",
       });
+      expect(JSON.parse(runChild({ ...payload, pythonExecutableRealPath: "/retired/runtime/bin/python" })))
+        .toMatchObject({ className: "MockDAC", instrumentName: "mock_dac" });
       expect(() => runChild({ ...payload, moduleSourceSha256: "f".repeat(64) }))
         .toThrow(/Installed package module changed after review/);
     },
@@ -4740,6 +4751,78 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     });
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
+  });
+
+  it("binds the requested loopback MCP endpoint with both current and legacy InstrMCP start signatures", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-instrmcp-start-signature-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    writeKernelSpec(
+      join(root, "jupyter-path"),
+      "qdevbot-instrmcp-start-signature",
+      "/usr/bin/python3",
+      "control",
+      [],
+      snapshot,
+      captureFrozenStationExecutionPayload(snapshot),
+      "a".repeat(32),
+      join(root, "status.json"),
+      join(root, "qcodes.db"),
+      join(root, "observability.json"),
+      join(root, "consent.json"),
+      {},
+      root,
+    );
+    const startup = readFileSync(
+      join(root, "jupyter-path", "kernels", "qdevbot-instrmcp-start-signature", "qdevbot_startup.py"),
+      "utf8",
+    );
+    const start = startup.indexOf("    __qdb_mcp_host = '127.0.0.1'");
+    const end = startup.indexOf("    __qdb_config = __qdb_extension._get_current_config()", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const startServerBlock = startup
+      .slice(start, end)
+      .split("\n")
+      .map((line) => line.startsWith("    ") ? line.slice(4) : line)
+      .join("\n");
+    const probe = [
+      "import inspect, json, os",
+      `block = ${JSON.stringify(startServerBlock)}`,
+      "os.environ['QDEVBOT_MCP_PORT'] = '53127'",
+      "class Modern:",
+      "    def __init__(self): self.bound = None",
+      "    def _do_start_server(self, announce=False, host=None, port=None): self.bound = (host, port)",
+      "modern = Modern()",
+      "__qdb_extension = modern",
+      "exec(block)",
+      "assert modern.bound == ('127.0.0.1', 53127)",
+      "class Legacy:",
+      "    def __init__(self):",
+      "        self.bound = None",
+      "        owner = self",
+      "        class Server:",
+      "            def __init__(self, ipython=None, host='127.0.0.1', port=8123): owner.bound = (host, port)",
+      "        self.JupyterMCPServer = Server",
+      "    def _do_start_server(self, announce=False): self.JupyterMCPServer(None)",
+      "legacy = Legacy()",
+      "original = legacy.JupyterMCPServer",
+      "__qdb_extension = legacy",
+      "exec(block)",
+      "assert legacy.bound == ('127.0.0.1', 53127)",
+      "assert legacy.JupyterMCPServer is original",
+      "print(json.dumps({'modern': modern.bound, 'legacy': legacy.bound}))",
+    ].join("\n");
+    const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", "-c", probe], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      modern: ["127.0.0.1", 53127],
+      legacy: ["127.0.0.1", 53127],
+    });
   });
 
   it("fails closed when executable Station bytes change after snapshot validation", () => {
@@ -6440,6 +6523,25 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
     });
   });
 
+  it("accepts a frozen Station snapshot rebound to a runtime already approved by the host verifier", async () => {
+    const provider = safetyProvider({
+      providerId: "lab.compatible-runtime-provider",
+      providerRevision: sha256("compatible-runtime-provider-v1"),
+    });
+    const { restartDriver, snapshot } = await driverWithAuthorizedPreserveProvider(provider);
+    const rebound = JSON.parse(readFileSync(snapshot.manifestPath, "utf8")) as DesktopStationSnapshot;
+    rebound.runtimeFingerprintHash = sha256("compatible-managed-runtime-update");
+    writeFileSync(snapshot.manifestPath, JSON.stringify(rebound));
+
+    await expect(restartDriver().previewSafetyFinalization(snapshot.snapshotId, {
+      preserveDeclaredState: true,
+    })).resolves.toMatchObject({
+      providerId: provider.providerId,
+      providerRevision: provider.providerRevision,
+      preserveDeclaredStateAllowed: true,
+    });
+  });
+
   it("refuses safety authorization when provider health identities differ from the frozen descriptor", async () => {
     const providerId = "lab.mismatched-health-provider";
     const providerSource = [
@@ -7330,6 +7432,16 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       model: "gpt-5.6-terra",
       profile: "measurement",
     });
+    let occupiedMcpPort: Server | null = createServer();
+    await new Promise<void>((resolvePromise, reject) => {
+      occupiedMcpPort!.once("error", (error: NodeJS.ErrnoException) => {
+        if (error.code === "EADDRINUSE") {
+          occupiedMcpPort = null;
+          resolvePromise();
+        } else reject(error);
+      });
+      occupiedMcpPort!.listen(8123, "127.0.0.1", resolvePromise);
+    });
 
     try {
       const server = await driver.startProjectServer(projectPath);
@@ -7398,7 +7510,7 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
         "client.start_channels()",
         "try:",
         "    client.wait_for_ready(timeout=15)",
-        "    message_id = client.execute('qdevbot_publish_observability(' + repr(payload) + ')', store_history=False, allow_stdin=False)",
+        "    message_id = client.execute(\"os = 'user value'; qdevbot_publish_observability(\" + repr(payload) + ')', store_history=False, allow_stdin=False)",
         "    deadline = time.monotonic() + 15",
         "    while time.monotonic() < deadline:",
         "        try:",
@@ -7426,10 +7538,11 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       expect(existsSync(join(projectPath, "data", experiment.experimentId, "qcodes.db"))).toBe(true);
 
       expect(endpoint).toEqual({
-        url: "http://127.0.0.1:8123/mcp",
+        url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/),
         transport: "http",
         local: true,
       });
+      expect(endpoint?.url).not.toBe("http://127.0.0.1:8123/mcp");
       expect(health).toMatchObject({
         endpointStatus: "reachable",
         failures: ["InstrMCP consent frontend is not attested for the active control kernel."],
@@ -7480,6 +7593,11 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
       await restartedDesktop.stopProjectServer();
     } finally {
       await driver.stopProjectServer();
+      if (occupiedMcpPort) {
+        await new Promise<void>((resolvePromise, reject) => occupiedMcpPort!.close((error) => (
+          error ? reject(error) : resolvePromise()
+        )));
+      }
     }
   }, 90_000);
 });

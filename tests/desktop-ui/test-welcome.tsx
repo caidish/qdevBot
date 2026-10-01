@@ -254,6 +254,21 @@ describe("WEL: Welcome information architecture", () => {
     expect(installRequest?.payload).toEqual({});
   });
 
+  it("WEL-7C updates a selected managed runtime before opening a Project with the same package version", async () => {
+    const { transport } = await renderWelcome();
+    transport.setManagedState("update-available");
+    const requests = vi.spyOn(transport, "request");
+
+    fireEvent.click(screen.getByTestId("action-tutorial"));
+    fireEvent.click(await screen.findByTestId("run-tutorial-button"));
+    await screen.findByTestId("agent-pane");
+
+    const methods = requests.mock.calls.map(([request]) => request.method);
+    expect(methods.indexOf("runtime.managed.install")).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf("runtime.managed.install")).toBeLessThan(methods.indexOf("tutorial.create"));
+    expect(requests.mock.calls.find(([request]) => request.method === "runtime.managed.install")?.[0].payload).toEqual({});
+  });
+
   it("WEL-8 station panel lists Stations and imports/adds endpoints via contract", async () => {
     await renderWelcome();
     fireEvent.click(screen.getByTestId("action-stations"));
@@ -285,6 +300,12 @@ describe("WEL: Welcome information architecture", () => {
       name: "Current corrected QDB Station",
       profileHash: "sha256:same-qdb-station-yaml",
       origin: "promotion" as const,
+      driverProbe: {
+        status: "observed",
+        drivers: [],
+        trustedImportCompletion: false,
+      } as DesktopStationSummary["driverProbe"],
+      drivers: fixturePromotedStation().drivers?.map((driver) => ({ ...driver, probeStatus: "observed" as const })),
       promotion: {
         ...fixturePromotedStation().promotion!,
         stationId: "qdst_current_corrected",
@@ -325,7 +346,9 @@ describe("WEL: Welcome information architecture", () => {
     expect(nextStep.textContent).toContain("cannot control instruments yet");
     const trustAction = within(nextStep).getByTestId("station-trust-primary-qdst_current_corrected");
     expect(trustAction.closest("details")).toBeNull();
-    expect(within(nextStep).getByTestId("station-probe-primary-qdst_current_corrected")).toBeTruthy();
+    expect(within(nextStep).getByTestId("station-probe-primary-qdst_current_corrected").textContent).toBe(
+      "Re-run isolated driver check",
+    );
 
     fireEvent.click(within(panel).getByTestId("station-toggle-previous-revisions"));
     const oldRow = await within(panel).findByTestId("station-qdst_older_ready");

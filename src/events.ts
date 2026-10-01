@@ -3,7 +3,7 @@
  * Provides a unified handler for streaming, tool use, heartbeats, and turn lifecycle.
  */
 
-import type { AgentSession, AgentSessionEventListener } from "@mariozechner/pi-coding-agent";
+import type { AgentSession, AgentSessionEventListener } from "@earendil-works/pi-coding-agent";
 
 export interface QdevBotEventCallbacks {
   /** Called when a text delta is received during streaming. */

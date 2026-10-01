@@ -100,6 +100,23 @@ class HeldSettingsTransport extends MockTransport {
   }
 }
 
+class FreshInstallTutorialTransport extends MockTransport {
+  private tutorialCreated = false;
+
+  override async request(request: DesktopRequest): Promise<DesktopResponse> {
+    if (request.method === "station.list" && !this.tutorialCreated) {
+      return {
+        requestId: request.requestId,
+        ok: true,
+        result: { stations: [] },
+      } as DesktopResponse;
+    }
+    const response = await super.request(request);
+    if (request.method === "tutorial.create" && response.ok) this.tutorialCreated = true;
+    return response;
+  }
+}
+
 describe("TUT: Tutorial journey", () => {
   it("TUT-1 Skip is prefs-only — zero requests, no project, and re-show works", async () => {
     const { store, transport } = await renderWelcome();
@@ -131,6 +148,15 @@ describe("TUT: Tutorial journey", () => {
     expect(second.tutorialId).toBe(first.tutorialId);
     expect(second.runId).toBe(first.runId);
     expect(store.getState().recents.filter((entry) => entry.name === "QDevBot Tutorial").length).toBe(before);
+  });
+
+  it("TUT-2a refreshes the Station Library after creating the bundled simulator on a fresh install", async () => {
+    const { store } = await renderWelcome(new FreshInstallTutorialTransport({ latency: 0 }));
+    await createTutorial();
+
+    const journey = store.getState().tutorial!;
+    expect(store.getState().stations.map((station) => station.stationId)).toContain(journey.stationId);
+    expect(screen.getByTestId("exp-start-control").hasAttribute("disabled")).toBe(false);
   });
 
   it("TUT-2b hides the guide when another Experiment in the Tutorial Project is selected", async () => {

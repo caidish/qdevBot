@@ -28,6 +28,8 @@ describe("method-aware request deadlines", () => {
     expect(desktopRequestTimeout({ method: "runtime.environment.fingerprint" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "project.open" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "tutorial.create" })).toBe(5 * 60_000);
+    expect(desktopRequestTimeout({ method: "experiment.start" })).toBe(10 * 60_000);
+    expect(desktopRequestTimeout({ method: "session.resume" })).toBe(10 * 60_000);
     expect(desktopRequestTimeout({ method: "experiment.stop" })).toBe(10 * 60_000);
     expect(desktopRequestTimeout({ method: "station.health" })).toBe(5 * 60_000);
     expect(desktopRequestTimeout({ method: "station.assistant.import.migration.get" })).toBe(5 * 60_000);

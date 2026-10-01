@@ -5,10 +5,13 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import type { DesktopInstalledPackageDriverAuthority, DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
   DesktopRuntimeEnvironmentService,
+  installedPackageAuthorityMatchesRuntime,
   pythonForEnvironment,
   resolveSelectedPythonLayout,
+  runtimeFingerprintEvidenceMatches,
   runtimeFingerprintProbeTimeoutMs,
   runtimeMetadataProbeTimeoutMs,
 } from "../../src/desktop/runtime-environment-service.js";
@@ -51,6 +54,158 @@ function compatibleProbe() {
 function fileHash(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function signedManagedFingerprint(releaseId: string): DesktopRuntimeFingerprint {
+  const release = `/Users/test/.qdevbot/runtime/releases/${releaseId}`;
+  const identity: Omit<DesktopRuntimeFingerprint, "fingerprintHash" | "createdAt"> = {
+    schemaVersion: "qdevbot.runtime-fingerprint/1",
+    environment: {
+      kind: "managed",
+      path: "/Users/test/.qdevbot/runtime/managed",
+      pythonPath: "/Users/test/.qdevbot/runtime/managed/bin/python",
+    },
+    python: {
+      executableRealPath: `${release}/python/bin/python3.12`,
+      executableSha256: "1".repeat(64),
+      prefixRealPath: `${release}/venv`,
+      basePrefixRealPath: `${release}/python`,
+      environmentMarkerSha256: createHash("sha256").update(`build-home:${releaseId}`).digest("hex"),
+      basePackagesIncluded: false,
+      sitePackagesRealPaths: [`${release}/venv/lib/python3.12/site-packages`],
+      siteStartup: {
+        policy: "hashed-not-executed-v1",
+        targetsAttested: false,
+        sha256: "2".repeat(64),
+        pthFileCount: 1,
+        executablePthFileCount: 1,
+      },
+      version: "3.12.12",
+      implementation: "CPython",
+      platform: "Darwin",
+      machine: "arm64",
+    },
+    packages: { instrmcp: "2.4.3", qcodes: "0.56.0" },
+    packageArtifacts: {
+      instrmcp: {
+        version: "2.4.3",
+        metadataSha256: "3".repeat(64),
+        recordSha256: "4".repeat(64),
+        installedFilesSha256: "5".repeat(64),
+        recordVerified: true,
+        editable: false,
+      },
+      qcodes: {
+        version: "0.56.0",
+        metadataSha256: "6".repeat(64),
+        recordSha256: "7".repeat(64),
+        installedFilesSha256: "8".repeat(64),
+        recordVerified: true,
+        editable: false,
+      },
+    },
+    qcodesSchema: {
+      path: `${release}/venv/lib/python3.12/site-packages/qcodes/dist/schemas/station-template.schema.json`,
+      sha256: "9".repeat(64),
+    },
+    dependencies: [{
+      requirement: "qcodes==0.56.0",
+      distribution: "qcodes",
+      installedVersion: "0.56.0",
+      distributionRecordSha256: "7".repeat(64),
+      markerApplies: true,
+      satisfied: true,
+    }],
+  };
+  return {
+    ...identity,
+    fingerprintHash: createHash("sha256").update(canonicalJson(identity)).digest("hex"),
+    createdAt: "2026-08-12T00:00:00.000Z",
+  };
+}
+
+function resignFingerprint(fingerprint: DesktopRuntimeFingerprint): DesktopRuntimeFingerprint {
+  const { fingerprintHash: _fingerprintHash, createdAt, ...identity } = fingerprint;
+  return {
+    ...identity,
+    fingerprintHash: createHash("sha256").update(canonicalJson(identity)).digest("hex"),
+    createdAt,
+  };
+}
+
+describe("installedPackageAuthorityMatchesRuntime", () => {
+  it("ignores QDevBot-managed Runtime updates but rejects target package changes and user-managed drift", () => {
+    const reviewed = signedManagedFingerprint("runtime-old");
+    const authority = {
+      runtimeFingerprintHash: reviewed.fingerprintHash,
+      pythonExecutableRealPath: reviewed.python.executableRealPath,
+      pythonExecutableSha256: reviewed.python.executableSha256,
+      distribution: "qcodes",
+      version: reviewed.packages.qcodes!,
+      packageArtifact: structuredClone(reviewed.packageArtifacts.qcodes!),
+    } as DesktopInstalledPackageDriverAuthority;
+    const current = resignFingerprint({
+      ...signedManagedFingerprint("runtime-current"),
+      packages: { qcodes: "0.56.0", instrmcp: "2.4.4" },
+      packageArtifacts: {
+        qcodes: structuredClone(reviewed.packageArtifacts.qcodes!),
+        instrmcp: {
+          ...reviewed.packageArtifacts.instrmcp!,
+          version: "2.4.4",
+          installedFilesSha256: "a".repeat(64),
+        },
+      },
+    });
+
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: current,
+      currentRuntimeIsPackagedManaged: true,
+    })).toBe(true);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: current,
+      currentRuntimeIsPackagedManaged: false,
+    })).toBe(false);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: resignFingerprint({
+        ...current,
+        packageArtifacts: {
+          ...current.packageArtifacts,
+          qcodes: { ...current.packageArtifacts.qcodes!, installedFilesSha256: "b".repeat(64) },
+        },
+      }),
+      currentRuntimeIsPackagedManaged: true,
+    })).toBe(false);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: resignFingerprint({
+        ...current,
+        python: { ...current.python, executableSha256: "c".repeat(64) },
+      }),
+      currentRuntimeIsPackagedManaged: true,
+    })).toBe(true);
+    expect(installedPackageAuthorityMatchesRuntime({
+      authority,
+      currentRuntime: resignFingerprint({
+        ...current,
+        python: { ...current.python, executableSha256: "c".repeat(64) },
+      }),
+      currentRuntimeIsPackagedManaged: false,
+    })).toBe(false);
+  });
+});
 
 function normalizedDependencies(dependencies: string[]) {
   const normalized: Array<{
@@ -172,6 +327,27 @@ function makeFingerprintService(root: string, conda: string, overrides: Construc
 // on its own terms, so each gets its own fixture rather than one bent to cover
 // both. Everything below this pair is shape-independent and runs on both.
 describe("DesktopRuntimeEnvironmentService managed layout", () => {
+  it("accepts a content-identical managed runtime after release relocation without weakening artifact checks", () => {
+    const previous = signedManagedFingerprint("runtime-old");
+    const current = signedManagedFingerprint("runtime-new");
+
+    expect(runtimeFingerprintEvidenceMatches(current, previous)).toBe(true);
+
+    const changedArtifact = structuredClone(current);
+    changedArtifact.packageArtifacts.qcodes.installedFilesSha256 = "a".repeat(64);
+    expect(runtimeFingerprintEvidenceMatches(resignFingerprint(changedArtifact), previous)).toBe(false);
+
+    const tampered = structuredClone(previous);
+    tampered.python.executableSha256 = "b".repeat(64);
+    expect(runtimeFingerprintEvidenceMatches(current, tampered)).toBe(false);
+
+    const nonManaged = resignFingerprint({
+      ...structuredClone(current),
+      environment: { ...current.environment, kind: "venv" },
+    });
+    expect(runtimeFingerprintEvidenceMatches(nonManaged, previous)).toBe(false);
+  });
+
   it("recognizes only the exact packaged managed-runtime launcher layout", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
     const release = join(root, "release");
@@ -221,6 +397,28 @@ describe("DesktopRuntimeEnvironmentService managed layout", () => {
       managedBasePrefixRealPath: realpathSync(join(release, "python")),
       managedRelocatable: true,
     });
+
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: join(root, "managed"),
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [],
+      probeRunner: compatibleProbe,
+    });
+    const packaged = signedManagedFingerprint("unused");
+    packaged.environment = {
+      kind: "managed",
+      path: join(root, "managed"),
+      pythonPath: join(root, "managed", "bin", "python"),
+    };
+    packaged.python.executableRealPath = realpathSync(join(release, "python", "bin", "python3.12"));
+    packaged.python.prefixRealPath = realpathSync(join(release, "venv"));
+    packaged.python.basePrefixRealPath = realpathSync(join(release, "python"));
+    expect(service.isPackagedManagedRuntime(packaged)).toBe(true);
+    expect(service.isPackagedManagedRuntime({
+      ...packaged,
+      environment: { ...packaged.environment, path: release },
+    })).toBe(false);
 
     writeFileSync(join(release, "bin", "python"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
     expect(resolveSelectedPythonLayout(join(root, "managed", "bin", "python"))).toMatchObject({
@@ -473,6 +671,66 @@ describe("DesktopRuntimeEnvironmentService", () => {
     expect(reordered.createdAt).not.toBe("");
     expect(runner).toHaveBeenLastCalledWith(pythonForEnvironment(conda, "conda"), ["pyvisa>=1.14", "qcodes==0.56.0"]);
     expect(() => service.fingerprint(["https://example.invalid/package.whl"])).toThrow(/package requirement/i);
+  });
+
+  it("re-attests a retained managed release while preserving the frozen logical runtime identity", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-retained-runtime-fingerprint-"));
+    const runtimeRoot = join(root, "runtime");
+    const oldRelease = makeEnvironment(join(runtimeRoot, "releases"), "old-release");
+    const currentRelease = makeEnvironment(join(runtimeRoot, "releases"), "current-release");
+    const managed = join(runtimeRoot, "managed");
+    symlinkSync(currentRelease, managed, "dir");
+    const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: managed,
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [],
+      probeRunner: compatibleProbe,
+      fingerprintRunner: runner,
+      dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies),
+    });
+    const recordedEnvironment = {
+      kind: "managed" as const,
+      path: managed,
+      pythonPath: join(managed, "bin", "python"),
+    };
+
+    const fingerprint = service.fingerprintRetainedManagedRelease(
+      oldRelease,
+      ["qcodes==0.56.0"],
+      recordedEnvironment,
+    );
+
+    expect(runner).toHaveBeenCalledWith(join(realpathSync(oldRelease), "bin", "python"), ["qcodes==0.56.0"]);
+    expect(fingerprint.environment).toEqual(recordedEnvironment);
+    expect(fingerprint.python.executableRealPath).toBe(realpathSync(join(oldRelease, "bin", "python")));
+    expect(() => service.fingerprintRetainedManagedRelease(
+      join(root, "outside"),
+      [],
+      recordedEnvironment,
+    )).toThrow(/retained managed release/i);
+  });
+
+  it("re-attests an unchanged recorded Conda environment even when another runtime is selected", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-recorded-conda-fingerprint-"));
+    const recorded = makeEnvironment(root, "recorded-conda");
+    const selected = makeEnvironment(root, "selected-conda");
+    const service = makeFingerprintService(root, selected);
+    const recordedEnvironment = {
+      kind: "conda" as const,
+      path: recorded,
+      pythonPath: join(recorded, "bin", "python"),
+    };
+
+    const fingerprint = service.fingerprintRecordedEnvironment(
+      recordedEnvironment,
+      ["qcodes==0.56.0"],
+    );
+
+    expect(fingerprint.environment).toEqual(recordedEnvironment);
+    expect(fingerprint.python.executableRealPath).toBe(realpathSync(join(recorded, "bin", "python")));
+    expect(service.getSelectedPythonPath()).toBe(join(selected, "bin", "python"));
   });
 
   it("reuses one expensive fingerprint during a Station-list verification window", () => {

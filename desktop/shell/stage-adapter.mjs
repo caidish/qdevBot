@@ -141,6 +141,7 @@ export function stageAdapterDeps({
   stageDir = STAGE_DIR,
   electronExecutable = resolveAdapterElectron({ cacheDir }),
 } = {}) {
+  // TODO(ledger:S11): Windows-side staging flow kept pending PM ruling. Desktop side: atomic temporary staging with Electron-compatible undici and Pi Node 20 patch.
   const hash = lockHash();
   const runtime = electronRuntime(electronExecutable);
   const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");

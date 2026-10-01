@@ -85,6 +85,8 @@ function adapterDependenciesSha256(nodeModules, packageLockSha256, cachedSha256)
   return sha256Tree(nodeModules, { exclude: excludeAdapterDependency });
 }
 
+// TODO(ledger:P09): Windows-side dependency hashing/cleanup is kept pending PM ruling. Desktop side: packagingNoise also excludes .DS_Store.
+
 /** Hash every input that contributes packaged extension bytes. */
 export function computeInstallSourceInputs(options = {}) {
   const resolved = paths(options);

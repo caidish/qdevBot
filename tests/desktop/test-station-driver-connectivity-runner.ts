@@ -50,7 +50,7 @@ function pythonExecutable(): string {
 }
 
 describe("DesktopStationDriverConnectivityRunner", () => {
-  it("CONNECT-RUN-1 imports the exact reviewed source and invokes the declared getter once before closing", async () => {
+  it("CONNECT-RUN-1 imports the exact reviewed source after a managed Runtime update and invokes the declared getter once", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-connectivity-runner-test-")));
     roots.push(root);
     const sitePackages = fakeQcodes(root);
@@ -84,7 +84,12 @@ describe("DesktopStationDriverConnectivityRunner", () => {
     const pythonPath = pythonExecutable();
     const runtimeIdentity = {
       fingerprintHash: runtimeFingerprintHash,
+      environment: { kind: "managed", path: root, pythonPath },
       python: { executableRealPath: pythonPath, sitePackagesRealPaths: [sitePackages] },
+    };
+    const currentRuntimeIdentity = {
+      ...runtimeIdentity,
+      fingerprintHash: sha256("current-managed-runtime"),
     };
     const bundle = {
       revision: { stationRevisionId, normalizedModelSha256: sha256("model") },
@@ -121,7 +126,8 @@ describe("DesktopStationDriverConnectivityRunner", () => {
     const runner = new DesktopStationDriverConnectivityRunner({
       revisionService,
       runtimeEnvironmentService: {
-        fingerprint: () => ({ ...structuredClone(runtimeIdentity), createdAt: "2026-08-06T00:00:00.000Z" }),
+        fingerprint: () => ({ ...structuredClone(currentRuntimeIdentity), createdAt: "2026-08-06T00:00:00.000Z" }),
+        isPackagedManagedRuntime: () => true,
       } as never,
       ledgerPath: join(root, "operations.jsonl"),
       createOperationId: () => "00000000-0000-4000-8000-000000000077",

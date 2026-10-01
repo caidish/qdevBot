@@ -6,8 +6,8 @@
  */
 
 import { Type, type Static } from "typebox";
-import type { AgentToolResult } from "@mariozechner/pi-agent-core";
-import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { isAbsolute, resolve as resolvePath, relative, dirname, join as pathJoin } from "node:path";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";

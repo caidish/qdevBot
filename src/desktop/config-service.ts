@@ -12,9 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ModelConfig, ProviderConfig } from "../config.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 import { applyPrivateMode, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
 const DEFAULT_MODEL_CONFIG: ModelConfig = {
@@ -112,7 +112,7 @@ export class DesktopConfigService {
   readonly lockPath: string;
 
   constructor(
-    configDirectory = join(homedir(), ".qdevbot", "config"),
+    configDirectory = join(qdevbotHome(), "config"),
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
     this.configDirectory = configDirectory;
@@ -126,7 +126,7 @@ export class DesktopConfigService {
       ? { kind: "conda" as const, path: process.env.CONDA_PREFIX }
       : process.env.VIRTUAL_ENV
         ? { kind: "venv" as const, path: process.env.VIRTUAL_ENV }
-        : { kind: "managed" as const, path: join(homedir(), ".qdevbot", "runtime") };
+        : { kind: "managed" as const, path: join(qdevbotHome(), "runtime") };
     return {
       configuredProviders: Object.entries(config.providers).map(([provider, value]) => ({
         provider,

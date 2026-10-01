@@ -309,19 +309,13 @@ export class DesktopDataProvenanceService {
         const existing = this.list(input.experimentId).find((entry) => (
           entry.operation === "output" &&
           entry.sessionId === input.sessionId &&
-          entry.outputId === input.outputId
+          entry.outputId === input.outputId &&
+          entry.sourceKind === candidate.sourceKind &&
+          entry.sourcePath === candidate.sourcePath &&
+          entry.sha256 === candidate.sha256 &&
+          entry.measurementId === candidate.measurementId
         ));
-        if (existing) {
-          if (
-            existing.sourceKind !== candidate.sourceKind ||
-            existing.sourcePath !== candidate.sourcePath ||
-            existing.sha256 !== candidate.sha256 ||
-            existing.measurementId !== candidate.measurementId
-          ) {
-            throw new Error(`Published output ${input.outputId} is immutable within its Session.`);
-          }
-          return existing;
-        }
+        if (existing) return existing;
       }
       return this.record(candidate);
     } finally {

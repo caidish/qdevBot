@@ -540,7 +540,7 @@ export function App({ botSession }: AppProps) {
 
           // /model <provider/modelId>
           if (sub) {
-            const registry = botSession.session.modelRegistry;
+            const registry = botSession.modelRegistry;
             const slashIdx = sub.indexOf("/");
             let provider: string;
             let modelId: string;
@@ -573,7 +573,7 @@ export function App({ botSession }: AppProps) {
             dispatch({ type: "SYSTEM_MESSAGE", text: "No model currently selected." });
             return;
           }
-          const registry = botSession.session.modelRegistry;
+          const registry = botSession.modelRegistry;
           const available = registry.getAvailable().map((m) => ({
             id: m.id,
             name: m.name,

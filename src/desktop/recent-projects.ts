@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
 import type { DesktopLibraryAction, DesktopProjectSummary } from "./contract.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 import { applyPrivateMode, renameReplaceSync } from "./platform-filesystem.js";
 
 export interface DesktopRecentProject {
@@ -17,7 +17,7 @@ export interface DesktopRecentProject {
 }
 
 export class DesktopRecentProjects {
-  constructor(readonly path = join(homedir(), ".qdevbot", "desktop", "recent-projects.json")) {}
+  constructor(readonly path = join(qdevbotHome(), "desktop", "recent-projects.json")) {}
 
   record(project: DesktopProjectSummary): void {
     const current = this.read().find((item) => item.projectId === project.projectId || item.path === project.path);

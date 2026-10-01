@@ -1,6 +1,8 @@
+diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
+index 44ae612..de1750b 100644
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
-@@ -3,8 +3,8 @@
+@@ -3,7 +3,7 @@
   *  Licensed under the MIT License. See License.txt in the project root for license information.
   *--------------------------------------------------------------------------------------------*/
  
@@ -9,8 +11,7 @@
  import { lstatSync, realpathSync } from 'node:fs';
  import { isAbsolute } from 'node:path';
  import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
- import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
-@@ -156,6 +156,7 @@
+@@ -156,6 +156,7 @@ export class CodeApplication extends Disposable {
  	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
  	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
  	private readonly qdevbotNativeNotifications = new Map<string, Notification>();
@@ -18,7 +19,7 @@
  
  	constructor(
  		private readonly mainProcessNodeIpcServer: NodeIPCServer,
-@@ -172,7 +173,10 @@
+@@ -172,12 +173,29 @@ export class CodeApplication extends Disposable {
  		@IUserDataProfilesMainService private readonly userDataProfilesMainService: IUserDataProfilesMainService
  	) {
  		super();
@@ -26,11 +27,30 @@
 +		if (this.productService.applicationName === 'qdevbot-desktop') {
 +			this.registerQdevbotSafetyAuthority();
 +			this.registerQdevbotQuitLifecycle();
++			this.removeLegacyQdevbotJupyterCookies();
 +		}
  
  		this.configureSession();
  		this.registerListeners();
-@@ -276,6 +280,92 @@
+ 	}
+ 
++	private removeLegacyQdevbotJupyterCookies(): void {
++		const cookies = session.defaultSession.cookies;
++		void cookies.get({ domain: 'localhost' }).then(async candidates => {
++			const legacy = candidates.filter(cookie => {
++				const match = /^username-localhost-(\d{1,5})$/.exec(cookie.name);
++				const port = match ? Number(match[1]) : 0;
++				return cookie.domain === 'localhost' && cookie.path === '/' && cookie.httpOnly && port > 0 && port <= 65535;
++			});
++			await Promise.all(legacy.map(cookie => cookies.remove(`${cookie.secure ? 'https' : 'http'}://localhost/`, cookie.name)));
++			if (legacy.length > 0) this.logService.info(`QDevBot removed ${legacy.length} legacy port-scoped Jupyter login cookies.`);
++		}).catch(error => this.logService.error('QDevBot legacy Jupyter cookie migration failed.', error));
++	}
++
+ 	private registerQdevbotSafetyAuthority(): void {
+ 		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
+ 			this.environmentMainService.appRoot,
+@@ -276,6 +294,102 @@ export class CodeApplication extends Disposable {
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -39,6 +59,13 @@
 +		const emitter = app as NodeJS.EventEmitter;
 +		emitter.on('qdevbot-quit-requested', onQuitRequested);
 +		this._register({ dispose: () => emitter.removeListener('qdevbot-quit-requested', onQuitRequested) });
++	}
++
++	private async shutdownQdevbotSupervisor(): Promise<void> {
++		const client = this.qdevbotSupervisorClient;
++		if (!client) throw new Error('QDevBot supervisor client is unavailable.');
++		this.unwrapQdevbotResponse(await client.request('desktop.supervisor.shutdown', {}, 30_000));
++		client.dispose();
 +	}
 +
 +	private async requestQdevbotQuit(): Promise<void> {
@@ -64,6 +91,7 @@
 +				return;
 +			}
 +			if (!snapshot.ownerId) {
++				await this.shutdownQdevbotSupervisor();
 +				app.quit();
 +				return;
 +			}
@@ -93,6 +121,7 @@
 +			if (choice.response === 1) {
 +				const current = await this.refreshQdevbotSafety();
 +				if (!current.ownerId) {
++					await this.shutdownQdevbotSupervisor();
 +					app.quit();
 +					return;
 +				}
@@ -102,6 +131,7 @@
 +				}
 +				await this.dispatchQdevbotSafety({ method: 'experiment.stop', ownerId: owner.ownerId });
 +			}
++			await this.shutdownQdevbotSupervisor();
 +			app.quit();
 +		} catch (error) {
 +			this.logService.error('QDevBot did not quit because safety finalization failed.', error);
@@ -123,7 +153,7 @@
  	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
  		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
  		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -572,11 +662,17 @@
+@@ -572,11 +686,17 @@ export class CodeApplication extends Disposable {
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
  				contents.on('before-input-event', (event, input) => {
@@ -143,7 +173,7 @@
  					owner.close();
  				});
  			}
-@@ -1190,6 +1286,13 @@
+@@ -1190,6 +1310,13 @@ export class CodeApplication extends Disposable {
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
@@ -157,9 +187,11 @@
  		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
  			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
  			if (windowsMainService.getWindowCount() === 0) {
+diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/menubar/electron-main/menubar.ts
+index 42d9f84..717714b 100644
 --- a/src/vs/platform/menubar/electron-main/menubar.ts
 +++ b/src/vs/platform/menubar/electron-main/menubar.ts
-@@ -389,24 +389,34 @@
+@@ -389,24 +389,34 @@ export class Menubar extends Disposable {
  	private installQdevbotMenu(): void {
  		const menubar = new Menu();
  		const invoke = (commandId: string) => () => this.runActionInRenderer({ type: 'commandId', commandId });
@@ -197,10 +229,23 @@
  		}
  
  		const navigate = new Menu();
-
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+index 2ad3a42..c4d0c9f 100644
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -87,6 +87,7 @@ function createConfirmationDialog(
+ ): HTMLDialogElement {
+ 	const dialog = document.createElement('dialog');
+ 	dialog.setAttribute(attribute, 'true');
++	dialog.setAttribute('aria-modal', 'true');
+ 	const form = document.createElement('form');
+ 	form.method = 'dialog';
+ 	const heading = document.createElement('h3');
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+index 341f68c..ea71cfd 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -288,7 +288,7 @@
+@@ -288,7 +288,7 @@ async function startQdevbotWorkbench(): Promise<void> {
  				root.setAttribute('data-qdevbot-state', 'skeleton');
  				fatal.remove();
  				void rotate('webview-crash').then(() => {
@@ -209,7 +254,8 @@
  					startRendererStartupTimeout();
  				}).catch(error => {
  					hostReloadAlreadyRotated = false;
-@@ -330,5 +330,9 @@
+@@ -329,6 +329,10 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		const pid = initial.pid!;
  		rendererMonitor = window.setInterval(() => {
  			if (rendererMonitor === undefined || rendererAttestationPending) return;
 +			if (!slot.querySelector(':scope > iframe.webview')) {
@@ -219,7 +265,9 @@
  			rendererAttestationPending = true;
  			void services.attestWebviewRenderer({ url, pid }).then(result => {
  				if (!result.alive) showFatalError(`Renderer process ${pid} exited unexpectedly.`);
-@@ -458,5 +462,11 @@
+@@ -456,7 +460,13 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 			showFatalError(String((error as Error).message ?? error));
+ 		}
  	});
 +	window.addEventListener('keydown', event => {
 +		if (event.key !== 'F6' || root.getAttribute('data-qdevbot-state') !== 'terminal') return;
@@ -231,19 +279,11 @@
  	startRendererStartupTimeout();
  	await safetyChrome.refresh();
  }
---- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
-+++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
-@@ -87,6 +87,7 @@
- ): HTMLDialogElement {
- 	const dialog = document.createElement('dialog');
- 	dialog.setAttribute(attribute, 'true');
-+	dialog.setAttribute('aria-modal', 'true');
- 	const form = document.createElement('form');
- 	form.method = 'dialog';
- 	const heading = document.createElement('h3');
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+index 9d6408c..45824f4 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
-@@ -15,7 +15,7 @@
+@@ -15,7 +15,7 @@ export interface QdevbotWebviewElement {
  	onFatalError(listener: (event: { message: string }) => void): { dispose(): void };
  	postMessage(message: unknown): Promise<boolean>;
  	reload(): void;
@@ -252,7 +292,7 @@
  }
  
  export interface QdevbotWorkbenchServices {
-@@ -68,9 +68,10 @@
+@@ -68,9 +68,10 @@ export async function launchQdevbotAdvancedTerminal(
  	if (!launch.ok) throw new Error(launch.code);
  	const instance = await terminalService.createTerminal({
  		config: {
@@ -264,9 +304,11 @@
  			strictEnv: true,
  			useShellEnvironment: false,
  			ignoreConfigurationCwd: true,
+diff --git a/src/vs/workbench/contrib/webview/browser/webviewElement.ts b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+index 9757c52..dd7cebe 100644
 --- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
 +++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
-@@ -691,20 +691,21 @@
+@@ -691,11 +691,11 @@ export class WebviewElement extends Disposable implements IWebview, WebviewFindD
  		});
  	}
  
@@ -281,8 +323,7 @@
  			throw new Error('Cannot recover an unmounted webview renderer.');
  		}
  
- 		this._messagePort?.close();
- 		this._messagePort = undefined;
+@@ -704,7 +704,8 @@ export class WebviewElement extends Disposable implements IWebview, WebviewFindD
  		this._state = new WebviewState.Initializing([]);
  		const replacement = this._createElement(this._options, this._content.options);
  		replacement.id = this.id;

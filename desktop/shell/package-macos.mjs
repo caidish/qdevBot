@@ -187,6 +187,8 @@ function withTemporaryGitMetadata(tree, action) {
 }
 
 export function ensurePreparedDependencies(tree, allowInstall) {
+  // TODO(ledger:P11): Windows-side Visual Studio probing and temporary Git metadata are kept pending PM ruling. Desktop side: preseeded darwin ripgrep/Electron caches.
+  // TODO(ledger:S09): Windows-side complete npm ci flow is kept pending PM ruling. Desktop side: split --ignore-scripts installs with Electron cache seeding.
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
   const gulpPath = existsSync(directGulpPath) ? directGulpPath : shimGulpPath;
@@ -315,6 +317,7 @@ function manifestRelativePath(from, to) {
 }
 
 function packageDesktop(options, targetPlatform) {
+  // TODO(ledger:P12): Windows-side generalized packageDesktop flow is kept pending PM ruling. Desktop side: packageDesktopUnlocked plus a build lock; hazard 1 is intentionally not refactored here.
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
   const requestedArch = options.arch ?? hostArch;
@@ -346,6 +349,7 @@ function packageDesktop(options, targetPlatform) {
   }
 
   const runtimeBundlePath = resolve(
+    // TODO(ledger:P10): Windows-side targetSlug-based runtime path is kept pending PM ruling. Desktop side: parameterized runtime path through shellCacheDir.
     options.managedRuntimeBundlePath
       ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
       ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-managed-runtime", `${targetSlug}-${requestedArch}`),
@@ -413,6 +417,7 @@ function packageDesktop(options, targetPlatform) {
     if (!existsSync(appPath)) throw new Error(`Reusable packaged host is missing: ${appPath}`);
     verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
   } else {
+    // TODO(ledger:S10): Windows-side post-build extension installation is kept pending PM ruling. Desktop side: atomic try/rollback structure installs inside the try block.
     rmSync(outputDirectory, { recursive: true, force: true });
     // A previous package leaves the staged extension behind in the prepared
     // tree, and `prepare` will not clear it while the patch queue is unchanged.
@@ -444,6 +449,7 @@ function packageDesktop(options, targetPlatform) {
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
   if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
   const resourcesRoot = targetPlatform === "darwin" ? join(appPath, "Contents", "Resources") : join(appPath, "resources");
+  // TODO(ledger:P13): Windows-side resourcesRoot, executable, and Authenticode content is kept pending PM ruling. Desktop side: macOS-only paths and indentation.
   const appRoot = join(resourcesRoot, "app");
   const packagedNativeRuntime = options.runBuild === undefined
     ? verifyNativeRuntime({
@@ -564,6 +570,8 @@ export function packageMacOS(options = {}) {
 export function packageWindows(options = {}) {
   return packageDesktop(options, "win32");
 }
+
+export const __testUtils = { ensurePreparedDependencies };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {

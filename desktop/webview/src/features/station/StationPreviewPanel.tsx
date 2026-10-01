@@ -37,8 +37,13 @@ function ExecutionEvidenceBadges({ evidence }: { evidence: DesktopStationProfile
 export function parseDeclarativeSafeValue(
   value: string,
   validatorKind?: string,
+  allowedValues?: Array<string | number | boolean | null>,
 ): DesktopDeclarativeStationSafetyActionV1["safeValue"] {
   const trimmed = value.trim();
+  if (allowedValues) {
+    const selected = allowedValues.find((candidate) => JSON.stringify(candidate) === trimmed);
+    if (selected !== undefined) return selected;
+  }
   // QCoDeS Enum commonly contains text values that look numeric or boolean.
   // Preserve their scalar type instead of guessing from spelling.
   if (validatorKind === "Enum") return trimmed;
@@ -47,6 +52,24 @@ export function parseDeclarativeSafeValue(
   if (trimmed === "null") return null;
   const numeric = Number(trimmed);
   return trimmed !== "" && Number.isFinite(numeric) ? numeric : trimmed;
+}
+
+export function declarativeSafeValueIssue(
+  value: string,
+  validator?: { kind: string; min?: number; max?: number; allowedValues?: Array<string | number | boolean | null> },
+): string | null {
+  if (!value.trim()) return "Choose or enter a safe value.";
+  const parsed = parseDeclarativeSafeValue(value, validator?.kind, validator?.allowedValues);
+  if (validator?.allowedValues && !validator.allowedValues.some((candidate) => Object.is(candidate, parsed))) {
+    return `Choose one of: ${validator.allowedValues.map(String).join(", ")}.`;
+  }
+  if (validator && (validator.min !== undefined || validator.max !== undefined)) {
+    if (typeof parsed !== "number" || !Number.isFinite(parsed)) return "Enter a number inside the Driver range.";
+    if (validator.min !== undefined && parsed < validator.min || validator.max !== undefined && parsed > validator.max) {
+      return `Driver range: ${validator.min ?? "−∞"} to ${validator.max ?? "+∞"}.`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -94,6 +117,9 @@ export function StationPreviewPanel() {
   const capabilityGateOpen = capabilityProgress.reviewed === capabilityProgress.total && capabilityProgress.total > 0;
   const preview = wizard.preview;
   const descriptorJson = wizard.controlDescriptorDraft;
+  const importedSafetyIsSourceBound = Boolean(
+    wizard.draft?.importSource && wizard.importMigration?.controlDescriptorSha256,
+  );
   const usableProviders = safetyProviderPackages.packages.filter(
     (entry) => entry.valid && entry.activeResolvable,
   );
@@ -138,7 +164,7 @@ export function StationPreviewPanel() {
         parameter: parameter.path,
         readable: readable.has(parameter.path),
         writable: writable.has(parameter.path),
-        validatorKind: inventoryByPath.get(parameter.path)?.validator?.kind,
+        validator: inventoryByPath.get(parameter.path)?.validator,
         unit: parameter.unit,
         value: JSON.stringify([instrument.name, parameter.path]),
       }));
@@ -155,7 +181,11 @@ export function StationPreviewPanel() {
         : [{
             instrument: candidate.instrument,
             parameter: candidate.parameter,
-            safeValue: parseDeclarativeSafeValue(target, candidate.validatorKind),
+            safeValue: parseDeclarativeSafeValue(
+              target,
+              candidate.validator?.kind,
+              candidate.validator?.allowedValues,
+            ),
           }];
     });
     if (!health || actions.length === 0) return;
@@ -245,13 +275,19 @@ export function StationPreviewPanel() {
           Choose the safe value for each output that QDevBot must restore on normal Stop or Emergency Stop. The
           built-in safety runner can only touch the reviewed parameters listed here; it does not generate device code.
         </p>
+        {importedSafetyIsSourceBound && (
+          <p className="qdb-panel-note" role="status" data-testid="preview-imported-safety-bound">
+            This imported Station already includes a safety setup. It is preserved exactly; generate the preview to
+            continue.
+          </p>
+        )}
         <label className="qdb-field">
           <span>Read this parameter to check that the Station is reachable</span>
           <select
             className="qdb-input"
             value={healthReadback}
             onChange={(event) => setHealthReadback(event.target.value)}
-            disabled={readbackCandidates.length === 0}
+            disabled={importedSafetyIsSourceBound || readbackCandidates.length === 0}
             data-testid="preview-built-in-health"
           >
             <option value="">Choose a readable parameter…</option>
@@ -271,12 +307,16 @@ export function StationPreviewPanel() {
           <ul className="qdb-station-list" data-testid="preview-safety-actions">
             {safetyCandidates.map((candidate) => {
               const selected = safetyTargets[candidate.value] !== undefined;
+              const issue = selected
+                ? declarativeSafeValueIssue(safetyTargets[candidate.value] ?? "", candidate.validator)
+                : null;
               return (
                 <li key={candidate.value} className="qdb-station-row">
                   <label className="qdb-dialog-check">
                     <input
                       type="checkbox"
                       checked={selected}
+                      disabled={importedSafetyIsSourceBound}
                       onChange={(event) => setSafetyTargets((current) => {
                         const next = { ...current };
                         if (event.target.checked) next[candidate.value] = "";
@@ -289,17 +329,38 @@ export function StationPreviewPanel() {
                   </label>
                   <label className="qdb-field qdb-field--grow">
                     <span>Safe value{candidate.unit ? ` (${candidate.unit})` : ""}</span>
-                    <input
-                      className="qdb-input"
-                      value={safetyTargets[candidate.value] ?? ""}
-                      disabled={!selected}
-                      onChange={(event) => setSafetyTargets((current) => ({
-                        ...current,
-                        [candidate.value]: event.target.value,
-                      }))}
-                      placeholder="for example 0"
-                      aria-label={`Safe value for ${candidate.instrument}.${candidate.parameter}`}
-                    />
+                    {candidate.validator?.allowedValues ? (
+                      <select
+                        className="qdb-input"
+                        value={safetyTargets[candidate.value] ?? ""}
+                        disabled={importedSafetyIsSourceBound || !selected}
+                        onChange={(event) => setSafetyTargets((current) => ({
+                          ...current,
+                          [candidate.value]: event.target.value,
+                        }))}
+                        aria-label={`Safe value for ${candidate.instrument}.${candidate.parameter}`}
+                      >
+                        <option value="">Choose a Driver value…</option>
+                        {candidate.validator.allowedValues.map((value) => (
+                          <option key={JSON.stringify(value)} value={JSON.stringify(value)}>{String(value)}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        className="qdb-input"
+                        value={safetyTargets[candidate.value] ?? ""}
+                        disabled={importedSafetyIsSourceBound || !selected}
+                        onChange={(event) => setSafetyTargets((current) => ({
+                          ...current,
+                          [candidate.value]: event.target.value,
+                        }))}
+                        placeholder={candidate.validator?.min !== undefined || candidate.validator?.max !== undefined
+                          ? `${candidate.validator.min ?? "−∞"} to ${candidate.validator.max ?? "+∞"}`
+                          : "for example 0"}
+                        aria-label={`Safe value for ${candidate.instrument}.${candidate.parameter}`}
+                      />
+                    )}
+                    {issue && <span className="qdb-error-text">{issue}</span>}
                   </label>
                 </li>
               );
@@ -310,11 +371,17 @@ export function StationPreviewPanel() {
           <button
             className="qdb-button qdb-button--primary"
             type="button"
-            disabled={!healthReadback || !Object.values(safetyTargets).some((value) => value.trim())}
+            disabled={
+              importedSafetyIsSourceBound || !healthReadback || Object.keys(safetyTargets).length === 0 ||
+              safetyCandidates.some((candidate) => (
+                safetyTargets[candidate.value] !== undefined &&
+                declarativeSafeValueIssue(safetyTargets[candidate.value]!, candidate.validator) !== null
+              ))
+            }
             onClick={applyBuiltInSafety}
             data-testid="preview-built-in-use"
           >
-            Use this safety setup
+            {importedSafetyIsSourceBound ? "Using imported safety setup" : "Use this safety setup"}
           </button>
         </div>
         <p className="qdb-panel-note" data-testid="preview-safe-value-types">

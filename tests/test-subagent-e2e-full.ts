@@ -29,8 +29,8 @@ const mockSessionDispose = vi.fn();
 const mockSetAutoCompaction = vi.fn();
 const mockReload = vi.fn().mockResolvedValue(undefined);
 
-vi.mock("@mariozechner/pi-agent-core", async () => {
-  const actual = await vi.importActual<typeof import("@mariozechner/pi-agent-core")>("@mariozechner/pi-agent-core");
+vi.mock("@earendil-works/pi-agent-core", async () => {
+  const actual = await vi.importActual<typeof import("@earendil-works/pi-agent-core")>("@earendil-works/pi-agent-core");
   return {
     ...actual,
     Agent: vi.fn().mockImplementation(function MockAgent(opts: any) {
@@ -42,8 +42,8 @@ vi.mock("@mariozechner/pi-agent-core", async () => {
   };
 });
 
-vi.mock("@mariozechner/pi-coding-agent", async () => {
-  const actual = await vi.importActual<typeof import("@mariozechner/pi-coding-agent")>("@mariozechner/pi-coding-agent");
+vi.mock("@earendil-works/pi-coding-agent", async () => {
+  const actual = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>("@earendil-works/pi-coding-agent");
   return {
     ...actual,
     AgentSession: vi.fn().mockImplementation(function MockAgentSession(opts: any) {
@@ -86,8 +86,8 @@ import { MemoryManager } from "../src/memory/index.js";
 import type { InstrMCPAdapter } from "../src/mcp/instrmcp-adapter.js";
 import type { ToolAnnotations } from "../src/mcp/types.js";
 import type { SubagentRole, RoleConfig } from "../src/subagent/types.js";
-import { Agent } from "@mariozechner/pi-agent-core";
-import { AgentSession } from "@mariozechner/pi-coding-agent";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { AgentSession } from "@earendil-works/pi-coding-agent";
 
 // ── Shared Helpers ──────────────────────────────────────────────────────
 

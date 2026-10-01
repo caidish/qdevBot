@@ -293,6 +293,59 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(readFileSync(prepared, "utf8")).toBe("patched\n");
   });
 
+  // Expected to fail until ledger:P14 replaces the Windows-side destructive
+  // cache rotation with the Desktop atomic replacement and build lock.
+  it("preserves the previous usable cache when a replacement prepare fails", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const prepared = join(cacheDir, "vscode-fixturecommit0001", "src", "hello.txt");
+    const stampPath = join(cacheDir, "PREPARED.json");
+    const beforeSource = readFileSync(prepared, "utf8");
+    const beforeStamp = readFileSync(stampPath, "utf8");
+
+    writeFileSync(join(root, "fixture-patches", "0002-fixture.patch"), "not a patch\n");
+    const failed = runPrepare();
+
+    expect(failed.code).not.toBe(0);
+    expect(readFileSync(prepared, "utf8")).toBe(beforeSource);
+    expect(readFileSync(stampPath, "utf8")).toBe(beforeStamp);
+  });
+
+  it("refuses a concurrent prepare without touching the usable cache", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const prepared = join(cacheDir, "vscode-fixturecommit0001", "src", "hello.txt");
+    const beforeSource = readFileSync(prepared, "utf8");
+    writeFileSync(`${cacheDir}.build.lock`, JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      nonce: "a".repeat(32),
+      startedAt: new Date().toISOString(),
+    }));
+
+    const concurrent = runPrepare();
+
+    expect(concurrent.code).not.toBe(0);
+    expect(concurrent.output).toMatch(/already running/i);
+    expect(readFileSync(prepared, "utf8")).toBe(beforeSource);
+  });
+
+  it("recovers a build lock left by a process that is no longer running", () => {
+    writePin(sha256(tarballPath));
+    writeFileSync(`${cacheDir}.build.lock`, JSON.stringify({
+      schemaVersion: 1,
+      pid: 2_147_483_647,
+      nonce: "c".repeat(32),
+      startedAt: new Date().toISOString(),
+    }));
+
+    const recovered = runPrepare();
+
+    expect(recovered.code, recovered.output).toBe(0);
+    expect(existsSync(`${cacheDir}.build.lock`)).toBe(false);
+    expect(existsSync(join(cacheDir, "PREPARED.json"))).toBe(true);
+  });
+
   test("WB-PATCH-01 uses exactly the ordered twenty-one-patch queue", async () => {
     await steppedTest.step("the release queue and every patch file are exact", () => {
       expect(seriesEntries()).toEqual(expectedSeries);

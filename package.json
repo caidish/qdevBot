@@ -67,15 +67,15 @@
     "url": "https://github.com/caidish/qdevBot.git"
   },
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=22.19.0"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
+    "@earendil-works/pi-agent-core": "0.84.4",
+    "@earendil-works/pi-ai": "0.84.4",
+    "@earendil-works/pi-coding-agent": "0.84.4",
+    "@earendil-works/pi-tui": "0.84.4",
     "@inkjs/ui": "^2.0.0",
-    "@mariozechner/pi-agent-core": "^0.69.0",
-    "@mariozechner/pi-ai": "^0.69.0",
-    "@mariozechner/pi-coding-agent": "^0.69.0",
-    "@mariozechner/pi-tui": "^0.69.0",
     "@vscode/ripgrep": "^1.15.9",
     "better-sqlite3": "^12.6.2",
     "chalk": "^5.3.0",
@@ -83,7 +83,7 @@
     "cli-truncate": "^4.0.0",
     "fast-glob": "^3.3.2",
     "figures": "^6.1.0",
-    "file-type": "^21.3.1",
+    "file-type": "^21.3.4",
     "gray-matter": "^4.0.3",
     "ignore": "^7.0.0",
     "ink": "^6.0.0",

@@ -4,7 +4,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { packageMacOS } from "../../desktop/shell/package-macos.mjs";
+import { __testUtils, packageMacOS } from "../../desktop/shell/package-macos.mjs";
 import { preparedSourceSha256 } from "../../desktop/shell/integrity.mjs";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 import { fileURLToPath } from "node:url";
@@ -147,11 +147,15 @@ function fixture() {
   const adapterNodeModulesPath = join(root, "adapter-node-modules");
   write(join(extensionSrc, "package.json"), JSON.stringify({ publisher: "qdevbot", name: "qdevbot-desktop" }));
   write(join(extensionSrc, "dist", "extension.js"), "export {};\n");
+  write(join(extensionSrc, "dist", ".DS_Store"), "finder metadata\n");
   write(join(extensionSrc, "resources", "icon.svg"), "<svg/>\n");
   write(join(webviewDist, "index.html"), "<main/>\n");
   write(join(webviewDist, "assets", "index.js"), "export {};\n");
+  write(join(webviewDist, ".DS_Store"), "finder metadata\n");
   write(join(adapterDist, "cli.js"), "console.log('adapter');\n");
+  write(join(adapterDist, ".DS_Store"), "finder metadata\n");
   write(join(repoRoot, "workspace", "AGENTS.md"), "# Fixture workspace\n");
+  write(join(repoRoot, "workspace", ".DS_Store"), "finder metadata\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js"), "module.exports = {};\n");
   write(join(adapterNodeModulesPath, "dependency", "index.js.map"), "{}\n");
   mkdirSync(join(adapterNodeModulesPath, ".bin"), { recursive: true });
@@ -187,6 +191,62 @@ function fixture() {
 }
 
 describe("SHELL: controlled macOS package pipeline", () => {
+  it("refuses a concurrent prepare/package owner before touching App output", () => {
+    const item = fixture();
+    writeFileSync(`${item.cacheDir}.build.lock`, JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      nonce: "b".repeat(32),
+      startedAt: new Date().toISOString(),
+    }));
+
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      runBuild: () => { throw new Error("build must not start while locked"); },
+    })).toThrow(/already running/i);
+  });
+
+  it("runs upstream npm ci in CI mode so nested Husky cannot install parent repository hooks", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdb-package-ci-"));
+    temporaryRoots.push(root);
+    const tree = join(root, "prepared-code-oss");
+    const capturePath = join(root, "install-environment.txt");
+    const npmCli = join(root, "npm-cli.cjs");
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(
+      npmCli,
+      [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        "fs.writeFileSync(process.env.QDEVBOT_TEST_INSTALL_ENV, process.env.CI || '');",
+        "const bin = path.join(process.cwd(), 'node_modules', '.bin');",
+        "fs.mkdirSync(bin, { recursive: true });",
+        "fs.writeFileSync(path.join(bin, 'gulp'), '#!/bin/sh\\n');",
+      ].join("\n"),
+    );
+
+    const previousNpmExecPath = process.env.npm_execpath;
+    const previousCapturePath = process.env.QDEVBOT_TEST_INSTALL_ENV;
+    const previousCi = process.env.CI;
+    process.env.npm_execpath = npmCli;
+    process.env.QDEVBOT_TEST_INSTALL_ENV = capturePath;
+    process.env.CI = "false";
+    try {
+      __testUtils.ensurePreparedDependencies(tree, true);
+    } finally {
+      if (previousNpmExecPath === undefined) delete process.env.npm_execpath;
+      else process.env.npm_execpath = previousNpmExecPath;
+      if (previousCapturePath === undefined) delete process.env.QDEVBOT_TEST_INSTALL_ENV;
+      else process.env.QDEVBOT_TEST_INSTALL_ENV = previousCapturePath;
+      if (previousCi === undefined) delete process.env.CI;
+      else process.env.CI = previousCi;
+    }
+
+    expect(readFileSync(capturePath, "utf8")).toBe("true");
+  });
+
   it("keeps prepared-source attestation stable across repeat Code OSS builds", () => {
     const root = mkdtempSync(join(tmpdir(), "qdb-prepared-source-"));
     temporaryRoots.push(root);
@@ -305,9 +365,25 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(JSON.stringify(result.manifest)).not.toContain(item.root);
     expect(result.manifest).not.toHaveProperty("builtAt");
     expect(() => readFileSync(join(result.appPath, "Contents/Resources/app/extensions/github-authentication/package.json"))).toThrow();
+    const packagedQdevbot = join(result.appPath, "Contents/Resources/app/extensions/qdevbot-desktop");
+    for (const relativePath of ["dist/.DS_Store", "webview-ui/.DS_Store", "adapter/.DS_Store", "workspace/.DS_Store"]) {
+      expect(() => readFileSync(join(packagedQdevbot, relativePath)), relativePath).toThrow();
+    }
     const packagedRuntime = join(result.appPath, "Contents", "Resources", "qdevbot-runtime");
     expect(JSON.parse(readFileSync(join(packagedRuntime, "manifest.json"), "utf8"))).toEqual(item.runtime.manifest);
     expect(sha256File(join(packagedRuntime, "runtime.tar.gz"))).toBe(item.runtime.manifest.archiveSha256);
+
+    const previousManifest = readFileSync(result.manifestPath, "utf8");
+    const previousProduct = readFileSync(join(result.appPath, "Contents", "Resources", "app", "product.json"), "utf8");
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      runBuild: () => { throw new Error("simulated replacement build failure"); },
+      signApplication: () => {},
+    })).toThrow(/simulated replacement build failure/i);
+    expect(readFileSync(result.manifestPath, "utf8")).toBe(previousManifest);
+    expect(readFileSync(join(result.appPath, "Contents", "Resources", "app", "product.json"), "utf8")).toBe(previousProduct);
 
     // A previously attested host may be reused for a QDevBot-only refresh,
     // but only while its entire App tree still matches the prior manifest.
@@ -370,6 +446,14 @@ describe("SHELL: controlled macOS package pipeline", () => {
     }, null, 2)}\n`);
     expect(() => packageMacOS({ ...unlocked, platform: "darwin", hostArch: "arm64", runBuild: () => {} }))
       .toThrow(/exact checked-in build lock/i);
+  });
+
+  it("finds the managed runtime beside a shared shell cache without an extra path setting", () => {
+    const item = fixture();
+    expect(__testUtils.resolveManagedRuntimeBundlePath({
+      repoRoot: item.repoRoot,
+      cacheDir: item.cacheDir,
+    }, "arm64")).toBe(join(item.root, "qdevbot-managed-runtime", "macos-arm64"));
   });
 
   it("fails closed before build on pin drift, stale prepared inputs, or a missing upstream gulp", () => {

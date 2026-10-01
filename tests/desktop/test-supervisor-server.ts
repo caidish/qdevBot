@@ -157,6 +157,89 @@ afterEach(() => {
 });
 
 describe("Desktop supervisor socket server", () => {
+  it("shuts down the idle supervisor only after returning a successful response", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-quit-"));
+    roots.push(runtimeDirectory);
+    let shutdownChecks = 0;
+    let disposals = 0;
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      createAdapter: () => ({
+        async handle(value) {
+          return {
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: value.requestId,
+            sessionId: value.sessionId,
+            ok: true,
+            payload: { projects: [] },
+          } as unknown as DesktopResponse;
+        },
+        async shutdownIfIdle() {
+          shutdownChecks += 1;
+        },
+        async dispose() {
+          disposals += 1;
+        },
+      }),
+    });
+
+    const socket = await connect(supervisor.socketPath);
+    expect(await exchangeResponse(socket, {
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "shutdown",
+      sessionId: null,
+      method: "desktop.supervisor.shutdown",
+      payload: {},
+    }, "shutdown")).toMatchObject({ ok: true, payload: { shutdown: true } });
+    await supervisor.closed;
+
+    expect(shutdownChecks).toBe(1);
+    expect(disposals).toBe(1);
+    expect(existsSync(supervisor.socketPath)).toBe(false);
+    expect(existsSync(supervisor.pidPath)).toBe(false);
+  });
+
+  it("keeps the supervisor running when an active control owner blocks full quit", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-busy-"));
+    roots.push(runtimeDirectory);
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      createAdapter: () => ({
+        async handle(value) {
+          return {
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: value.requestId,
+            sessionId: value.sessionId,
+            ok: true,
+            payload: { projects: [] },
+          } as unknown as DesktopResponse;
+        },
+        async shutdownIfIdle() {
+          throw new Error("An active control Experiment still owns the runtime.");
+        },
+      }),
+    });
+    try {
+      const socket = await connect(supervisor.socketPath);
+      expect(await exchangeResponse(socket, {
+        schemaVersion: DESKTOP_SCHEMA_VERSION,
+        requestId: "shutdown-busy",
+        sessionId: null,
+        method: "desktop.supervisor.shutdown",
+        payload: {},
+      }, "shutdown-busy")).toMatchObject({
+        ok: false,
+        error: { code: "SUPERVISOR_BUSY", recoverable: true },
+      });
+      expect(await exchange(socket, request("still-running"))).toMatchObject({
+        requestId: "still-running",
+        ok: true,
+      });
+    } finally {
+      await supervisor.close();
+    }
+  });
+
   it("keeps recent Projects inside an explicitly isolated config boundary", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-isolated-"));
     roots.push(root);

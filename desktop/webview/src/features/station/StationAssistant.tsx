@@ -551,7 +551,7 @@ export function StationAssistant({ onExit }: { onExit?: () => void }) {
       {wizard.modelCandidateRestored && (
         <p className="qdb-panel-note" role="status" data-testid="assistant-model-candidate-restored">
           Restored the adapter-owned Station profile for this exact draft revision. Capability reviews count only
-          after the adapter revalidates the exact model, runtime, driver source, and source review.
+          after the adapter revalidates the exact model, Driver source, and source review.
         </p>
       )}
       {wizard.candidateStale && wizard.draft && !wizard.preview && (

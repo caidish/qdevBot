@@ -153,8 +153,8 @@ export function ExperimentBar() {
               {experimentStart?.kernelMode === "control"
                 ? "Starting control…"
                 : controlRunning
-                ? (runtime?.controlExperimentId === experiment.experimentId ? "Restart control…" : "Switch control…")
-                : retryControl ? "Retry experiment…" : "Start control"}
+                ? (runtime?.controlExperimentId === experiment.experimentId ? "New control Session…" : "Switch control…")
+                : retryControl ? "Retry control Session…" : "Start control Session"}
             </button>
             {controlBlockedReason && (
               <span className="qdb-expbar-meta qdb-expbar-warning" role="status" data-testid="exp-control-blocked">
@@ -168,7 +168,7 @@ export function ExperimentBar() {
               aria-describedby="experiment-analysis-help"
               data-testid="exp-start-analysis"
             >
-              {experimentStart?.kernelMode === "analysis" ? "Opening data analysis…" : "Analyze saved data"}
+              {experimentStart?.kernelMode === "analysis" ? "Opening analysis Session…" : "New analysis Session"}
             </button>
             <span id="experiment-analysis-help" className="qdb-expbar-meta qdb-expbar-analysis-help">
               Optional: opens a separate notebook Session with no instrument access. It is not a required step after an experiment.
@@ -315,7 +315,7 @@ export function ExperimentBar() {
       {switchPlan && (
         <div className="qdb-dialog-backdrop" role="presentation">
           <div className="qdb-dialog" role="alertdialog" aria-label="Switch control Experiment" data-testid="switch-control-confirm">
-            <h3>{switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "Restart control Session?" : "Switch instrument control?"}</h3>
+            <h3>{switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "Start a new control Session?" : "Switch instrument control?"}</h3>
             <p>{switchPlan.preview.safetyFinalizationSummary}</p>
             {switchPlan.preview.affectedTasks.length > 0 ? (
               <ul>
@@ -353,7 +353,7 @@ export function ExperimentBar() {
                 }
                 setPreserveState(false);
                 setConfirmIdentityQueries(false);
-              }} data-testid="switch-control-yes">Stop safely and {switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "restart" : "switch"}</button>
+              }} data-testid="switch-control-yes">Stop safely and {switchPlan.ownerExperimentId === switchPlan.targetExperimentId ? "start new Session" : "switch"}</button>
               <button className="qdb-button" onClick={() => {
                 setSwitchPlan(null);
                 setPreserveState(false);

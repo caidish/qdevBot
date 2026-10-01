@@ -37,9 +37,9 @@ function fixture() {
       thinkingLevel: "high",
       setThinkingLevel: vi.fn(),
       setModel: vi.fn(async () => {}),
-      modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
       getActiveToolNames: vi.fn(() => []),
     },
+    modelRegistry: { find: vi.fn(), getAvailable: vi.fn(() => []) },
     config: { agent: { defaultModel: "provider/model", thinkingLevel: "high" } },
     compact: vi.fn(async () => {}),
     getWorkspaceIndexer: vi.fn(() => null),
@@ -285,11 +285,11 @@ describe("Desktop harness command parity", () => {
   it("switches only to a model resolved by the Agent's existing registry", async () => {
     const item = fixture();
     const model = { id: "gpt-5.6-terra", provider: "openai" };
-    (item.bot.session.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
+    (item.bot.modelRegistry.find as ReturnType<typeof vi.fn>).mockReturnValue(model);
 
     await item.executor.submit("/model openai/gpt-5.6-terra");
 
-    expect(item.bot.session.modelRegistry.find).toHaveBeenCalledWith("openai", "gpt-5.6-terra");
+    expect(item.bot.modelRegistry.find).toHaveBeenCalledWith("openai", "gpt-5.6-terra");
     expect(item.bot.session.setModel).toHaveBeenCalledWith(model);
   });
 

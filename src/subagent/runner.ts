@@ -4,17 +4,17 @@
  * captures results via submit_result tool callback, and saves transcripts.
  */
 
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   AgentSession,
   SessionManager,
   SettingsManager,
   DefaultResourceLoader,
   ModelRegistry,
-  AuthStorage,
+  ModelRuntime,
   convertToLlm,
-} from "@mariozechner/pi-coding-agent";
+} from "@earendil-works/pi-coding-agent";
 
 import type { QdevBotConfig, MCPServerConfig } from "../config.js";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
@@ -46,7 +46,7 @@ export interface SubagentRunnerDeps {
   memoryManager: MemoryManager;
   indexer: WorkspaceIndexer | null;
   modelRegistry: ModelRegistry;
-  authStorage: AuthStorage;
+  modelRuntime: ModelRuntime;
   getApiKey: (provider: string) => Promise<string | undefined>;
 }
 
@@ -152,7 +152,7 @@ export class SubagentRunner {
 
   private async runInternal(options: SubagentRunOptions, ownerSignal: AbortSignal): Promise<SubagentResult> {
     const { role, task, context, roleOverrides } = options;
-    const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, indexer, modelRegistry, authStorage, getApiKey } = this.deps;
+    const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, indexer, modelRegistry, modelRuntime, getApiKey } = this.deps;
 
     // 1. Resolve role config (from frontmatter or KNOWN_DEFAULT_ROLES fallback)
     const roleConfig = resolveRoleConfig(role, this.loadedRoles, subagentConfig.roles, roleOverrides);
@@ -232,19 +232,6 @@ export class SubagentRunner {
       const { provider, modelId } = parseModelRef(modelRef);
       const model = resolveModelFromConfig(modelRegistry, config, provider, modelId);
 
-      // Auth fallback (best-effort): ensure authStorage has the API key for the resolved model's provider.
-      // getApiKey callback is the primary auth path; this just pre-populates authStorage.
-      try {
-        if (model && !authStorage.hasAuth(model.provider)) {
-          const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
-          if (firstKey) {
-            authStorage.setRuntimeApiKey(model.provider, firstKey);
-          }
-        }
-      } catch {
-        // authStorage may not support hasAuth (e.g., minimal mock in tests)
-      }
-
       // 10. Create Agent with toolResultPruner only (no auto-recall, no state loader)
       const pruner = createToolResultPruner({ enabled: true, keepRecentResults: 3, minResultSizeBytes: 500, neverPruneTools: ["safety_check"] });
       const transformContext = async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
@@ -258,6 +245,7 @@ export class SubagentRunner {
         },
         convertToLlm,
         getApiKey,
+        streamFn: (requestModel, context, options) => modelRuntime.streamSimple(requestModel, context, options),
         transformContext,
       });
 
@@ -283,7 +271,7 @@ export class SubagentRunner {
         resourceLoader,
         sessionManager,
         settingsManager,
-        modelRegistry,
+        modelRuntime,
         initialActiveToolNames: activeToolNames,
         cwd: process.cwd(),
       });

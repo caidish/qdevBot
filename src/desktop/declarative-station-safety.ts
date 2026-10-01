@@ -9,11 +9,11 @@ import type {
 } from "./station-safety-provider-registry.js";
 
 export const DECLARATIVE_STATION_SAFETY_PROVIDER_ID = "qdevbot.declarative-qcodes" as const;
-// SHA-256 of "qdevbot.declarative-qcodes/1:isolated-exact-station-runner".
+// SHA-256 of "qdevbot.declarative-qcodes/2:isolated-exact-station-runner-preflight-and-safe-readback".
 // Keep this literal so the descriptor helpers remain browser-safe when the
 // Station setup UI imports them into the Desktop webview.
 export const DECLARATIVE_STATION_SAFETY_PROVIDER_REVISION =
-  "1bfca04d1f307db8821062b8d7ec4eb9088ce288ac3f36b9035d81eece292bb6" as const;
+  "abcb690c59d652300cf5f5acc0c15d3f379a98fd93a6db6114aaa947966ab5b0" as const;
 
 export function isDeclarativeStationSafetyDescriptor(
   descriptor: DesktopStationControlDescriptorV1,

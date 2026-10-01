@@ -35,9 +35,11 @@ function hasCompletePackageEvidence(
 export function ExecutionTrustDialog({
   station,
   onClose,
+  onOpenSetup,
 }: {
   station: DesktopStationSummary;
   onClose: () => void;
+  onOpenSetup: () => void;
 }) {
   const store = useDesktopStore();
   const { executionTrust } = useDesktopState();
@@ -53,6 +55,7 @@ export function ExecutionTrustDialog({
   const review = current?.review ?? null;
   const authorization = current?.authorization ?? null;
   const error = current?.error ?? null;
+  const runtimeChanged = Boolean(error && /runtime.*changed|installed Driver package changed/i.test(error));
   const busy = current?.busy ?? false;
   const packageDrivers = review?.packageDrivers ?? [];
   const packageEvidenceComplete = packageDrivers.every(hasCompletePackageEvidence);
@@ -94,12 +97,26 @@ export function ExecutionTrustDialog({
         {error && (
           <div className="qdb-agent-error" role="alert" data-testid="execution-trust-error">
             <span>{error}</span>
+            {runtimeChanged && (
+              <p className="qdb-panel-note" data-testid="execution-trust-recovery-note">
+                The previous Station revision is kept unchanged. Recheck the current Driver in Station setup and
+                commit a new revision; the old revision remains available for records and rollback.
+              </p>
+            )}
             <button
               className="qdb-button"
               onClick={() => void store.loadExecutionTrustReview(stationRevisionId)}
               data-testid="execution-trust-reload"
             >
               Reload review
+            </button>
+            {runtimeChanged && (
+              <button className="qdb-button qdb-button--primary" onClick={onOpenSetup} data-testid="execution-trust-open-setup">
+                Open Station setup
+              </button>
+            )}
+            <button className="qdb-button" onClick={onClose} data-testid="execution-trust-error-close">
+              Close
             </button>
           </div>
         )}

@@ -250,6 +250,46 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     })).toBeNull();
   }, installedPackageInspectionTimeoutMs() + 60_000);
 
+  it("keeps an installed Driver usable when only unrelated managed Runtime content changes", async () => {
+    const input = installedPackageInspection();
+    const storagePath = tempRoot("qdevbot-compatible-package-capability-");
+    const { fingerprintHash: _fingerprintHash, ...oldIdentity } = input.runtimeFingerprint;
+    const currentIdentity = {
+      ...oldIdentity,
+      environment: { ...oldIdentity.environment, kind: "managed" as const },
+    };
+    const currentRuntime = {
+      ...currentIdentity,
+      fingerprintHash: sha256(canonicalJson(currentIdentity)),
+    };
+    const provider = service({ storagePath, isPackagedManagedRuntime: () => true });
+    const inventory = await provider.inspectInstalledPackage({
+      ...input,
+      runtimeFingerprint: currentRuntime,
+    });
+    const review = provider.confirmInstalledPackageObservedParameterReview({
+      expectedInventoryId: inventory.inventoryId,
+      expectedSuggestedParameterPathsSha256: sha256(canonicalJson(inventory.suggestedParameterPaths)),
+      confirmed: true,
+    });
+
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.runtimeFingerprintHash).toBe(currentRuntime.fingerprintHash);
+    expect(service({ storagePath }).findReviewedInstalledPackageParameterCapability({
+      driverRevisionId: input.driver.driverRevisionId,
+      authoritySha256: input.driver.authoritySha256,
+      attachmentReviewId: input.attachmentReview.reviewId,
+      draftId: input.draftId,
+      draftRevision: input.draftRevision,
+      capabilityContextSha256: input.capabilityContextSha256,
+      runtimeFingerprintHash: input.driver.authority.runtimeFingerprintHash,
+      structuredModelSha256: input.structuredModelSha256,
+      instrumentName: input.instrumentName,
+      inventoryId: inventory.inventoryId,
+      capabilityReviewId: review.reviewId,
+    })).toEqual({ inventory, review });
+  }, 60_000);
+
   it("rejects installed package authority, attachment review, and model drift before execution", async () => {
     const input = installedPackageInspection();
     await expect(service().inspectInstalledPackage({
@@ -327,6 +367,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     const source = [
       "from qcodes.instrument import Instrument, InstrumentChannel",
       "from qcodes.parameters import DelegateParameter, MultiParameter, ArrayParameter",
+      "from qcodes.validators import Enum, Numbers",
       "class DemoMulti(MultiParameter):",
       "    def __init__(self, name, instrument, **kwargs):",
       "        super().__init__(name, names=('left', 'right'), shapes=((), ()), labels=('Left', 'Right'), units=('V', 'A'), instrument=instrument, **kwargs)",
@@ -350,6 +391,8 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       "        self.add_parameter('delegate', parameter_class=DelegateParameter, source=self.parameters['inherited'])",
       "        self.add_parameter('multi', parameter_class=DemoMulti)",
       "        self.add_parameter('array', parameter_class=DemoArray)",
+      "        self.add_parameter('mode', vals=Enum('tr_rkerr', 'tr_shg'))",
+      "        self.add_parameter('level', vals=Numbers(0.55, 1.65))",
       "        for index in range(2):",
       "            self.add_submodule(f'ch{index}', LoopChannel(self, f'ch{index}'))",
       "",
@@ -361,7 +404,7 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     expect(inventory.complete).toBe(false);
     expect(inventory.trustedInventoryCompletion).toBe(false);
     expect(inventory.suggestedParameterPaths).toEqual(expect.arrayContaining([
-      "inherited", "keyword_parameter", "delegate", "multi", "array", "ch0.reading", "ch1.reading",
+      "inherited", "keyword_parameter", "delegate", "multi", "array", "mode", "level", "ch0.reading", "ch1.reading",
     ]));
     expect(inventory.parameters.find((parameter) => parameter.path === "delegate")).toMatchObject({
       kind: "delegate",
@@ -378,6 +421,15 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     expect(inventory.parameters.find((parameter) => parameter.path === "array")).toMatchObject({
       kind: "array",
       outputShapes: [[3]],
+    });
+    expect(inventory.parameters.find((parameter) => parameter.path === "mode")?.validator).toEqual({
+      kind: "Enum",
+      allowedValues: ["tr_rkerr", "tr_shg"],
+    });
+    expect(inventory.parameters.find((parameter) => parameter.path === "level")?.validator).toEqual({
+      kind: "Numbers",
+      min: 0.55,
+      max: 1.65,
     });
     expect(inventory.parameters.find((parameter) => parameter.path === "ch0.reading")?.unit).toBe("A");
   }, 60_000);

@@ -22,10 +22,12 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { arch, homedir, platform } from "node:os";
+import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { desktopRuntimeDistributions } from "./runtime-packages.js";
 import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
+import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -54,6 +56,11 @@ export interface DesktopManagedRuntimeProgress {
   completed: number;
   total: number;
   summary: string;
+}
+
+export interface DesktopRetainedRuntimePython {
+  releasePath: string;
+  pythonPath: string;
 }
 
 interface ManagedRuntimeOptions {
@@ -119,10 +126,9 @@ function isGeneratedPythonCache(
   expected: DesktopManagedRuntimeManifest["files"],
 ): boolean {
   if (!info.isFile()) return false;
-  const match = /^(.*\/)?__pycache__\/([^/]+)\.(?:cpython|pypy)-\d+(?:\.opt-\d+)?\.pyc$/.exec(itemPath);
+  const match = /^(.*\/)?__pycache__\/([^/]+?)\.(?:cpython|pypy)-\d+(?:\.[A-Za-z0-9_-]+)*\.(?:pyc|pyo)$/.exec(itemPath);
   if (!match) return false;
-  const sourcePath = `${match[1] ?? ""}${match[2]}.py`;
-  return sourcePath in expected;
+  return `${match[1] ?? ""}${match[2]}.py` in expected;
 }
 
 function pathExists(path: string): boolean {
@@ -280,7 +286,7 @@ export class DesktopManagedRuntimeService {
   private readonly progressListeners = new Set<NonNullable<ManagedRuntimeOptions["onProgress"]>>();
 
   constructor(options: ManagedRuntimeOptions = {}) {
-    this.managedPath = resolve(options.managedPath ?? join(homedir(), ".qdevbot", "runtime", "managed"));
+    this.managedPath = resolve(options.managedPath ?? join(qdevbotHome(), "runtime", "managed"));
     this.runtimeRoot = dirname(this.managedPath);
     this.releasesPath = join(this.runtimeRoot, process.platform === "win32" ? "r" : "releases");
     this.lockPath = join(this.runtimeRoot, "managed-runtime.lock");
@@ -297,6 +303,52 @@ export class DesktopManagedRuntimeService {
   subscribeProgress(listener: (progress: DesktopManagedRuntimeProgress) => void): () => void {
     this.progressListeners.add(listener);
     return () => this.progressListeners.delete(listener);
+  }
+
+  // TODO(ledger:S07): Windows side kept pending PM ruling. Desktop side: added findRetainedPython (frozen-Station retained release lookup) and kept status() synchronous. Carried for compilation only: findRetainedPython (auto-merged frozen-runtime-recovery.ts calls it); status() stays async as on the Windows side.
+  /** Resolve only a still-present managed release whose executable bytes match
+   * the exact identity frozen with an older Station. */
+  findRetainedPython(input: {
+    executableRealPath: string;
+    executableSha256: string;
+  }): DesktopRetainedRuntimePython | null {
+    if (
+      !isAbsolute(input.executableRealPath)
+      || !/^[a-f0-9]{64}$/.test(input.executableSha256)
+      || !pathExists(this.releasesPath)
+    ) return null;
+    try {
+      const releasesPath = realpathSync(this.releasesPath);
+      const executableRealPath = realpathSync(input.executableRealPath);
+      if (
+        executableRealPath !== resolve(input.executableRealPath)
+        || !within(releasesPath, executableRealPath)
+        || executableRealPath === releasesPath
+        || sha256File(executableRealPath) !== input.executableSha256
+      ) return null;
+      const releaseName = relative(releasesPath, executableRealPath).split(sep)[0];
+      if (!releaseName || releaseName === "." || releaseName === "..") return null;
+      const releasePath = join(releasesPath, releaseName);
+      const releaseInfo = lstatSync(releasePath);
+      if (releaseInfo.isSymbolicLink() || !releaseInfo.isDirectory()) return null;
+      const managedLauncher = join(releasePath, "bin", "python");
+      if (pathExists(managedLauncher)) {
+        const layout = resolveSelectedPythonLayout(managedLauncher);
+        if (layout.managedRelocatable && layout.executableRealPath === executableRealPath) {
+          return { releasePath, pythonPath: managedLauncher };
+        }
+      }
+      const candidates = [join(releasePath, "venv", "bin", "python"), join(releasePath, "bin", "python")];
+      for (const pythonPath of candidates) {
+        if (!pathExists(pythonPath)) continue;
+        const info = lstatSync(pythonPath);
+        if ((!info.isFile() && !info.isSymbolicLink()) || (info.mode & 0o111) === 0) continue;
+        if (realpathSync(pythonPath) === executableRealPath) return { releasePath, pythonPath };
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   async status(): Promise<DesktopManagedRuntimeStatus> {
@@ -566,11 +618,9 @@ export class DesktopManagedRuntimeService {
         actual.add(itemPath);
         const attestation = expected[itemPath];
         if (!attestation) {
-          // CPython can create a cache beside an attested source module even
-          // when most Desktop launch paths disable bytecode writes. Such a
-          // cache is derived, not shipped runtime content. Accept only the
-          // canonical cache name for an attested sibling source; every other
-          // extra file still fails closed.
+          // Python and import hooks can add implementation-specific tags to
+          // caches. Ignore only bytecode derived from an attested source file;
+          // an arbitrary cache without trusted source remains executable input.
           if (isGeneratedPythonCache(itemPath, info, expected)) continue;
           throw new Error(`Managed runtime contains an unattested file: ${itemPath}.`);
         }

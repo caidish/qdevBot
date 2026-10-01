@@ -125,8 +125,11 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
   private disposed = false;
 
   constructor(private readonly options: DesktopSupervisorBridgeOptions) {
+    const productHome = process.env.QDEVBOT_HOME?.trim()
+      ? resolve(process.env.QDEVBOT_HOME)
+      : join(homedir(), ".qdevbot");
     const directory = options.runtimeDirectory
-      ?? join(homedir(), ".qdevbot", "runtime", "desktop-supervisor");
+      ?? join(productHome, "runtime", "desktop-supervisor");
     if (!isAbsolute(directory)) throw new Error("Desktop supervisor runtime directory must be absolute.");
     this.runtimeDirectory = canonicalFutureDirectory(directory);
     this.socketPath = desktopSupervisorEndpoint(this.runtimeDirectory);

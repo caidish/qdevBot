@@ -145,6 +145,7 @@ def private_request(path):
     return json.loads(raw.decode('utf-8', errors='strict'))
 
 def apply_limits():
+    # TODO(ledger:S06): Windows side kept pending PM ruling. Desktop side: raised the probe CPU rlimit from 5 s to 15 s and applied it unconditionally (no guard for a missing resource module).
     if resource is not None:
         resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
@@ -610,7 +611,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       this.platform === "win32" ? sha256Text(WINDOWS_SANDBOX_POLICY) : MACOS_DRIVER_PROBE_PROFILE_SHA256
     );
     this.expectedWorkerSha256 = options.expectedWorkerSha256 ?? MACOS_DRIVER_PROBE_WORKER_SHA256;
-    this.timeoutMs = options.limits?.timeoutMs ?? 8_000;
+    this.timeoutMs = options.limits?.timeoutMs ?? 20_000;
     this.maxOutputBytes = options.limits?.maxOutputBytes ?? 64 * 1024;
     this.maxSourceBytes = options.limits?.maxSourceBytes ?? 512 * 1024;
     this.now = options.now ?? (() => new Date());

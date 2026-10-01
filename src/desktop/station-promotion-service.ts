@@ -8,7 +8,12 @@ import type {
   DesktopStationPromotionEvidence,
   DesktopStationSummary,
 } from "./contract.js";
-import type { DesktopRuntimeEnvironmentService } from "./runtime-environment-service.js";
+import {
+  frozenSourceAuthorizationRuntimeIsCompatible,
+  installedPackageAuthorityMatchesRuntime,
+  runtimeFingerprintEvidenceMatches,
+  type DesktopRuntimeEnvironmentService,
+} from "./runtime-environment-service.js";
 import type { DesktopStationDraftService } from "./station-draft-service.js";
 import type {
   DesktopStationProfileRevisionService,
@@ -23,7 +28,8 @@ type RevisionAuthority = Pick<DesktopStationProfileRevisionService,
   "getVerifiedCommittedRevisionBundle" | "listVerifiedCommittedRevisions"> & Partial<Pick<DesktopStationProfileRevisionService,
     "findVerifiedDriverExecutionAuthorizationRecord">>;
 type DraftValidator = Pick<DesktopStationDraftService, "validate" | "parseValidatedControlDescriptor">;
-type RuntimeAuthority = Pick<DesktopRuntimeEnvironmentService, "fingerprint">;
+type RuntimeAuthority = Pick<DesktopRuntimeEnvironmentService, "fingerprint"> &
+  Partial<Pick<DesktopRuntimeEnvironmentService, "isPackagedManagedRuntime">>;
 type StationLibrary = Pick<DesktopStationRegistry, "persistPromotedRevision">;
 
 export interface DesktopStationPromotionServiceOptions {
@@ -50,11 +56,6 @@ function canonicalJson(value: unknown): string {
 
 function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
-}
-
-function withoutRuntimeTimestamp(fingerprint: DesktopRuntimeFingerprint): Omit<DesktopRuntimeFingerprint, "createdAt"> {
-  const { createdAt: _createdAt, ...identity } = fingerprint;
-  return identity;
 }
 
 function packageCapabilitiesSha256(capabilities: Array<{ inventory: unknown; review: unknown }>): string {
@@ -138,11 +139,11 @@ export class DesktopStationPromotionService {
       !["missing-safety", "provider-unavailable", "driver-unverified"].includes(validation.controlReadiness) ||
       !validation.validatedHash ||
       validation.validatedHash !== bundle.qcodesValidatedHash ||
-      validation.source.qcodesVersion !== bundle.runtimeFingerprint.packages.qcodes ||
-      validation.source.qcodesSchemaPath !== bundle.runtimeFingerprint.qcodesSchema.path ||
-      validation.source.qcodesSchemaHash !== bundle.runtimeFingerprint.qcodesSchema.sha256 ||
-      validation.source.pythonExecutableRealPath !== bundle.runtimeFingerprint.python.executableRealPath ||
-      validation.source.pythonExecutableSha256 !== bundle.runtimeFingerprint.python.executableSha256
+      validation.source.qcodesVersion !== runtime.packages.qcodes ||
+      validation.source.qcodesSchemaPath !== runtime.qcodesSchema.path ||
+      validation.source.qcodesSchemaHash !== runtime.qcodesSchema.sha256 ||
+      validation.source.pythonExecutableRealPath !== runtime.python.executableRealPath ||
+      validation.source.pythonExecutableSha256 !== runtime.python.executableSha256
     ) throw new Error("Committed Station revision failed authoritative static revalidation.");
     this.assertInstrumentInventory(validation.instruments, bundle);
     const descriptor = this.options.stationDraftService.parseValidatedControlDescriptor({
@@ -318,10 +319,29 @@ export class DesktopStationPromotionService {
     runtime: DesktopRuntimeFingerprint,
     bundle: DesktopStationVerifiedRevisionBundle,
   ): void {
+    const packageRuntimeCompatible = (bundle.packageDrivers?.length ?? 0) > 0 &&
+      (bundle.packageDrivers ?? []).every((driver) => installedPackageAuthorityMatchesRuntime({
+        authority: driver.driverManifest.authority,
+        currentRuntime: runtime,
+        currentRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(runtime) === true,
+      }));
     if (
-      runtime.fingerprintHash !== bundle.runtimeFingerprint.fingerprintHash ||
-      canonicalJson(withoutRuntimeTimestamp(runtime)) !== canonicalJson(bundle.runtimeFingerprint)
-    ) throw new Error("Selected runtime environment does not match the committed Station revision.");
+      !runtimeFingerprintEvidenceMatches(runtime, bundle.runtimeFingerprint) &&
+      !packageRuntimeCompatible &&
+      !frozenSourceAuthorizationRuntimeIsCompatible({
+        authorizedRuntimeKind: bundle.runtimeFingerprint.environment.kind,
+        authorizedRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+        currentRuntimeFingerprintHash: runtime.fingerprintHash,
+        selectedRuntimeKind: runtime.environment.kind,
+        selectedRuntimeIsPackagedManaged:
+          this.options.runtimeEnvironmentService.isPackagedManagedRuntime?.(runtime) === true,
+        snapshotRuntimeFingerprintHash: bundle.runtimeFingerprint.fingerprintHash,
+        sourceOnlyAuthorization: (bundle.packageDrivers?.length ?? 0) === 0,
+      })
+    ) throw new Error(
+      "Selected runtime environment does not match the committed Station revision. Open Station setup, recheck the current Driver, and commit a new Station revision.",
+    );
   }
 
   private assertBundleSelfConsistent(bundle: DesktopStationVerifiedRevisionBundle, stationRevisionId: string): void {

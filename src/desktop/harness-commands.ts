@@ -245,7 +245,7 @@ export class DesktopHarnessCommandExecutor {
       const separator = subcommand.indexOf("/");
       const provider = separator === -1 ? "anthropic" : subcommand.slice(0, separator);
       const modelId = separator === -1 ? subcommand : subcommand.slice(separator + 1);
-      const model = this.bot.session.modelRegistry.find(provider, modelId);
+      const model = this.bot.modelRegistry.find(provider, modelId);
       if (!model) {
         this.callbacks.emitText(`Model not found: ${subcommand}\nUse /model to see available models.`);
         return;
@@ -271,7 +271,7 @@ export class DesktopHarnessCommandExecutor {
         cost: current.cost,
       },
       thinkingLevel: this.bot.session.thinkingLevel,
-      availableModels: this.bot.session.modelRegistry.getAvailable().map((model) => ({
+      availableModels: this.bot.modelRegistry.getAvailable().map((model) => ({
         id: model.id,
         name: model.name,
         provider: model.provider,

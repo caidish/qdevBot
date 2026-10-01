@@ -4,7 +4,7 @@
  * to reduce context growth during long measurement campaigns.
  */
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolResultPruningConfig } from "./index.js";
 
 interface PrunerTraceSink {

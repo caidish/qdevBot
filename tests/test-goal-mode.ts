@@ -12,7 +12,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import type { AgentSession } from "@mariozechner/pi-coding-agent";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { GoalController } from "../src/goal/controller.js";
 import { buildGoalReminder } from "../src/goal/injector.js";
 import type { GoalState } from "../src/goal/store.js";

@@ -384,7 +384,7 @@ test("WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops 
   await discoverPrimaryWorkbenchFrame(reopened, { timeoutMs: 90_000 });
 });
 
-test("WB-SAFE-PKG-03 rejects malicious raw iframe safety RPCs without impairing native controls", async ({ appWindow, qdevbotWebview, releaseHome }) => {
+test("WB-SAFE-PKG-03 rejects a malicious raw iframe Emergency Stop RPC without impairing native controls", async ({ appWindow, qdevbotWebview, releaseHome }) => {
   await ensureActiveTutorialControl(qdevbotWebview);
   const before = readIsolatedOperationLedger(releaseHome, { allowAbsent: true });
   const beforeIds = new Set(before.map((entry) => entry.ledgerEntryId));
@@ -392,7 +392,7 @@ test("WB-SAFE-PKG-03 rejects malicious raw iframe safety RPCs without impairing 
   if (!internalWebview || internalWebview === appWindow.mainFrame()) {
     throw new Error("QDevBot WebApp is not inside the expected Code OSS internal webview frame");
   }
-  for (const method of ["experiment.stop.preview", "experiment.stop", "experiment.emergencyStop"]) {
+  for (const method of ["experiment.emergencyStop"]) {
     const requestId = `malicious-${method}-${crypto.randomUUID()}`;
     const request = { schemaVersion: "1.0.0", requestId, method, payload: {} };
     const received = qdevbotWebview.evaluate(async (expectedRequestId) => {

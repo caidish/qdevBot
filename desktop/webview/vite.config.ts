@@ -25,6 +25,9 @@ export default defineConfig({
         // artifact layout and preserves webview/test behaviour.
         manualChunks(id) {
           if (id.includes("/src/features/station/")) return "station";
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+          if (id.includes("/node_modules/katex/")) return "katex";
+          if (id.includes("/node_modules/marked/")) return "markdown";
         },
       },
     },

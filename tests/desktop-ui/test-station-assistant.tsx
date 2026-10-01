@@ -11,7 +11,10 @@ import { createHash } from "node:crypto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../desktop/webview/src/app/App";
-import { parseDeclarativeSafeValue } from "../../desktop/webview/src/features/station/StationPreviewPanel";
+import {
+  declarativeSafeValueIssue,
+  parseDeclarativeSafeValue,
+} from "../../desktop/webview/src/features/station/StationPreviewPanel";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore, type PrefsStore } from "../../desktop/webview/src/state/persistence";
 import { sha256HexUtf8 } from "../../desktop/webview/src/state/sha256";
@@ -25,6 +28,9 @@ afterEach(() => cleanup());
 it("preserves numeric-looking QCoDeS Enum safety values as text", () => {
   expect(parseDeclarativeSafeValue("0", "Enum")).toBe("0");
   expect(parseDeclarativeSafeValue("0", "Numbers")).toBe(0);
+  expect(parseDeclarativeSafeValue('"tr_shg"', "Enum", ["tr_rkerr", "tr_shg"])).toBe("tr_shg");
+  expect(declarativeSafeValueIssue('"0"', { kind: "Enum", allowedValues: ["tr_rkerr", "tr_shg"] }))
+    .toContain("tr_rkerr");
 });
 
 async function renderStations(options?: { transport?: MockTransport; prefs?: PrefsStore }) {
@@ -645,6 +651,28 @@ describe("AST: Station Driver Assistant wizard (component, UI-only mock)", () =>
     expect(descriptor.safetyProvider.providerRevision).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it("AST-9D blocks a safe value outside the reviewed Driver range", async () => {
+    const { store, panel } = await renderStations();
+    const assistant = await driveToCapability(store, panel);
+    await reviewCapabilityViaUi(assistant);
+    await continueTo(assistant);
+    const safety = within(await within(assistant).findByTestId("preview-panel"))
+      .getByTestId("preview-built-in-safety");
+    fireEvent.change(within(safety).getByTestId("preview-built-in-health"), {
+      target: { value: JSON.stringify(["dmm", "voltage"]) },
+    });
+    fireEvent.click(within(safety).getByTestId("preview-safety-enable-dmm-voltage"));
+    const input = within(safety).getByLabelText("Safe value for dmm.voltage");
+    const apply = within(safety).getByTestId("preview-built-in-use") as HTMLButtonElement;
+
+    fireEvent.change(input, { target: { value: "11" } });
+    expect(apply.disabled).toBe(true);
+    expect(safety.textContent).toContain("Driver range: -10 to 10");
+
+    fireEvent.change(input, { target: { value: "0.55" } });
+    expect(apply.disabled).toBe(false);
+  });
+
   it("AST-10 the receipt audit trail renders every event in order", async () => {
     const { store, panel } = await renderStations();
     const assistant = await driveToCommit(store, panel);
@@ -1238,7 +1266,7 @@ describe("CAP: capability inspect and review", () => {
     expect((within(assistant).getByTestId("assistant-continue") as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("CAP-8 runtime drift yields an empty exact index and fails closed instead of restoring a review", async () => {
+  it("CAP-8 an empty recovery index leaves capability review required", async () => {
     const transport = new MockTransport({ latency: 0 });
     const { store, panel } = await renderStations({ transport });
     const assistant = await driveToCapability(store, panel);
@@ -1249,8 +1277,8 @@ describe("CAP: capability inspect and review", () => {
     store.wizardSetModel(model);
     expect(await store.wizardRestoreCapabilityReviews()).toBe(false);
     const error = await within(assistant).findByTestId("capability-recovery-error");
-    expect(error.textContent).toContain("No exact durable capability review matches");
-    expect(error.textContent).toContain("Re-inspect every instrument");
+    expect(error.textContent).toContain("No saved capability review matches");
+    expect(error.textContent).toContain("Inspect each instrument once");
     expect(store.getState().assistant.wizard.capabilities).toEqual({});
     expect(within(assistant).queryByTestId("capability-reviewed-dmm")).toBeNull();
   });

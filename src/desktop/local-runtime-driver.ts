@@ -42,6 +42,7 @@ import type {
   DesktopRuntimeDriver,
 } from "./lifecycle-supervisor.js";
 import { DesktopProjectStore } from "./project-store.js";
+import { qdevbotHome } from "../qdevbot-home.js";
 import type { DesktopStationSnapshot } from "./station-registry.js";
 import {
   SIMULATED_STATION_PROVIDER_ID,
@@ -109,8 +110,8 @@ import {
   windowsVenvBaseInterpreter,
 } from "./runtime-environment-service.js";
 
-const LOCAL_MCP_PORT = 8123;
 const START_TIMEOUT_MS = 90_000;
+const EMBEDDED_JUPYTER_COOKIE_NAME = "qdevbot-login";
 const CODE_OSS_WEBVIEW_FRAME_ANCESTORS = [
   "vscode-file://vscode-app",
   "vscode-webview:",
@@ -215,6 +216,7 @@ interface ControlStartupStatus {
   phase: ControlStartupPhase;
   snapshotId: string;
   binding: string;
+  mcpEndpoint?: string;
   error?: { type: string; message: string };
 }
 
@@ -276,6 +278,15 @@ export function validateControlStartupStatus(
   if (record.state === "ready" && record.phase !== "complete") {
     throw new Error("Control runtime reported readiness before completing every bootstrap phase.");
   }
+  if (record.state === "ready") {
+    const match = typeof record.mcpEndpoint === "string"
+      ? /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/mcp$/.exec(record.mcpEndpoint)
+      : null;
+    const port = match ? Number(match[1]) : 0;
+    if (!match || port > 65_535) {
+      throw new Error("Control runtime readiness omitted a valid loopback MCP endpoint.");
+    }
+  }
   if (record.state === "failed") {
     const error = record.error;
     if (!error || typeof error !== "object" || Array.isArray(error)) {
@@ -312,11 +323,13 @@ export interface LocalDesktopRuntimeDriverOptions {
   parentOrigin?: string;
   mcpPort?: number;
   startTimeoutMs?: number;
+  safetyProviderPhaseTimeoutMs?: number;
   stationSnapshotExecutionAuthorizationVerifier?: (
     authorization: DesktopStationDriverExecutionAuthorization,
     receipt: DesktopStationDriverExecutionAuthorizationReceipt,
     snapshot: DesktopStationSnapshot,
   ) => boolean;
+  resolveControlPythonPath?: (snapshot: DesktopStationSnapshot) => string;
   instrMcpClient?: DesktopInstrMcpClient;
   stationSafetyProviderRegistry?: DesktopStationSafetyProviderRegistry;
   deviceWriteBroker?: DesktopDeviceWriteBroker;
@@ -346,14 +359,6 @@ async function reserveEphemeralPort(): Promise<number> {
   });
 }
 
-async function portIsAvailable(port: number): Promise<boolean> {
-  return new Promise((resolvePromise) => {
-    const server = createServer();
-    server.once("error", () => resolvePromise(false));
-    server.listen(port, "127.0.0.1", () => server.close(() => resolvePromise(true)));
-  });
-}
-
 const childCloseSignals = new WeakMap<ChildProcess, Promise<void>>();
 
 function observeChildClose(child: ChildProcess): Promise<void> {
@@ -377,6 +382,39 @@ async function waitForClose(child: ChildProcess, timeoutMs: number): Promise<boo
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+function detachedProcessGroupIsAlive(child: ChildProcess): boolean {
+  if (process.platform === "win32" || !child.pid || child.pid === process.pid) {
+    return child.exitCode === null && child.signalCode === null;
+  }
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function signalDetachedProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (process.platform === "win32" || !child.pid || child.pid === process.pid) {
+    child.kill(signal);
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+async function waitForProcessTreeExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!detachedProcessGroupIsAlive(child)) return true;
+    await sleep(25);
+  }
+  return !detachedProcessGroupIsAlive(child);
 }
 
 function projectHash(projectPath: string): string {
@@ -945,7 +983,6 @@ function parseSnapshotAuthority(
       !authorization || !receipt || !executionAuthorizationVerifier?.(authorization, receipt, snapshot) ||
       snapshot.stationRevisionId !== authorization.authority.stationRevisionId ||
       snapshot.stationRevisionManifestSha256 !== authorization.authority.manifestSha256 ||
-      snapshot.runtimeFingerprintHash !== authorization.authority.runtimeFingerprintHash ||
       snapshot.profileHash !== authorization.authority.stationYamlSha256 ||
       createHash("sha256").update(canonicalJson(descriptor)).digest("hex") !==
         authorization.authority.controlDescriptorSha256 ||
@@ -1920,9 +1957,6 @@ export function writeKernelSpec(
     "        raise RuntimeError('Installed package runtime authority digest is malformed')",
     "    if payload['importedDriverType'] != payload['moduleName'] + '.' + payload['className']:",
     "        raise RuntimeError('Installed package driver type authority is inconsistent')",
-    "    executable_hash, _, executable_path = __qdb_digest(os.path.realpath(sys.executable))",
-    "    if str(executable_path) != payload['pythonExecutableRealPath'] or executable_hash != payload['pythonExecutableSha256']:",
-    "        raise RuntimeError('Control child Python does not match installed package authority')",
     "    distribution = __qdb_get_distribution(payload['distribution'])",
     "    if distribution.version != payload['version']:",
     "        raise RuntimeError('Installed package distribution is missing, ambiguous, or version-drifted')",
@@ -1942,8 +1976,10 @@ export function writeKernelSpec(
     "    if module_hash != payload['moduleSourceSha256'] or module_size != payload['moduleSourceSize']:",
     "        raise RuntimeError('Installed package module changed after review')",
     "    return module_path",
-    "def __qdb_write_status(state, phase, exc=None):",
+    "def __qdb_write_status(state, phase, exc=None, mcp_endpoint=None):",
     "    payload = {'schemaVersion': 1, 'state': state, 'phase': phase, 'snapshotId': __qdb_snapshot_id, 'binding': __qdb_binding}",
+    "    if mcp_endpoint is not None:",
+    "        payload['mcpEndpoint'] = mcp_endpoint",
     "    if exc is not None:",
     "        payload['error'] = {'type': type(exc).__name__[:200], 'message': str(exc)[:4000]}",
     "    temporary = f'{__qdb_status_path}.{os.getpid()}.{secrets.token_hex(8)}.tmp'",
@@ -2163,7 +2199,7 @@ export function writeKernelSpec(
     "        if not isinstance(values, dict):",
     "            raise RuntimeError('Station-owned virtual-state bridge requires a driver-owned parameter value mapping')",
     "        instrument._param_values = __qdb_virtual_state_values(values, instrument_name, parameter_names)",
-    "def __qdb_write_consent_event(event):",
+    "def __qdb_write_consent_event(event, os=os, json=json, secrets=secrets):",
     "    __qdb_consent_events.append(event)",
     "    while len(__qdb_consent_events) > 512:",
     "        oldest_approval_id = __qdb_consent_events[0]['approvalId']",
@@ -2188,7 +2224,7 @@ export function writeKernelSpec(
     "    finally:",
     "        if os.path.exists(temporary):",
     "            os.unlink(temporary)",
-    "def __qdb_hash_output(relative_path, output_id):",
+    "def __qdb_hash_output(relative_path, output_id, os=os, stat=stat, hashlib=hashlib):",
     "    requested = os.path.join(__qdb_project_path, *relative_path.split('/'))",
     "    canonical = os.path.realpath(requested)",
     "    if not any(canonical == root or canonical.startswith(root + os.sep) for root in __qdb_output_roots):",
@@ -2276,7 +2312,7 @@ export function writeKernelSpec(
     "            raise ValueError(f'{output_id} sourceKind is invalid')",
     "        normalized_outputs.append({**output, 'contentSha256': __qdb_hash_output(relative_path, output_id)})",
     "    return measurements, normalized_outputs",
-    "def qdevbot_publish_observability(payload):",
+    "def qdevbot_publish_observability(payload, os=os, json=json, secrets=secrets, datetime=datetime, timezone=timezone):",
     "    measurements, outputs = __qdb_validate_observability(payload)",
     `    envelope = {'schemaVersion': ${JSON.stringify(RUNTIME_OBSERVABILITY_SCHEMA)}, 'binding': __qdb_binding, 'updatedAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'), 'measurements': measurements, 'outputs': outputs}`,
     "    encoded = (json.dumps(envelope, allow_nan=False, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
@@ -2550,6 +2586,8 @@ export function writeKernelSpec(
     "    __qdb_extension._do_set_option('database', True, announce=False)",
     "    __qdb_phase = 'mcp-start'",
     "    __qdb_write_status('starting', __qdb_phase)",
+    // TODO(ledger:P01): Windows side kept pending PM ruling. Desktop side: bound InstrMCP to the requested loopback port from QDEVBOT_MCP_PORT (host/port start parameters, or a JupyterMCPServer factory shim for older InstrMCP) instead of the default-port start plus a qdevBot-emitted server_ready.
+    // TODO(ledger:I2): Windows side kept pending PM ruling. Desktop side: no qdevBot-side server_ready re-emission; relies on InstrMCP's own frontend attestation and readiness broadcast.
     "    __qdb_extension._do_start_server(announce=False)",
     "    __qdb_emit_frontend_server_status('server_ready')",
     "    __qdb_config = __qdb_extension._get_current_config()",
@@ -2559,7 +2597,11 @@ export function writeKernelSpec(
     "        raise RuntimeError(f'InstrMCP required options are missing: {__qdb_config!r}')",
     "    if 'dynamictool' in __qdb_config.get('enabled_options', ()):",
     "        raise RuntimeError('InstrMCP dynamictool option is forbidden')",
-    "    __qdb_write_status('ready', 'complete')",
+    "    __qdb_mcp_host, __qdb_mcp_port = __qdb_config.get('host'), __qdb_config.get('port')",
+    "    if __qdb_mcp_host != '127.0.0.1' or isinstance(__qdb_mcp_port, bool) or not isinstance(__qdb_mcp_port, int) or not 1 <= __qdb_mcp_port <= 65535:",
+    "        raise RuntimeError(f'InstrMCP reported an invalid loopback endpoint: {__qdb_config!r}')",
+    "    __qdb_mcp_endpoint = f'http://127.0.0.1:{__qdb_mcp_port}/mcp'",
+    "    __qdb_write_status('ready', 'complete', mcp_endpoint=__qdb_mcp_endpoint)",
     "except BaseException as __qdb_exc:",
     "    try:",
     "        if __qdb_station is not None:",
@@ -2586,9 +2628,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly runtimeRoot: string;
   private readonly runtimeRootValidationError: string | null;
   private readonly parentOrigin?: string;
-  private readonly mcpPort: number;
+  private readonly requestedMcpPort: number;
   private readonly startTimeoutMs: number;
+  private readonly configuredSafetyProviderPhaseTimeoutMs: number;
   private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
+  private readonly resolveControlPythonPath?: LocalDesktopRuntimeDriverOptions["resolveControlPythonPath"];
   private readonly instrMcpClient?: DesktopInstrMcpClient;
   private readonly stationSafetyProviderRegistry: DesktopStationSafetyProviderRegistry;
   private readonly ownsStationSafetyProviderRegistry: boolean;
@@ -2615,17 +2659,20 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     consentPath: string;
     notebookPath: string;
     frontendMode?: "attested" | "safety-only";
+    mcpEndpoint?: string;
     stationHealth?: DesktopStationHealth;
   } | null = null;
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private readonly stationOwnedVirtualStateHost: DesktopStationOwnedVirtualStateHost | null;
   private runtimeDependencies: string[] | null = null;
+  // TODO(ledger:S02): Windows side kept pending PM ruling. Desktop side: replaced these fields with a kernelRuntimes cache keyed by the Python realpath plus distributions, holding { importPaths, environmentRoot, scriptsPath } per interpreter.
   private readonly kernelLaunchContexts = new Map<string, IsolatedPythonLaunchContext>();
   private kernelEnvironmentRoot: string | null = null;
   private pythonScriptsPath: string | null = null;
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
   constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
+    // TODO(ledger:P02): Windows side kept pending PM ruling. Desktop side: fell back to QDEVBOT_DESKTOP_PYTHON then the POSIX instrMCPdev Conda interpreter, and rooted the runtime at qdevbotHome()/runtime/desktop instead of homedir()/.qdevbot.
     this.pythonPath = options.pythonPath ?? defaultDesktopPython();
     this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
     try {
@@ -2635,12 +2682,21 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       this.runtimeRootValidationError = error instanceof Error ? error.message : String(error);
     }
     this.parentOrigin = normalizeParentOrigin(options.parentOrigin);
-    this.mcpPort = options.mcpPort ?? LOCAL_MCP_PORT;
-    if (this.mcpPort !== LOCAL_MCP_PORT) {
-      throw new Error(`This InstrMCP runtime is pinned to loopback port ${LOCAL_MCP_PORT}; configurable ports are not supported upstream.`);
+    this.requestedMcpPort = options.mcpPort ?? 0;
+    if (
+      !Number.isInteger(this.requestedMcpPort)
+      || this.requestedMcpPort < 0
+      || this.requestedMcpPort > 65_535
+    ) {
+      throw new Error("The InstrMCP listener port must be an integer from 0 to 65535; use 0 for automatic selection.");
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
+    this.configuredSafetyProviderPhaseTimeoutMs = options.safetyProviderPhaseTimeoutMs ?? SAFETY_PROVIDER_PHASE_TIMEOUT_MS;
+    if (!Number.isFinite(this.configuredSafetyProviderPhaseTimeoutMs) || this.configuredSafetyProviderPhaseTimeoutMs < 100) {
+      throw new Error("The safety provider phase timeout must be at least 100ms.");
+    }
     this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
+    this.resolveControlPythonPath = options.resolveControlPythonPath;
     this.instrMcpClient = options.instrMcpClient;
     this.projectPath = options.projectPath ? realpathSync(resolve(options.projectPath)) : null;
     this.configDirectory = options.configDirectory ? realpathSync(resolve(options.configDirectory)) : null;
@@ -2710,8 +2766,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       interpreter: this.pythonPath,
       dependencies: this.getExactRuntimeDependencies(),
       endpoint: {
-        url: `http://127.0.0.1:${this.mcpPort}/mcp`,
-        transport: "http" as const,
+        url: "managed://instrmcp",
+        transport: "stdio" as const,
         local: true,
       },
     };
@@ -2878,6 +2934,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
+  // TODO(ledger:S02): Windows side kept pending PM ruling. Desktop side: renamed this to getKernelRuntime(pythonPath, dependencies), probing the given interpreter (the frozen control Python) and caching per Python realpath instead of per distribution set on this.pythonPath.
   private getKernelImportPaths(
     dependencies: readonly string[] = [],
   ): IsolatedPythonLaunchContext | readonly string[] {
@@ -2891,6 +2948,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return { importPaths: [...cached.importPaths], windowsDllDirectories: [...cached.windowsDllDirectories] };
     }
     if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
+    // Compile shim for the S02 Windows-side choice: the auto-merged probe below
+    // names the interpreter `pythonPath` (Desktop parameter); on the Windows
+    // side the probed interpreter is always this.pythonPath.
+    const pythonPath = this.pythonPath;
     const script = [
       "import hashlib, importlib.metadata as metadata, json, os, pathlib, platform, sys, urllib.parse, urllib.request",
       "executable_directory = pathlib.Path(sys.executable).parent.resolve(strict=True)",
@@ -2954,10 +3015,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "    external.extend(str(candidate) for candidate in candidates)",
       "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'pythonVersion': platform.python_version(), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external)), 'pywin32': pywin32_evidence}))",
     ].join("\n");
-    const output = execFileSync(this.pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
+    const output = execFileSync(pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
       encoding: "utf8",
       timeout: 5_000,
       env: {
+        // TODO(ledger:P03): Windows side kept pending PM ruling. Desktop side: probe environment with HOME only and a POSIX PATH built from dirname(pythonPath) plus /usr/bin:/bin:/usr/sbin:/sbin.
         ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
         HOME: process.env.HOME ?? process.env.USERPROFILE,
         PATH: isolatedExecutablePath(this.pythonPath),
@@ -2977,10 +3039,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       result.external.some((path) => typeof path !== "string")
     ) throw new Error("Managed Desktop Python returned invalid isolated import roots.");
     const prefix = realpathSync(result.prefix);
-    if (this.kernelEnvironmentRoot && this.kernelEnvironmentRoot !== prefix) {
-      throw new Error("Managed Desktop Python environment root changed after validation.");
-    }
-    this.kernelEnvironmentRoot = prefix;
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
     if (paths.some((path) => {
       const relation = relative(prefix, path);
@@ -2995,12 +3053,21 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation)) {
         throw new Error("Managed Desktop Python scripts root escapes the selected environment.");
       }
-      this.pythonScriptsPath = scripts;
+      result.scripts = scripts;
     } else {
-      this.pythonScriptsPath = dirname(this.pythonPath);
+      result.scripts = dirname(pythonPath);
     }
     const external = (result.external as string[]).map((path) => realpathSync(path));
     const importPaths = [...new Set([...paths, ...external])].sort();
+    // TODO(ledger:S03): Windows side kept pending PM ruling. Desktop side: returned { importPaths, environmentRoot: prefix, scriptsPath } and cached it in kernelRuntimes, with no pywin32 launch-layout validation and no Windows DLL directories.
+    // Windows-side state restored here: the auto-merge kept Desktop's removal of
+    // these three statements from the probe body above, but the Windows-side
+    // launch paths (JupyterLab PATH, control kernel environment root) read them.
+    if (this.kernelEnvironmentRoot && this.kernelEnvironmentRoot !== prefix) {
+      throw new Error("Managed Desktop Python environment root changed after validation.");
+    }
+    this.kernelEnvironmentRoot = prefix;
+    this.pythonScriptsPath = result.scripts as string;
     let windowsContext: IsolatedPythonLaunchContext = { importPaths: [], windowsDllDirectories: [] };
     if (process.platform === "win32") {
       windowsContext = validateWindowsPywin32LaunchLayout(
@@ -3174,6 +3241,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error("Project Jupyter workspace directory cannot use the HOME-global Jupyter workspace.");
       }
 
+      // TODO(ledger:P04): Windows side kept pending PM ruling. Desktop side: took an analysisRuntime from getKernelRuntime(this.pythonPath) and wrote only its importPaths into the analysis kernel spec (no Windows DLL directories / launch context).
       const kernelLaunchContext = this.getKernelImportPaths();
       const kernelJsonExisted = rememberFile(requestedKernelJsonPath);
       writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelLaunchContext);
@@ -3205,6 +3273,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         `c.LabApp.workspaces_dir = ${JSON.stringify(requestedWorkspacePath)}`,
         `c.LabApp.user_settings_dir = ${JSON.stringify(requestedSettingsPath)}`,
         `c.IdentityProvider.token = ${JSON.stringify(token)}`,
+        `c.IdentityProvider.cookie_name = '${EMBEDDED_JUPYTER_COOKIE_NAME}'`,
         // JupyterLab is embedded beneath the Code OSS vscode-file and
         // vscode-webview origins. Its kernel WebSocket cannot attach with the
         // default SameSite=Lax login cookie in that cross-site frame. Loopback
@@ -3247,6 +3316,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
         0o600,
       );
+      // TODO(ledger:P05): Windows side kept pending PM ruling. Desktop side: POSIX-only launch (fchmodSync on the log fd, POSIX PATH from analysisRuntime.scriptsPath, spawn the venv Python directly with analysisRuntime.importPaths) without the Windows base-interpreter spawn, bounded log-fd close in finally, and child close observation.
       let child: ChildProcess;
       try {
         applyPrivateDescriptorMode(requestedLogPath, logFd, 0o600);
@@ -3448,6 +3518,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     let closeFailure: Error | null = null;
     if (child) {
       try { await this.jupyterFetch("/api/shutdown", { method: "POST" }); } catch {}
+      // TODO(ledger:P06): Windows side kept pending PM ruling. Desktop side: after waitForExit, SIGTERM then SIGKILL the whole detached POSIX process group (detachedProcessGroupIsAlive / signalDetachedProcessGroup / waitForProcessTreeExit) instead of bounded child-handle close.
       if (!await waitForClose(child, 5_000)) child.kill("SIGTERM");
       if (!await waitForClose(child, 5_000)) child.kill("SIGKILL");
       if (!await waitForClose(child, 2_000)) {
@@ -3520,10 +3591,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           stationSnapshotId,
         };
       }
-      if (!await portIsAvailable(this.mcpPort)) {
-        throw new Error(`InstrMCP loopback port ${this.mcpPort} is already occupied; no foreign process was stopped.`);
-      }
       const snapshot = this.parseStationSnapshot(projectPath, stationSnapshotId);
+      const controlPythonPath = this.resolveControlPythonPath?.(snapshot) ?? this.pythonPath;
+      if (!isAbsolute(controlPythonPath) || !existsSync(controlPythonPath)) {
+        throw new Error("The frozen Station's reviewed Python runtime is no longer available.");
+      }
       const stationSafetyProvider = await this.providerForSnapshotId(stationSnapshotId);
       controlProvider = await this.requireSimulatedProvider(snapshot);
       const providerEndpoint = await controlProvider.start();
@@ -3558,6 +3630,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(observabilityPath, { force: true });
       rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
+      // TODO(ledger:S04): Windows side kept pending PM ruling. Desktop side: probed the frozen controlPythonPath via getKernelRuntime(controlPythonPath, deps), dropped the snapshot re-read and environment-root check, and passed controlRuntime.importPaths / controlRuntime.environmentRoot to writeKernelSpec.
       const controlKernelLaunchContext = this.getKernelImportPaths([
         ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
         ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
@@ -3570,7 +3643,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
         kernelName,
-        this.pythonPath,
+        controlPythonPath,
         "control",
         controlKernelLaunchContext,
         snapshot,
@@ -3584,6 +3657,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           QDEVBOT_SIMULATOR_URL: providerEndpoint.url,
           QDEVBOT_SIMULATOR_TOKEN: providerEndpoint.token,
           QDEVBOT_FRONTEND_ATTESTATION_NONCE: frontendAttestationNonce,
+          QDEVBOT_MCP_PORT: String(this.requestedMcpPort),
           QDEVBOT_DEVICE_WRITE_STATE_PATH: this.getDeviceWriteBroker().statePath,
           QDEVBOT_DEVICE_WRITE_LEDGER_PATH: this.getDeviceWriteBroker().ledgerPath,
           QDEVBOT_DEVICE_WRITE_LOCK_PATH: this.getDeviceWriteBroker().lockPath,
@@ -3594,6 +3668,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
             QDEVBOT_STATION_OWNED_VIRTUAL_STATE_BRIDGE: JSON.stringify(stationSafetyProvider.virtualStateBridge),
           } : {}),
         },
+        // S04 Windows side (see TODO(ledger:S04) above): the auto-merged Desktop
+        // argument was controlRuntime.environmentRoot; the Windows side passes the
+        // environment root recorded by getKernelImportPaths.
         this.kernelEnvironmentRoot,
       );
       if (!startupSha256) throw new Error("Control bootstrap source was not generated.");
@@ -3680,7 +3757,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         if (!brokerStatus.writesRevoked) {
           await this.getDeviceWriteBroker().bindRuntime({
             kernelId: response.kernel.id,
-            mcpEndpoint: brokerStatus.boundMcpEndpoint,
           });
         }
         await this.executeControlBootstrap(
@@ -3688,7 +3764,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           controlStartup.path,
           controlStartup.sha256,
         );
-        await this.waitForControlStartup(response.kernel.id, this.controlBinding);
+        const mcpEndpoint = await this.waitForControlStartup(response.kernel.id, this.controlBinding);
+        this.controlBinding.mcpEndpoint = mcpEndpoint;
+        await this.getDeviceWriteBroker().bindRuntime({
+          kernelId: response.kernel.id,
+          mcpEndpoint,
+        });
       }
       return { kernelId: response.kernel.id };
     } catch (error) {
@@ -3851,11 +3932,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       !this.controlBinding
       || this.controlBinding.kernelId !== kernelId
       || this.controlBinding.snapshotId !== stationSnapshotId
+      || !this.controlBinding.mcpEndpoint
     ) {
       throw new Error("InstrMCP binding does not match the active control kernel and frozen Station snapshot.");
     }
     const endpoint: DesktopMcpEndpoint = {
-      url: `http://127.0.0.1:${this.mcpPort}/mcp`, transport: "http", local: true,
+      url: this.controlBinding.mcpEndpoint, transport: "http", local: true,
     };
     const deadline = Date.now() + this.startTimeoutMs;
     let lastError: unknown;
@@ -4642,11 +4724,35 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return this.requireSimulatedProvider(snapshot).then((provider) => provider.verifySafetyState());
     }
     const provider = await this.providerForSnapshotId(stationSnapshotId);
-    const health = await this.callSafetyProviderWithDeadline(
-      "checkHealth",
-      () => provider.checkHealth(stationSnapshotId, false),
-      this.safetyProviderPhaseTimeoutMs(descriptor),
-    );
+    const health = isDeclarativeStationSafetyDescriptor(descriptor)
+      ? await this.callSafetyProviderWithDeadline(
+          "checkHealth",
+          async () => {
+            const result = await this.executeDeclarativeStationSafety(
+              snapshot,
+              descriptor,
+              "verify",
+              `verify:${stationSnapshotId}`,
+            );
+            return {
+              healthy: result.safe,
+              readbacks: result.readbacks,
+              verificationEvidence: {
+                providerId: provider.providerId,
+                providerRevision: provider.providerRevision,
+                healthy: result.safe,
+                readbacks: result.readbacks,
+                ruleId: result.ruleId,
+              },
+            };
+          },
+          this.safetyProviderPhaseTimeoutMs(descriptor),
+        )
+      : await this.callSafetyProviderWithDeadline(
+          "checkHealth",
+          () => provider.checkHealth(stationSnapshotId, false),
+          this.safetyProviderPhaseTimeoutMs(descriptor),
+        );
     if (!health || typeof health.healthy !== "boolean" || !Array.isArray(health.readbacks)) {
       throw new Error("Reviewed Station safety provider returned a malformed health result.");
     }
@@ -4807,6 +4913,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private safetyProviderPhaseTimeoutMs(descriptor: DesktopStationControlDescriptorV1): number {
+    // TODO(ledger:S05): Windows side kept pending PM ruling. Desktop side: no test override; declarative plans use the fixed 30 s, other providers use the configurable options.safetyProviderPhaseTimeoutMs (configuredSafetyProviderPhaseTimeoutMs, currently unread).
     return this.testSafetyProviderPhaseTimeoutMs
       ?? (isDeclarativeStationSafetyDescriptor(descriptor)
         ? DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS
@@ -4816,7 +4923,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private async executeDeclarativeStationSafety(
     snapshot: DesktopStationSnapshot,
     descriptor: DesktopStationControlDescriptorV1,
-    mode: "health" | "safety",
+    mode: "health" | "safety" | "verify",
     operationId: string,
   ): Promise<DesktopDeclarativeSafetyExecutionResult> {
     if (!isDeclarativeStationSafetyDescriptor(descriptor)) {
@@ -4824,11 +4931,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     if (mode === "safety" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
       await this.stopKernel(this.controlBinding.kernelId, { preserveSessionAuthority: true });
-    } else if (mode === "health" && this.controlBinding?.snapshotId === snapshot.snapshotId) {
+    } else if (this.controlBinding?.snapshotId === snapshot.snapshotId) {
       throw new Error("Independent declarative safety verification cannot open the Station while its control kernel is active.");
     }
+    const safetyPythonPath = this.resolveControlPythonPath?.(snapshot) ?? this.pythonPath;
     return runDeclarativeStationSafety({
-      pythonPath: this.pythonPath,
+      pythonPath: safetyPythonPath,
       executionPayload: captureFrozenStationExecutionPayload(snapshot),
       descriptor,
       mode,
@@ -4864,6 +4972,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       return new DesktopDeclarativeStationSafetyProvider(
         snapshot.snapshotId,
         (mode, operationId) => this.executeDeclarativeStationSafety(snapshot, descriptor, mode, operationId),
+      );
+    }
+    if (snapshot.safetyProvider.providerId === DECLARATIVE_STATION_SAFETY_PROVIDER_ID) {
+      throw new Error(
+        "This Experiment's frozen built-in safety plan is from an older revision and cannot prove the current Station safe. Finish and authorize a corrected compatible Station revision, run its isolated Driver check, then select it as the Recovery safety authority.",
       );
     }
     if (
@@ -5196,7 +5309,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private async waitForControlStartup(
     kernelId: string,
     binding: NonNullable<LocalDesktopRuntimeDriver["controlBinding"]>,
-  ): Promise<void> {
+  ): Promise<string> {
     const expectedBinding = `${binding.snapshotId}:${binding.nonce}`;
     const deadline = Date.now() + this.startTimeoutMs;
     let lastPhase: ControlStartupPhase = "database-load";
@@ -5220,7 +5333,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
               `Control runtime bootstrap failed during ${status.phase}: ${status.error!.type}: ${status.error!.message}`,
             );
           }
-          if (status.state === "ready") return;
+          if (status.state === "ready") return status.mcpEndpoint!;
         } catch (error) {
           if (error instanceof SyntaxError) {
             throw new Error("Control runtime startup status contains invalid JSON.");
@@ -5427,6 +5540,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private async terminateCandidateChild(child: ChildProcess): Promise<void> {
+    // TODO(ledger:P07): Windows side kept pending PM ruling. Desktop side: returned early unless the detached POSIX process group was alive, then SIGTERM/SIGKILL the whole group via signalDetachedProcessGroup / waitForProcessTreeExit, without ending the lifecycle pipe or awaiting handle close.
     const lifecycle = child.stdio.at(5) as Writable | null | undefined;
     if (lifecycle && !lifecycle.destroyed) lifecycle.end();
     if (await waitForClose(child, 500)) return;

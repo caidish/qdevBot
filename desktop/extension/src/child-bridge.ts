@@ -71,6 +71,7 @@ export function desktopRequestTimeout(request: Record<string, unknown>): number 
     case "tutorial.create":
       return 5 * 60_000;
     case "experiment.start":
+    case "session.resume":
     case "experiment.stop":
     case "experiment.emergencyStop":
     case "runtime.recover":

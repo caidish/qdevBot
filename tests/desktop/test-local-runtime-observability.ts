@@ -47,8 +47,16 @@ describe("Local Desktop runtime observability normalization", () => {
     expect(() => new LocalDesktopRuntimeDriver({ parentOrigin: "https://desktop.example" })).not.toThrow();
   });
 
-  it("rejects an InstrMCP port that upstream cannot actually honor", () => {
-    expect(() => new LocalDesktopRuntimeDriver({ mcpPort: 8124 })).toThrow(/pinned to loopback port 8123/i);
+  it("uses a stable managed identity while accepting automatic or explicit listener ports", () => {
+    expect(new LocalDesktopRuntimeDriver().getRuntimeIdentity().endpoint).toEqual({
+      url: "managed://instrmcp",
+      transport: "stdio",
+      local: true,
+    });
+    expect(() => new LocalDesktopRuntimeDriver({ mcpPort: 0 })).not.toThrow();
+    expect(() => new LocalDesktopRuntimeDriver({ mcpPort: 43123 })).not.toThrow();
+    expect(() => new LocalDesktopRuntimeDriver({ mcpPort: -1 })).toThrow(/port/i);
+    expect(() => new LocalDesktopRuntimeDriver({ mcpPort: 65_536 })).toThrow(/port/i);
   });
 
   it("groups only finite primitive fresh readbacks using the real InstrMCP query envelope", () => {
@@ -174,7 +182,12 @@ describe("Local Desktop runtime observability normalization", () => {
       phase: "complete",
       snapshotId: "snapshot-1",
       binding: "snapshot-1:nonce-1",
-    }, "snapshot-1", "snapshot-1:nonce-1")).toMatchObject({ state: "ready", phase: "complete" });
+      mcpEndpoint: "http://127.0.0.1:43123/mcp",
+    }, "snapshot-1", "snapshot-1:nonce-1")).toMatchObject({
+      state: "ready",
+      phase: "complete",
+      mcpEndpoint: "http://127.0.0.1:43123/mcp",
+    });
 
     expect(() => validateControlStartupStatus({
       schemaVersion: 1,
@@ -182,7 +195,23 @@ describe("Local Desktop runtime observability normalization", () => {
       phase: "mcp-start",
       snapshotId: "snapshot-1",
       binding: "snapshot-1:nonce-1",
+      mcpEndpoint: "http://127.0.0.1:43123/mcp",
     }, "snapshot-1", "snapshot-1:nonce-1")).toThrow(/before completing every bootstrap phase/i);
+    expect(() => validateControlStartupStatus({
+      schemaVersion: 1,
+      state: "ready",
+      phase: "complete",
+      snapshotId: "snapshot-1",
+      binding: "snapshot-1:nonce-1",
+    }, "snapshot-1", "snapshot-1:nonce-1")).toThrow(/endpoint/i);
+    expect(() => validateControlStartupStatus({
+      schemaVersion: 1,
+      state: "ready",
+      phase: "complete",
+      snapshotId: "snapshot-1",
+      binding: "snapshot-1:nonce-1",
+      mcpEndpoint: "http://localhost:43123/mcp",
+    }, "snapshot-1", "snapshot-1:nonce-1")).toThrow(/endpoint/i);
     expect(() => validateControlStartupStatus({
       schemaVersion: 1,
       state: "failed",

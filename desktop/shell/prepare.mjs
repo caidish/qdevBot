@@ -301,6 +301,8 @@ function clearCache() {
   rmSync(CACHE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+// TODO(ledger:P14): Windows-side cache replacement is kept pending PM ruling. Desktop side: candidate-directory atomic replacement with build lock.
+
 export async function prepare() {
   const pin = JSON.parse(readFileSync(PIN_PATH, "utf8"));
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
