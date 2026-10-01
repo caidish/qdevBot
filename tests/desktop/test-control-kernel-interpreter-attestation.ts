@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { captureFrozenStationExecutionPayload, writeKernelSpec } from "../../src/desktop/local-runtime-driver.js";
 import { resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
@@ -158,7 +158,11 @@ describe.skipIf(!existsSync(suite))("control kernel interpreter self-check (C-x.
     const link = join(mkdtempSync(join(tmpdir(), "qdevbot-cx1-link-")), "linked-environment");
     roots.push(join(link, ".."));
     symlinkSync(environmentRoot, link, process.platform === "win32" ? "junction" : "dir");
-    const linked = join(link, relative(environmentRoot, realpathSync(suite)));
+    // Keep the selected invocation file itself: a venv's python is often a
+    // symlink to its base interpreter outside the environment, so resolving it
+    // would point the linked path at the base interpreter instead.
+    const invocation = join(realpathSync(dirname(suite)), basename(suite));
+    const linked = join(link, relative(environmentRoot, invocation));
     expect(existsSync(linked)).toBe(true);
     const block = interpreterCheckBlock(linked);
     expect(runCheck(linked, block)).toEqual({ status: 0, stderr: "" });
