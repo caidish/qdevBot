@@ -323,7 +323,6 @@ export interface LocalDesktopRuntimeDriverOptions {
   parentOrigin?: string;
   mcpPort?: number;
   startTimeoutMs?: number;
-  safetyProviderPhaseTimeoutMs?: number;
   stationSnapshotExecutionAuthorizationVerifier?: (
     authorization: DesktopStationDriverExecutionAuthorization,
     receipt: DesktopStationDriverExecutionAuthorizationReceipt,
@@ -2673,7 +2672,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly parentOrigin?: string;
   private readonly requestedMcpPort: number;
   private readonly startTimeoutMs: number;
-  private readonly configuredSafetyProviderPhaseTimeoutMs: number;
   private readonly stationSnapshotExecutionAuthorizationVerifier?: LocalDesktopRuntimeDriverOptions["stationSnapshotExecutionAuthorizationVerifier"];
   private readonly resolveControlPythonPath?: LocalDesktopRuntimeDriverOptions["resolveControlPythonPath"];
   private readonly instrMcpClient?: DesktopInstrMcpClient;
@@ -2734,10 +2732,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       throw new Error("The InstrMCP listener port must be an integer from 0 to 65535; use 0 for automatic selection.");
     }
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS;
-    this.configuredSafetyProviderPhaseTimeoutMs = options.safetyProviderPhaseTimeoutMs ?? SAFETY_PROVIDER_PHASE_TIMEOUT_MS;
-    if (!Number.isFinite(this.configuredSafetyProviderPhaseTimeoutMs) || this.configuredSafetyProviderPhaseTimeoutMs < 100) {
-      throw new Error("The safety provider phase timeout must be at least 100ms.");
-    }
     this.stationSnapshotExecutionAuthorizationVerifier = options.stationSnapshotExecutionAuthorizationVerifier;
     this.resolveControlPythonPath = options.resolveControlPythonPath;
     this.instrMcpClient = options.instrMcpClient;
@@ -4941,7 +4935,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private safetyProviderPhaseTimeoutMs(descriptor: DesktopStationControlDescriptorV1): number {
-    // TODO(ledger:S05): Windows side kept pending PM ruling. Desktop side: no test override; declarative plans use the fixed 30 s, other providers use the configurable options.safetyProviderPhaseTimeoutMs (configuredSafetyProviderPhaseTimeoutMs, currently unread).
+    // Production deadlines are fixed. Only the bounded (5-60 s) override,
+    // accepted in a test process alone, can replace them.
     return this.testSafetyProviderPhaseTimeoutMs
       ?? (isDeclarativeStationSafetyDescriptor(descriptor)
         ? DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS

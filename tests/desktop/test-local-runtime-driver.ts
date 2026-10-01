@@ -6306,6 +6306,56 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
     }
   });
 
+  it("keeps the test-only provider timeout override within 5 to 60 seconds", () => {
+    for (const outOfRange of [4_999, 60_001, Number.POSITIVE_INFINITY]) {
+      expect(() => new LocalDesktopRuntimeDriver({ testSafetyProviderPhaseTimeoutMs: outOfRange }))
+        .toThrow(/test safety-provider phase timeout override/i);
+    }
+  });
+
+  it("offers no production setting for the safety-provider phase timeout", async () => {
+    // The options type declares one phase timeout: the internal, test-only override.
+    const sourcePath = join(process.cwd(), "src", "desktop", "local-runtime-driver.ts");
+    const source = ts.createSourceFile(sourcePath, readFileSync(sourcePath, "utf8"), ts.ScriptTarget.ES2022, true);
+    const options = source.statements.find((statement): statement is ts.InterfaceDeclaration => (
+      ts.isInterfaceDeclaration(statement) && statement.name.text === "LocalDesktopRuntimeDriverOptions"
+    ));
+    expect(options).toBeDefined();
+    expect(options!.members.flatMap((member) => (
+      member.name && ts.isIdentifier(member.name) && /phasetimeout/i.test(member.name.text) ? [member.name.text] : []
+    ))).toEqual(["testSafetyProviderPhaseTimeoutMs"]);
+
+    // An untyped caller that still passes the removed option gets the fixed 5 s deadline.
+    vi.useFakeTimers();
+    try {
+      const never = new Promise<never>(() => {});
+      const provider = safetyProvider({ abort: vi.fn(() => never) });
+      const driver = driverWithRegisteredSafetyProvider(
+        provider,
+        "snapshot-no-production-phase-timeout",
+        { safetyProviderPhaseTimeoutMs: 600_000 } as unknown as Pick<LocalDesktopRuntimeDriverOptions, "testSafetyProviderPhaseTimeoutMs">,
+      );
+      let settled = false;
+      const observed = driver.requestEmergencyStop("snapshot-no-production-phase-timeout", {
+        operationId: "operation-no-production-phase-timeout",
+      }).then(
+        (value) => ({ kind: "fulfilled" as const, value }),
+        (error: unknown) => ({ kind: "rejected" as const, error }),
+      ).finally(() => { settled = true; });
+
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(observed).resolves.toMatchObject({
+        kind: "rejected",
+        error: expect.objectContaining({ message: expect.stringContaining("5000ms") }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds post-failure provider checkHealth instead of hanging safety verification", async () => {
     vi.useFakeTimers();
     try {
