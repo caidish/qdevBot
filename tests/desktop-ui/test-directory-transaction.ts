@@ -186,6 +186,30 @@ describe("journaled directory replacement", () => {
     }
   });
 
+  it("keeps a surviving backup when the committed target no longer validates (lost promoted bytes)", () => {
+    const item = fixture();
+    const before = snapshot(item.target);
+    const transaction = beginReplacement(item.journal, [item.target]);
+    writeTree(transaction.entries[0].candidate, NEW_TREE);
+    const steps = transaction.commitSteps(validator(item.target));
+    const committed = steps.findIndex((step) => step.name === "journal committed");
+    for (const step of steps.slice(0, committed + 1)) step.run();
+    // Crash before the backup was deleted, and the promoted bytes did not survive.
+    writeFileSync(join(item.target, "MARKER"), "");
+    const damaged = snapshot(item.target);
+
+    expect(() => recoverReplacement(item.journal, [item.target], validator(item.target)))
+      .toThrow(/committed, but its live target no longer validates.*Nothing was deleted/);
+    expect(snapshot(transaction.entries[0].backup)).toEqual(before);
+    expect(snapshot(item.target)).toEqual(damaged);
+    expect(existsSync(item.journal)).toBe(true);
+
+    // With the target valid again, the same recovery finishes the commit.
+    writeFileSync(join(item.target, "MARKER"), "new\n");
+    expect(recoverReplacement(item.journal, [item.target], validator(item.target))).toBe("committed");
+    expect(leftovers(item.root)).toEqual([]);
+  });
+
   it("refuses a journal whose targets are not the caller's exact targets, before any side effect", () => {
     const item = fixture();
     const elsewhere = fixture();

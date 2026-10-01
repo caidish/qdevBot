@@ -18,8 +18,10 @@
  * commit   1. each target -> backup   2. each candidate -> target
  *          3. phase "promoted"   4. validate() the live targets (throws -> rollback)
  *          5. phase "committed"  6. delete backups and discards, then the journal
- * recover  (under the lock, before anything else touches the targets)
- *          "committed" -> finish step 6
+ * recover  (under the lock, before anything else touches the targets; only for
+ *          the caller's exact target list)
+ *          "committed" -> finish step 6, but refuse to delete a surviving
+ *                         backup while the committed target fails validation
  *          "promoted"  -> validate(); pass -> commit, fail -> roll back
  *          "prepared"  -> roll back
  * rollback for each entry: a present backup IS the pre-transaction target, so
@@ -28,6 +30,11 @@
  *          name. Then candidates and discards are deleted, then the journal.
  * A backup is only ever deleted after the journal says "committed", which is
  * written only after validate() passed on the live targets.
+ *
+ * Scope: this survives process crashes. It is not power-loss durable (payload
+ * writes and renames are not ordered by fsync barriers); the one guard kept for
+ * that case is that a committed target which no longer validates never costs
+ * its surviving backup.
  */
 
 import { randomUUID } from "node:crypto";
@@ -196,6 +203,20 @@ export function recoverReplacement(journalPath, expectedTargets, validate) {
   remove(`${journalPath}.tmp`);
   const entries = entriesOf(journal);
   if (journal.phase === "committed") {
+    // Never delete a surviving backup while the committed target fails validation
+    // (for example after a power loss lost promoted bytes that were never flushed).
+    const backups = entries.filter((entry) => present(entry.backup)).map((entry) => entry.backup);
+    if (backups.length > 0) {
+      try {
+        validate();
+      } catch (error) {
+        throw new Error(
+          `Replacement recorded in ${journalPath} was committed, but its live target no longer validates`
+          + ` (${error?.message ?? error}). Nothing was deleted; the previous version is kept at ${backups.join(", ")}.`
+          + ` Inspect it, restore a backup by hand if needed, then remove ${journalPath}.`,
+        );
+      }
+    }
     runAll(finishSteps(journalPath, entries));
     return "committed";
   }
