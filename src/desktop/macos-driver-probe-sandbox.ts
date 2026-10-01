@@ -91,6 +91,8 @@ export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
  * runner's own timer on macOS and `--timeout-ms` on Windows. */
 export const DRIVER_PROBE_CPU_SECONDS = 15;
 export const DRIVER_PROBE_WALL_CLOCK_MS = 20_000;
+/** NTSTATUS STATUS_QUOTA_EXCEEDED: the exit code of a process the Windows Job object ended for its CPU limit. */
+const WINDOWS_JOB_CPU_LIMIT_EXIT_CODE = 0xC0000044;
 
 export const MACOS_DRIVER_PROBE_WORKER = String.raw`import ast, contextlib, ctypes, hashlib, importlib.util, json, os, pathlib, socket, stat, subprocess, sys
 
@@ -699,7 +701,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         inspectionPassed = this.parseInspectionResult(inspectionRaw, driver);
       } catch (error) {
         if (error instanceof DesktopDriverProbeSandboxError) {
-          throw new DesktopDriverProbeSandboxError(error.code, "static-inspection");
+          throw new DesktopDriverProbeSandboxError(error.code, "static-inspection", error.diagnostic);
         }
         throw error;
       }
@@ -718,7 +720,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
           ) as "clean-exit" | "failed";
         } catch (error) {
           if (error instanceof DesktopDriverProbeSandboxError) {
-            throw new DesktopDriverProbeSandboxError(error.code, "candidate-execution");
+            throw new DesktopDriverProbeSandboxError(error.code, "candidate-execution", error.diagnostic);
           }
           throw error;
         }
@@ -797,7 +799,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
         inspectionPassed = this.parsePackageInspectionResult(inspectionRaw, driver);
       } catch (error) {
         if (error instanceof DesktopDriverProbeSandboxError) {
-          throw new DesktopDriverProbeSandboxError(error.code, "static-inspection");
+          throw new DesktopDriverProbeSandboxError(error.code, "static-inspection", error.diagnostic);
         }
         throw error;
       }
@@ -816,7 +818,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
           ) as "clean-exit" | "failed";
         } catch (error) {
           if (error instanceof DesktopDriverProbeSandboxError) {
-            throw new DesktopDriverProbeSandboxError(error.code, "candidate-execution");
+            throw new DesktopDriverProbeSandboxError(error.code, "candidate-execution", error.diagnostic);
           }
           throw error;
         }
@@ -1177,7 +1179,16 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       child.once("close", (code, signal) => {
         clearTimeout(timer);
         if (timedOut || this.platform === "win32" && code === 124) {
-          return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-timeout"));
+          return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-timeout", "preflight", "wall-clock"));
+        }
+        // A CPU-limit kill is the same researcher-visible outcome as the wall
+        // clock: the probe timed out (macOS RLIMIT_CPU -> SIGXCPU, Windows Job
+        // object user-time limit -> STATUS_QUOTA_EXCEEDED).
+        const cpuLimitKill = this.platform === "win32"
+          ? code !== null && code >>> 0 === WINDOWS_JOB_CPU_LIMIT_EXIT_CODE
+          : signal === "SIGXCPU";
+        if (cpuLimitKill) {
+          return rejectPromise(new DesktopDriverProbeSandboxError("driver-probe-timeout", "preflight", "cpu-limit"));
         }
         if (outputMode === "silent-driver") {
           if (overflow || signal || stderrBytes !== 0 || stdout.length !== 0) {
