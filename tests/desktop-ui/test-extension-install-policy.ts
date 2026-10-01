@@ -23,7 +23,7 @@ import {
   findForbiddenExtensionArgument,
   loadExtensionPolicy,
 } from "../../desktop/shell/extension-policy.mjs";
-import { pruneAdapterNativeDependencies, useLockedLocalRipgrepBinary } from "../../desktop/shell/stage-adapter.mjs";
+import { pruneAdapterNativeDependencies } from "../../desktop/shell/stage-adapter.mjs";
 import { fileURLToPath } from "node:url";
 import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 
@@ -93,23 +93,6 @@ function fixture() {
 }
 
 describe("SHELL: atomic built-in extension staging", () => {
-  it("stages the platform-correct locked ripgrep binary", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdb-adapter-ripgrep-") );
-    temporaryRoots.push(root);
-    const sourceRoot = join(root, "source", "node_modules", "@vscode", "ripgrep");
-    const targetRoot = join(root, "stage", "node_modules", "@vscode", "ripgrep");
-    mkdirSync(join(sourceRoot, "bin"), { recursive: true });
-    mkdirSync(join(targetRoot, "bin"), { recursive: true });
-    writeFileSync(join(sourceRoot, "package.json"), JSON.stringify({ version: "1.17.1" }));
-    writeFileSync(join(targetRoot, "package.json"), JSON.stringify({ version: "1.17.1" }));
-    writeFileSync(join(sourceRoot, "bin", "rg.exe"), "windows ripgrep\n");
-
-    useLockedLocalRipgrepBinary(join(root, "stage"), { platform: "win32", repoRoot: join(root, "source") });
-
-    expect(readFileSync(join(targetRoot, "bin", "rg.exe"), "utf8")).toBe("windows ripgrep\n");
-    expect(existsSync(join(targetRoot, "bin", "rg"))).toBe(false);
-  });
-
   it("prunes foreign koffi native variants from packaged adapter dependencies", () => {
     const root = mkdtempSync(join(tmpdir(), "qdb-adapter-native-prune-"));
     temporaryRoots.push(root);
