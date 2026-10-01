@@ -256,6 +256,35 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 
 评审曾判断 006b0a4 的 strict 门禁"很可能不是全绿"。取回 CI 产物后确认是全绿，Windows 基线据此设定。
 
+## 9a. 施工进度（2026-09-30 晚，整合分支本地，尚未推送）
+
+提交顺序（`git log --oneline 9fd9068..integration/unified-main`）：
+- 步骤 0：`7a41217`（两份 lock 钉 cdccd7c）、`64b4535`（CI 与本地门禁改为从 fork 安装）。实装读回：venv 中 instrmcp 2.4.4，`direct_url.json` 指向 cdccd7c。
+- 第 1 批台账解释：`0e606bf`。
+- 步骤 2 合并：`547ec88`。冲突全部解决：M/T/V 类直接处理；P/S 类保留 Windows 一侧并标注 `TODO(ledger:<ID>)`；lockfile 已重新生成；补丁 0014 走补丁队列重新生成。
+- 隐患修复第 1 波：
+  - `9e769ee` H5 状态根；`5ab053d` H6 `status()` await；`c5aaac5` H7 runtime 布局。
+  - H4 `6109e73` 已回退（`d6369ff`）。原因：它修的是一个已被删掉的函数，等 S11 裁定后随 S11 一起重做。
+- 第 2–4 批台账解释：`477ac1c`。
+- 独立评审之后的合并缺陷修正：
+  - `2daf693`：补丁 0014 丢失的 "Leave Running" 分支；
+  - `19955b9`：stage-adapter 中被误删的四个 Desktop 函数；
+  - `8d9b8d1`：快照授权指纹校验；
+  - `be75aca`：探测 worker 字节恢复到原样；
+  - `b95a8d1`：CLI parity 清单哈希。
+
+本地门禁 L0–L2（Node 22.19.0，`Invoke-LocalL3.ps1 -Level L2`）：
+- `9fd9068`：全过。
+- `0e606bf`：全过。
+- `477ac1c`：L1 失败。原因是 Desktop 线改了 `harness-commands.ts`，但没有更新 parity 清单里的哈希，`b95a8d1` 已修正。
+- 合并后的结果见进度台账。
+
+评审确认、仍待裁定的缺陷：
+- 原生退出：S08 裁定前，空闲时点 Quit 会弹出"QDevBot did not quit"。
+- S12：选了修正后的 Station 仍会恢复旧 Experiment。
+- H9（S04）：控制内核使用冻结的 Python，但 import 路径来自当前选中的 Python。
+- S11：Windows 一侧的暂存流程缺少 Pi 0.84 在 Electron 的 Node 20 上运行所需的补丁，所以打包冒烟要等 S11 裁定后才能做。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
