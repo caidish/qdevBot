@@ -23,8 +23,8 @@ export default defineConfig({
         "tests/desktop-ui/test-adapter-package.ts",
       ] : []),
     ],
-    // Desktop runtime suites share the production-pinned InstrMCP loopback
-    // port and launch real Jupyter children, so test files must run serially.
+    // Desktop runtime suites launch real Jupyter children, so test files run
+    // serially. (InstrMCP no longer binds a fixed port; the OS assigns it.)
     maxWorkers: 1,
     // Real-API E2E (tests/e2e/*.e2e.ts) make live model calls; give them headroom.
     testTimeout: 180_000,
