@@ -165,6 +165,40 @@ export function SafetyLockBanner() {
   );
 }
 
+/**
+ * S12: after a safety lock resolved with a corrected Station, the old
+ * Experiment is retired from control and the work continues in a new
+ * Experiment. The primary action opens the New Experiment flow with the
+ * corrected Station preselected; nothing is created until the researcher
+ * confirms there.
+ */
+export function CorrectedStationRecoveryBanner() {
+  const store = useDesktopStore();
+  const { correctedStationRecovery, safety, project, stations } = useDesktopState();
+  if (!correctedStationRecovery || safety?.safetyLock || !project) return null;
+  const old = project.experiments.find((candidate) => candidate.experimentId === correctedStationRecovery.experimentId);
+  const station = stations.find((candidate) => candidate.stationId === correctedStationRecovery.recoveryStationId);
+  return (
+    <div className="qdb-recovery-banner" role="status" data-testid="corrected-station-banner">
+      <span>
+        Station safe. <b>{old?.name ?? "The failed Experiment"}</b> keeps its history, Notebook, and data but no longer
+        controls instruments. Continue in a new Experiment with the corrected Station
+        {station ? <> <b>{station.name}</b></> : null}.
+      </span>
+      <button
+        className="qdb-button qdb-button--primary"
+        onClick={() => store.openCorrectedStationExperiment(correctedStationRecovery.experimentId)}
+        data-testid="corrected-station-new-experiment"
+      >
+        Start a new Experiment with the corrected Station…
+      </button>
+      <button className="qdb-button" onClick={store.dismissCorrectedStationRecovery} data-testid="corrected-station-dismiss">
+        Not now
+      </button>
+    </div>
+  );
+}
+
 /** Component-specific runtime failure banner with a recover action. */
 export function RecoveryBanner() {
   const store = useDesktopStore();

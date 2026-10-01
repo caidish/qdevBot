@@ -529,6 +529,17 @@ export interface DesktopState {
   exitRequested: { source: "slash-command"; experimentId: string | null; sessionId: string | null } | null;
   assistant: StationAssistantState;
   safety: DesktopSafetyState | null;
+  /**
+   * S12: the corrected-Station recovery just verified in this window. Its
+   * banner offers to start a new Experiment with the corrected Station until
+   * the researcher does so or dismisses it.
+   */
+  correctedStationRecovery: { experimentId: string; recoveryStationId: string } | null;
+  /**
+   * Request to open the New Experiment dialog with a preselected Station. With
+   * startControl, one confirmation creates the Experiment and starts control.
+   */
+  newExperimentRequest: { stationId: string; startControl: boolean; suggestedName?: string } | null;
   recoveryNotice: {
     component: string;
     summary: string;
@@ -717,6 +728,8 @@ const initialState: DesktopState = {
   },
   exitRequested: null,
   safety: null,
+  correctedStationRecovery: null,
+  newExperimentRequest: null,
   recoveryNotice: null,
   controlFrontend: null,
   experimentStart: null,
@@ -1928,6 +1941,9 @@ export class DesktopStore {
         agentError: reattachedView.agentError,
         agentUnavailable: reattachedView.agentUnavailable,
         safety: safety ?? { safetyLock: false },
+        ...(this.state.project?.projectId === project.projectId
+          ? {}
+          : { correctedStationRecovery: null, newExperimentRequest: null }),
         selection: { experimentId: selection.experimentId, sessionId: selection.sessionId },
         agentSessionId: selection.sessionId,
         tutorial: authoritative.tutorial ?? null,
@@ -2058,6 +2074,8 @@ export class DesktopStore {
       agentUnavailable: false,
       harness: null,
       safety: null,
+      correctedStationRecovery: null,
+      newExperimentRequest: null,
       approval: { pending: false },
       recoveryNotice: null,
       sessionViewUnavailable: false,
@@ -2547,12 +2565,65 @@ export class DesktopStore {
 
   // ---------- experiment lifecycle ----------
 
-  createExperiment = async (input: { name: string; mainNotebook?: string; stationId?: string }): Promise<boolean> => {
+  createExperiment = async (input: { name: string; mainNotebook?: string; stationId?: string }): Promise<boolean> => (
+    (await this.createExperimentRecord(input)) !== null
+  );
+
+  /**
+   * S12 recovery: one researcher confirmation creates the new Experiment for
+   * the corrected Station and starts its control Session. Nothing is created
+   * without that confirmation.
+   */
+  createAndStartControlExperiment = async (
+    input: { name: string; mainNotebook?: string; stationId: string },
+    control: { confirmIdentityQueries: boolean; confirmSafetyProvider: boolean; manualSafetyEvidence: string },
+  ): Promise<boolean> => {
+    const experiment = await this.createExperimentRecord(input);
+    if (!experiment) return false;
+    this.set({ correctedStationRecovery: null, newExperimentRequest: null });
+    await this.startExperiment(
+      experiment,
+      "control",
+      undefined,
+      false,
+      control.confirmIdentityQueries,
+      control.confirmSafetyProvider,
+      control.manualSafetyEvidence,
+    );
+    return true;
+  };
+
+  /** Open the New Experiment flow with the corrected Station of a retired Experiment preselected. */
+  openCorrectedStationExperiment = (experimentId: string): void => {
+    const retirement = controlRetirement(this.state.safety, experimentId);
+    if (!retirement || !this.state.project) return;
+    const old = this.state.project.experiments.find((candidate) => candidate.experimentId === experimentId);
+    this.set({
+      screen: "workspace",
+      newExperimentRequest: {
+        stationId: retirement.recoveryStationId,
+        startControl: true,
+        ...(old ? { suggestedName: `${old.name} (corrected Station)` } : {}),
+      },
+    });
+  };
+
+  closeNewExperimentRequest = (): void => {
+    if (this.state.newExperimentRequest) this.set({ newExperimentRequest: null });
+  };
+
+  dismissCorrectedStationRecovery = (): void => {
+    this.set({ correctedStationRecovery: null });
+  };
+
+  private createExperimentRecord = async (
+    input: { name: string; mainNotebook?: string; stationId?: string },
+  ): Promise<DesktopExperimentSummary | null> => {
     const project = this.state.project;
-    if (!project) return false;
+    if (!project) return null;
     if (!input.stationId) {
       this.pushToast("warning", "Station required", "Choose a Station before creating the Experiment.");
-      return false;
+      return null;
     }
     try {
       const { experiment } = await this.client.call("experiment.create", {
@@ -2575,10 +2646,10 @@ export class DesktopStore {
       void this.loadDashboardLayout(experiment.experimentId);
       void this.loadNotebook(experiment.experimentId);
       this.pushToast("success", "Experiment created", experiment.name);
-      return true;
+      return experiment;
     } catch (error) {
       this.pushToast("error", "Create Experiment failed", describeError(error));
-      return false;
+      return null;
     }
   };
 
@@ -2894,10 +2965,13 @@ export class DesktopStore {
       // a Tutorial is resumed by hand from its own button, everything else
       // resumes automatically.
       if (recoveryStationId) {
+        // The old Experiment is now retired from control (backend-enforced);
+        // the banner offers the new Experiment with the corrected Station.
+        this.set({ correctedStationRecovery: { experimentId, recoveryStationId } });
         this.pushToast(
           "success",
           "Station safe; use the corrected Station",
-          `Fresh readbacks from the corrected Station revision verified every declared safe target. The failed Experiment keeps its immutable history; create a new Experiment with the corrected Station. ${JSON.stringify(verificationReadbacks)}`,
+          `Fresh readbacks from the corrected Station revision verified every declared safe target. The failed Experiment keeps its immutable history and is not resumed; use “Start a new Experiment with the corrected Station” to continue. ${JSON.stringify(verificationReadbacks)}`,
         );
         return;
       }

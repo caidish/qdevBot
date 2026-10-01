@@ -26,7 +26,16 @@ import {
  */
 export function ExperimentBar() {
   const store = useDesktopStore();
-  const { project, selection, runtime, settings, stations, experimentStart, safety } = useDesktopState();
+  const {
+    project,
+    selection,
+    runtime,
+    settings,
+    stations,
+    experimentStart,
+    safety,
+    newExperimentRequest,
+  } = useDesktopState();
   const [creating, setCreating] = useState(false);
   const [confirmStartControl, setConfirmStartControl] = useState(false);
   const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
@@ -169,6 +178,15 @@ export function ExperimentBar() {
                 {controlBlockedReason}
               </span>
             )}
+            {retirement && (
+              <button
+                className="qdb-button qdb-button--primary"
+                onClick={() => store.openCorrectedStationExperiment(retirement.experimentId)}
+                data-testid="exp-start-corrected"
+              >
+                Start a new Experiment with the corrected Station…
+              </button>
+            )}
             <button
               className="qdb-button"
               onClick={startAnalysis}
@@ -185,10 +203,18 @@ export function ExperimentBar() {
         )}
       </div>
 
-      {creating && (
+      {(creating || newExperimentRequest) && (
         <NewExperimentDialog
-          onClose={() => setCreating(false)}
-          preferredStationId={experiment?.stationId}
+          key={newExperimentRequest ? `corrected:${newExperimentRequest.stationId}` : "new"}
+          onClose={() => {
+            setCreating(false);
+            store.closeNewExperimentRequest();
+          }}
+          // A retired Experiment's frozen Station is not offered again: its
+          // corrected Station is the default for the next Experiment.
+          preferredStationId={newExperimentRequest?.stationId ?? retirement?.recoveryStationId ?? experiment?.stationId}
+          startControl={newExperimentRequest?.startControl === true}
+          suggestedName={newExperimentRequest?.suggestedName}
         />
       )}
 
@@ -414,22 +440,34 @@ function newestReadyStation(stations: DesktopStationSummary[]): DesktopStationSu
 function NewExperimentDialog({
   onClose,
   preferredStationId,
+  startControl = false,
+  suggestedName,
 }: {
   onClose: () => void;
   preferredStationId?: string;
+  /** S12 recovery: create the Experiment and start its control Session in one confirmation. */
+  startControl?: boolean;
+  suggestedName?: string;
 }) {
   const store = useDesktopStore();
   const { stations, stationHealth } = useDesktopState();
   const stationChoices = preferredExperimentStations(stations);
   const preferredStation = stations.find((station) => station.stationId === preferredStationId);
   const defaultReadyStation = newestReadyStation(stationChoices.current);
-  const [name, setName] = useState("");
+  const [name, setName] = useState(suggestedName ?? "");
   const [notebook, setNotebook] = useState("experiment.ipynb");
   const [stationId, setStationId] = useState(
     preferredStation?.stationId ?? defaultReadyStation?.stationId ?? "",
   );
+  const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
+  const [confirmSafetyProvider, setConfirmSafetyProvider] = useState(false);
+  const [manualSafetyEvidence, setManualSafetyEvidence] = useState("");
   const [error, setError] = useState<string | null>(null);
   const modal = useModalFocusTrap<HTMLFormElement>(onClose);
+  const chosenStation = stations.find((station) => station.stationId === stationId);
+  const requiresSafetyAuthorization = startControl
+    && chosenStation?.safetyProvider?.providerId !== undefined
+    && chosenStation.safetyProvider.providerId !== "qdevbot.simulated-station";
 
   return (
     <div className="qdb-dialog-backdrop" role="presentation">
@@ -447,6 +485,15 @@ function NewExperimentDialog({
             setError(!name.trim() ? "Name the Experiment." : "Choose a Station.");
             return;
           }
+          if (startControl) {
+            const started = await store.createAndStartControlExperiment({
+              name: name.trim(),
+              mainNotebook: notebook.trim() || undefined,
+              stationId,
+            }, { confirmIdentityQueries, confirmSafetyProvider, manualSafetyEvidence });
+            if (started) onClose();
+            return;
+          }
           const created = await store.createExperiment({
             name: name.trim(),
             mainNotebook: notebook.trim() || undefined,
@@ -455,7 +502,13 @@ function NewExperimentDialog({
           if (created) onClose();
         }}
       >
-        <h3>New Experiment</h3>
+        <h3>{startControl ? "New Experiment with the corrected Station" : "New Experiment"}</h3>
+        {startControl && (
+          <p className="qdb-panel-note" data-testid="exp-create-corrected-note">
+            The failed Experiment keeps its history and is not resumed. This new Experiment uses the corrected Station
+            chosen in the safety recovery and starts its control Session when you confirm.
+          </p>
+        )}
         <label className="qdb-field">
           <span>Name</span>
           <input
@@ -485,6 +538,7 @@ function NewExperimentDialog({
             value={stationId}
             onChange={(event) => setStationId(event.target.value)}
             aria-label="Station"
+            disabled={startControl}
             data-testid="exp-create-station"
           >
             <option value="" disabled>Choose a Station</option>
@@ -529,10 +583,53 @@ function NewExperimentDialog({
           The Station configuration, driver revision, and environment are frozen at the first control session. An
           active Experiment never applies Station edits in place — a changed configuration means a new Experiment.
         </p>
+        {startControl && (
+          <>
+            <label className="qdb-dialog-check">
+              <input
+                type="checkbox"
+                checked={confirmIdentityQueries}
+                onChange={(event) => setConfirmIdentityQueries(event.target.checked)}
+                data-testid="exp-create-identity-consent"
+              />
+              Allow the control Session to execute the Station&apos;s declared read-only identity/status queries.
+            </label>
+            {requiresSafetyAuthorization && (
+              <>
+                <label className="qdb-dialog-check">
+                  <input
+                    type="checkbox"
+                    checked={confirmSafetyProvider}
+                    onChange={(event) => setConfirmSafetyProvider(event.target.checked)}
+                    data-testid="exp-create-safety-confirm"
+                  />
+                  I confirm this Station&apos;s independent safety Provider has passed the applicable lab or virtual-Station acceptance check.
+                </label>
+                <label className="qdb-field">
+                  <span>Safety acceptance record</span>
+                  <input
+                    className="qdb-input"
+                    value={manualSafetyEvidence}
+                    onChange={(event) => setManualSafetyEvidence(event.target.value)}
+                    maxLength={500}
+                    data-testid="exp-create-safety-evidence"
+                  />
+                </label>
+              </>
+            )}
+          </>
+        )}
         {error && <p className="qdb-error-text" role="alert">{error}</p>}
         <div className="qdb-panel-actions">
-          <button className="qdb-button qdb-button--primary" type="submit" disabled={!stationId} data-testid="exp-create-submit">
-            Create
+          <button
+            className="qdb-button qdb-button--primary"
+            type="submit"
+            disabled={!stationId || (requiresSafetyAuthorization && (
+              !confirmSafetyProvider || manualSafetyEvidence.trim().length === 0
+            ))}
+            data-testid="exp-create-submit"
+          >
+            {startControl ? "Create and start control Session" : "Create"}
           </button>
           <button className="qdb-button" type="button" onClick={onClose} data-testid="exp-create-cancel">
             Cancel

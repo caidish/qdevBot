@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { SafetyStrip } from "../features/safety/SafetyStrip";
-import { RecoveryBanner, SafetyLockBanner } from "../features/safety/SafetyBanners";
+import { CorrectedStationRecoveryBanner, RecoveryBanner, SafetyLockBanner } from "../features/safety/SafetyBanners";
 import { SettingsScreen } from "../features/settings/SettingsScreen";
 import { Toasts } from "../features/status/Toasts";
 import { WelcomeScreen } from "../features/welcome/WelcomeScreen";
@@ -53,6 +53,7 @@ export function App() {
     <div className="qdb-root">
       <SafetyStrip />
       <SafetyLockBanner />
+      <CorrectedStationRecoveryBanner />
       <RecoveryBanner />
       {deepLinkSafeState ? (
         <main className="qdb-deep-link-safe-state" data-testid="deep-link-safe-state">
