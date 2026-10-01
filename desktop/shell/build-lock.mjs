@@ -14,13 +14,10 @@
  *     (`<lock>.reclaim`, published the same way). Under it the lock is re-read
  *     and removed only if it still carries the exact stale nonce and the same
  *     dev/ino. Acquirers never remove anything outside that mutex.
+ *   - a reclaim mutex whose holder died inside its critical section is never
+ *     removed automatically (two recoverers could otherwise race on it): the
+ *     acquisition fails closed and names the file to delete by hand.
  * ENOENT anywhere during acquisition means the owner just released: retry.
- *
- * Residual risk (documented, not handled): a reclaim mutex whose holder died
- * inside its few-syscall critical section is removed by the next contender
- * after the same identity check; two contenders doing that at the same instant
- * can race each other. That needs a crash inside a microsecond window plus two
- * simultaneous recoverers.
  */
 
 import { execFileSync } from "node:child_process";
@@ -252,8 +249,16 @@ function reclaimStale(lockPath, stale) {
     const holder = readRecord(mutexPath);
     if (!holder) return "retry";
     if (ownerState(holder.value) === "live") return "busy";
-    removeExact(mutexPath, holder);
-    return "retry";
+    // A holder that released and exited between the two reads is not abandonment.
+    const still = readRecord(mutexPath);
+    if (!still || still.value.nonce !== holder.value.nonce || !sameFile(still.stat, holder.stat)) return "retry";
+    const { pid, operation, startedAt } = holder.value;
+    throw new Error(
+      `Desktop build lock recovery was abandoned: ${mutexPath} was left by PID ${pid}`
+      + `${operation ? ` (${operation})` : ""} at ${startedAt}, which is no longer running.`
+      + " It is never removed automatically. Confirm that no desktop prepare, staging, install or package"
+      + ` is running for this cache, then delete ${mutexPath} and retry.`,
+    );
   }
   try {
     removeExact(lockPath, stale);

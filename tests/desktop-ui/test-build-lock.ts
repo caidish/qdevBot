@@ -128,6 +128,41 @@ describe("desktop build lock ownership", () => {
     holders[0].release();
   });
 
+  it("fails closed on a reclaim mutex abandoned by a dead process, naming the file and leaving everything in place", () => {
+    const { cacheDir, lockPath } = cacheFixture();
+    writeLock(lockPath, { pid: 2_147_483_647 });
+    const mutexPath = `${lockPath}.reclaim`;
+    writeFileSync(mutexPath, `${JSON.stringify({
+      schemaVersion: 1,
+      pid: 2_147_483_646,
+      nonce: "e".repeat(32),
+      startedAt: "2026-10-01T00:00:00.000Z",
+      operation: "reclaim",
+    })}\n`);
+    const lockBefore = readFileSync(lockPath, "utf8");
+    const mutexBefore = readFileSync(mutexPath, "utf8");
+
+    let message = "";
+    try {
+      acquireDesktopBuildLock(cacheDir, "after-abandoned-recovery");
+    } catch (error) {
+      message = String((error as Error).message);
+    }
+
+    expect(message).toMatch(/recovery was abandoned/);
+    expect(message).toContain(mutexPath);
+    expect(message).toContain("PID 2147483646");
+    expect(message).toMatch(/then delete .* and retry/);
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(mutexPath, "utf8")).toBe(mutexBefore);
+
+    // The documented manual action clears it.
+    rmSync(mutexPath);
+    const lock = acquireDesktopBuildLock(cacheDir, "after-manual-cleanup");
+    expect(lock.owns()).toBe(true);
+    lock.release();
+  });
+
   it("retries when the lock disappears between the exclusive create and the read (ENOENT is a retry)", () => {
     const { cacheDir, lockPath } = cacheFixture();
     writeLock(lockPath, { pid: process.pid });
