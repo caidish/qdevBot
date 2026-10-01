@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { qdevbotHome, qdevbotUserHome } from "../src/qdevbot-home.js";
 import { defaultDesktopEnvironment, pythonForEnvironment } from "../src/desktop/runtime-environment-service.js";
+import { LocalDesktopRuntimeDriver } from "../src/desktop/local-runtime-driver.js";
 
 const originalQdevbotHome = process.env.QDEVBOT_HOME;
 
@@ -31,10 +32,7 @@ describe("qdevBot product home", () => {
           const source = readFileSync(path, "utf8");
           for (const [index, line] of source.split(/\r?\n/).entries()) {
             if (!/join\(homedir\(\),\s*["']\.qdevbot["']/.test(line)) continue;
-            const allowed = path.endsWith("qdevbot-home.ts") || (
-              path.endsWith("local-runtime-driver.ts") && source.split(/\r?\n/).slice(Math.max(0, index - 3), index + 1).some((candidate) => candidate.includes("TODO(ledger:P02)"))
-            );
-            if (!allowed) violations.push(`${path}:${index + 1}`);
+            if (!path.endsWith("qdevbot-home.ts")) violations.push(`${path}:${index + 1}`);
           }
         }
       }
@@ -60,6 +58,34 @@ describe("qdevBot product home", () => {
       process.env.HOME = fakeUserHome;
       process.env.USERPROFILE = fakeUserHome;
       expect(defaultDesktopEnvironment()).toEqual({ kind: "managed", path: managedRoot });
+      expect(existsSync(join(fakeUserHome, ".qdevbot"))).toBe(false);
+      expect(existsSync(join(homedir(), ".qdevbot"))).toBe(false);
+    } finally {
+      if (previous.QDEVBOT_HOME === undefined) delete process.env.QDEVBOT_HOME;
+      else process.env.QDEVBOT_HOME = previous.QDEVBOT_HOME;
+      if (previous.HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = previous.HOME;
+      if (previous.USERPROFILE === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previous.USERPROFILE;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("roots the Desktop Project runtime under QDEVBOT_HOME instead of the OS home", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-home-project-runtime-"));
+    const fakeUserHome = join(root, "fake-user");
+    const stateRoot = join(root, "state");
+    const previous = {
+      QDEVBOT_HOME: process.env.QDEVBOT_HOME,
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+    };
+    try {
+      process.env.QDEVBOT_HOME = stateRoot;
+      process.env.HOME = fakeUserHome;
+      process.env.USERPROFILE = fakeUserHome;
+      const driver = new LocalDesktopRuntimeDriver({ pythonPath: join(root, "unused-python") });
+      expect((driver as unknown as { runtimeRoot: string }).runtimeRoot).toBe(join(stateRoot, "runtime", "desktop"));
       expect(existsSync(join(fakeUserHome, ".qdevbot"))).toBe(false);
       expect(existsSync(join(homedir(), ".qdevbot"))).toBe(false);
     } finally {

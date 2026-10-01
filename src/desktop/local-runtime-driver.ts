@@ -2673,9 +2673,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
   constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
-    // TODO(ledger:P02): Windows side kept pending PM ruling. Desktop side: fell back to QDEVBOT_DESKTOP_PYTHON then the POSIX instrMCPdev Conda interpreter, and rooted the runtime at qdevbotHome()/runtime/desktop instead of homedir()/.qdevbot.
     this.pythonPath = options.pythonPath ?? defaultDesktopPython();
-    this.runtimeRoot = options.runtimeRoot ?? join(homedir(), ".qdevbot", "runtime", "desktop");
+    this.runtimeRoot = options.runtimeRoot ?? join(qdevbotHome(), "runtime", "desktop");
     try {
       assertRuntimeRootOutsideGlobalWorkspace(this.runtimeRoot);
       this.runtimeRootValidationError = null;
