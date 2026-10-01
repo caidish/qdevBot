@@ -48,6 +48,7 @@ export interface SubagentRunnerDeps {
   modelRegistry: ModelRegistry;
   modelRuntime: ModelRuntime;
   getApiKey: (provider: string) => Promise<string | undefined>;
+  cwd?: string;
 }
 
 export interface ActiveSubagentRun {
@@ -153,6 +154,7 @@ export class SubagentRunner {
   private async runInternal(options: SubagentRunOptions, ownerSignal: AbortSignal): Promise<SubagentResult> {
     const { role, task, context, roleOverrides } = options;
     const { config, subagentConfig, workspaceDir, parentAdapter, mcpConfig, memoryManager, indexer, modelRegistry, modelRuntime, getApiKey } = this.deps;
+    const cwd = this.deps.cwd ?? process.cwd();
 
     // 1. Resolve role config (from frontmatter or KNOWN_DEFAULT_ROLES fallback)
     const roleConfig = resolveRoleConfig(role, this.loadedRoles, subagentConfig.roles, roleOverrides);
@@ -178,7 +180,7 @@ export class SubagentRunner {
 
     // 3. Create role-scoped tools
     const toolSet = await createSubagentTools(roleConfig, {
-      cwd: process.cwd(),
+      cwd,
       parentAdapter,
       mcpConfig,
       memoryManager,
@@ -219,7 +221,7 @@ export class SubagentRunner {
       );
 
       // 8. Create ephemeral session + settings managers
-      const sessionManager = SessionManager.inMemory(process.cwd());
+      const sessionManager = SessionManager.inMemory(cwd);
       type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
       const thinkingLevel = (roleConfig.thinkingLevel || config.agent.thinkingLevel) as ThinkingLevel;
       const settingsManager = SettingsManager.inMemory({
@@ -251,8 +253,8 @@ export class SubagentRunner {
 
       // 11. Resource loader with our subagent system prompt
       const resourceLoader = new DefaultResourceLoader({
-        cwd: process.cwd(),
-        agentDir: process.cwd(), // Not used for subagent
+        cwd,
+        agentDir: cwd, // Not used for subagent
         settingsManager,
         systemPrompt,
         noExtensions: true,
@@ -273,7 +275,7 @@ export class SubagentRunner {
         settingsManager,
         modelRuntime,
         initialActiveToolNames: activeToolNames,
-        cwd: process.cwd(),
+        cwd,
       });
 
       // Disable auto-compaction for subagent

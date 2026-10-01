@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, cpSync, existsSync, readFileSync, readdirSync } from "fs";
+import { mkdtempSync, mkdirSync, rmSync, cpSync, existsSync, readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { resolve, dirname } from "path";
@@ -188,6 +188,25 @@ describe("SubagentRunner lifecycle", () => {
     expect(result.findings[0]).toContain("submit_result");
     expect(result.warnings[0]).toContain("submit_result");
     expect(result.transcriptPath).toContain("scout.md");
+  });
+
+  it("builds delegated file tools in the effective session folder", async () => {
+    const setup = createRunnerDeps();
+    tmpDir = setup.tmpDir;
+    logDir = setup.logDir;
+    memoryManager = setup.memoryManager;
+    const recordedFolder = join(tmpDir, "recorded-session-folder");
+    mkdirSync(recordedFolder, { recursive: true });
+    setup.deps.cwd = recordedFolder;
+
+    const runner = new SubagentRunner(setup.deps);
+    await runner.run({ role: "worker", task: "write one delegated file" });
+    const sessionOptions = vi.mocked(AgentSession).mock.calls.at(-1)?.[0] as any;
+    const writeTool = sessionOptions.baseToolsOverride.write;
+    expect(writeTool).toBeDefined();
+    await writeTool.execute("delegated-write", { path: "delegated.txt", content: "recorded cwd" });
+    expect(readFileSync(join(recordedFolder, "delegated.txt"), "utf8")).toBe("recorded cwd");
+    expect(existsSync(join(process.cwd(), "delegated.txt"))).toBe(false);
   });
 
   it("publishes active-run state for Desktop supervision", async () => {
