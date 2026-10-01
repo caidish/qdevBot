@@ -518,7 +518,14 @@ describe("Desktop persistent supervisor bridge", () => {
     await upgradedBridge.dispose();
   });
 
-  it("replaces an older supervisor that predates the shutdown request by signalling it and clearing the files it owned", async () => {
+  // An older supervisor refuses the shutdown request in one of two ways: its
+  // protocol layer never admits the method name (INVALID_REQUEST), or it
+  // admits the name and its adapter answers METHOD_NOT_FOUND. Both mean the
+  // same thing, "predates the shutdown request", and get the same treatment.
+  it.each([
+    ["protocol", "INVALID_REQUEST"],
+    ["handler", "METHOD_NOT_FOUND"],
+  ] as const)("replaces an older supervisor that predates the shutdown request (%s refusal, %s) by signalling it and clearing the files it owned", async (refusal, code) => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-build-upgrade-legacy-"));
     roots.push(runtimeDirectory);
     const oldBuildId = "5".repeat(64);
@@ -529,7 +536,7 @@ describe("Desktop persistent supervisor bridge", () => {
     const legacy = spawn(process.execPath, [
       join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
       join(process.cwd(), "tests", "desktop-ui", "fixtures", "legacy-supervisor.mts"),
-      JSON.stringify({ runtimeDirectory, buildId: oldBuildId, methodsLogPath }),
+      JSON.stringify({ runtimeDirectory, buildId: oldBuildId, methodsLogPath, refusal }),
     ], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"], env: process.env });
     const legacyPid = legacy.pid!;
     daemonPids.push(legacyPid);
@@ -564,8 +571,11 @@ describe("Desktop persistent supervisor bridge", () => {
     const upgradedPid = upgradedBridge.pid!;
     daemonPids.push(upgradedPid);
 
-    // The bridge asked first; only the refusal led to the signal.
-    expect(readFileSync(methodsLogPath, "utf8").split("\n").filter(Boolean)).toContain("desktop.supervisor.shutdown");
+    // The bridge asked first; only the refusal, in the form this old
+    // supervisor gives it, led to the signal.
+    const wire = readFileSync(methodsLogPath, "utf8").split("\n").filter(Boolean);
+    expect(wire).toContain("desktop.supervisor.shutdown");
+    expect(wire.filter((line) => line.startsWith("response:"))).toEqual([`response:${code}`]);
     const exit = await legacyExit;
     daemonPids.splice(daemonPids.indexOf(legacyPid), 1);
     expect(exit.code === 0 && exit.signal === null).toBe(false);

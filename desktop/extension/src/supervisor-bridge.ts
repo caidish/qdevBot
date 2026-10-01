@@ -685,15 +685,21 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
     this.socket = null;
     if (socket && !socket.destroyed) socket.destroy();
     const refusal = shutdown.ok === true ? null : (shutdown.error as { code?: unknown; message?: unknown } | undefined);
-    if (refusal && refusal.code !== "INVALID_REQUEST") {
+    // A supervisor that predates the shutdown request answers "Unknown
+    // Desktop method" either from its protocol layer, which never admits the
+    // name (INVALID_REQUEST), or from its adapter once the protocol layer
+    // let the name through (METHOD_NOT_FOUND). Any other refusal is the
+    // supervisor declining, and it stays.
+    const predatesShutdown = refusal?.code === "INVALID_REQUEST" || refusal?.code === "METHOD_NOT_FOUND";
+    if (refusal && !predatesShutdown) {
       throw new Error(`The old Desktop supervisor refused to close for the application upgrade: ${String(refusal.message ?? refusal.code)}`);
     }
-    if (refusal) {
-      // Pre-shutdown-RPC supervisor: it answers "Unknown Desktop method".
-      process.kill(stalePid, "SIGTERM");
-    }
+    if (refusal) process.kill(stalePid, "SIGTERM");
 
-    if (!await this.waitForSupervisorExit(stalePid, 10_000)) {
+    // The same budget Electron main's Quit gives the supervisor to finish
+    // closing (patch 0014, 30 s): the supervisor disposes the same Project
+    // server and removes the same files whichever side asked.
+    if (!await this.waitForSupervisorExit(stalePid, 30_000)) {
       throw new Error("The old Desktop supervisor did not stop for the application upgrade.");
     }
     if (refusal) this.removeEndpointFilesOwnedBy(stalePid);
