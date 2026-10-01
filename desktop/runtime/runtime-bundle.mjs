@@ -48,7 +48,7 @@ export const MANAGED_RUNTIME_DISTRIBUTIONS = managedRuntimeDistributions();
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024;
 const MAX_FILES = 250_000;
 
-function platformSystemEnvironment(home = process.env.USERPROFILE) {
+export function platformSystemEnvironment(home = process.env.USERPROFILE) {
   if (process.platform !== "win32") return {};
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
   return {
@@ -57,6 +57,8 @@ function platformSystemEnvironment(home = process.env.USERPROFILE) {
     ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
     ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
     ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+    // Keep driver log paths absolute when the isolated Python loads graphics.
+    ...(process.env.ProgramData ? { ProgramData: process.env.ProgramData } : {}),
     ...(home ? { USERPROFILE: home } : {}),
   };
 }
