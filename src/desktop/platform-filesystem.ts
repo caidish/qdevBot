@@ -276,6 +276,7 @@ export function platformSystemEnvironment(
   const pathExt = values.get("PATHEXT");
   const temp = values.get("TEMP");
   const temporary = values.get("TMP");
+  const programData = values.get("PROGRAMDATA");
   const userProfile = home ?? values.get("USERPROFILE");
   return {
     ...(systemRoot ? { SystemRoot: systemRoot, WINDIR: systemRoot } : {}),
@@ -283,6 +284,9 @@ export function platformSystemEnvironment(
     ...(pathExt ? { PATHEXT: pathExt } : {}),
     ...(temp ? { TEMP: temp } : {}),
     ...(temporary ? { TMP: temporary } : {}),
+    // NVIDIA's user-mode driver otherwise resolves its log directory at the
+    // current drive root when a Python/Qt child initializes graphics.
+    ...(programData ? { ProgramData: programData } : {}),
     ...(userProfile ? { USERPROFILE: userProfile } : {}),
   };
 }
