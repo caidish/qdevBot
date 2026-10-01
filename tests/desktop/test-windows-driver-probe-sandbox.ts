@@ -71,7 +71,7 @@ describe.skipIf(process.platform !== "win32")("DesktopWindowsDriverProbeSandbox"
     expect(attestation).toMatchObject({
       schemaVersion: "qdevbot.driver-probe-sandbox-attestation/1",
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      policyRevision: "qdevbot.windows-appcontainer-job/4",
       sandboxExecutablePath: defaultSandboxExecutable(),
       sandboxExecutableSha256: sha256(readFileSync(defaultSandboxExecutable())),
       profileSha256: sha256(WINDOWS_SANDBOX_POLICY),

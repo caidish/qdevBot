@@ -45,12 +45,14 @@ const CREDENTIAL_MATERIAL = /\bsk-[a-zA-Z0-9_-]{8,}\b|bearer\s+\S|(?:authorizati
 const SENSITIVE_KEY = /(?:authorization|api[-_]?key|token|password|secret|credential)/i;
 const DEFAULT_SANDBOX_EXECUTABLE = "/usr/bin/sandbox-exec";
 export const WINDOWS_SANDBOX_PROVIDER = "qdevbot.windows-appcontainer-job" as const;
-export const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/3" as const;
+// /4: the Job CPU budget depends on the run mode (desktop/native/windows-sandbox-host.cs:
+// capability inspection 8 s, driver probe 15 s via --cpu-budget driver-probe).
+export const WINDOWS_SANDBOX_POLICY_REVISION = "qdevbot.windows-appcontainer-job/4" as const;
 export const WINDOWS_SANDBOX_POLICY = [
   WINDOWS_SANDBOX_POLICY_REVISION,
   "appcontainer-capabilities:none",
   "profile-scope:user-sid-sha256",
-  "job-process-cpu-seconds:8",
+  "job-process-cpu-seconds:capability-inspection=8,driver-probe=15",
   "job-active-process-limit:1",
   "job-kill-on-close:true",
   "job-ui-restrictions:all",

@@ -11,7 +11,7 @@ const OUTPUT_DIRECTORY = join(REPO_ROOT, "dist", "desktop");
 const OUTPUT = join(OUTPUT_DIRECTORY, "qdevbot-windows-sandbox-host.exe");
 const ATTESTATION = `${OUTPUT}.attestation.json`;
 const PROVIDER_ID = "qdevbot.windows-appcontainer-job";
-const POLICY_REVISION = "qdevbot.windows-appcontainer-job/3";
+const POLICY_REVISION = "qdevbot.windows-appcontainer-job/4";
 const CSC_CANDIDATES = [
   "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
   "C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe",

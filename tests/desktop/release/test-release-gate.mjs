@@ -147,7 +147,7 @@ function packageFixture(t, packagePlatform = "darwin") {
     write(`${sandboxHost}.attestation.json`, JSON.stringify({
       schemaVersion: 1,
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      policyRevision: "qdevbot.windows-appcontainer-job/4",
       sourceSha256: "d".repeat(64),
       executableSha256: sha256File(sandboxHost),
     }));

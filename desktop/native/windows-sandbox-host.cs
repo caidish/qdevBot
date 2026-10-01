@@ -1088,7 +1088,7 @@ internal static class QDevBotWindowsSandboxHost
             SecurityIdentifier identifier = new SecurityIdentifier(sid);
             if (arguments.Length == 1 && arguments[0] == "--self-test")
             {
-                Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/3\",\"appContainerSid\":\"" + identifier.Value + "\"}");
+                Console.Out.WriteLine("{\"providerId\":\"qdevbot.windows-appcontainer-job\",\"policyRevision\":\"qdevbot.windows-appcontainer-job/4\",\"appContainerSid\":\"" + identifier.Value + "\"}");
                 return 0;
             }
             if (arguments.Length > 0 && arguments[0] == "--prepare-runtime")

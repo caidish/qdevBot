@@ -21,7 +21,7 @@ const PE_EXTENSION = /\.(?:exe|dll|node)$/i;
 const DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com";
 const WINDOWS_SANDBOX_HOST = "qdevbot-windows-sandbox-host.exe";
 const WINDOWS_SANDBOX_HOST_PROVIDER = "qdevbot.windows-appcontainer-job";
-const WINDOWS_SANDBOX_HOST_POLICY = "qdevbot.windows-appcontainer-job/3";
+const WINDOWS_SANDBOX_HOST_POLICY = "qdevbot.windows-appcontainer-job/4";
 
 function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");

@@ -314,7 +314,7 @@ describe("Windows packaged release evidence helpers", () => {
     write(attestation, `${JSON.stringify({
       schemaVersion: 1,
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      policyRevision: "qdevbot.windows-appcontainer-job/4",
       sourceSha256: sha256File(source),
       executableSha256: sha256File(output),
     })}\n`);

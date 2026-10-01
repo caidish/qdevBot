@@ -60,7 +60,7 @@ describe("driver probe limits (S06: 15 s CPU, 20 s wall clock on both platforms)
     expect(attestation).toMatchObject({
       schemaVersion: 1,
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      policyRevision: "qdevbot.windows-appcontainer-job/4",
       sourceSha256: createHash("sha256").update(readFileSync(NATIVE_HOST_SOURCE)).digest("hex"),
       executableSha256: createHash("sha256").update(readFileSync(NATIVE_HOST)).digest("hex"),
     });

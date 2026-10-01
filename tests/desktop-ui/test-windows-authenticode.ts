@@ -43,7 +43,7 @@ function installerFixture() {
   write(`${sandboxHost}.attestation.json`, JSON.stringify({
     schemaVersion: 1,
     providerId: "qdevbot.windows-appcontainer-job",
-    policyRevision: "qdevbot.windows-appcontainer-job/3",
+    policyRevision: "qdevbot.windows-appcontainer-job/4",
     sourceSha256: "b".repeat(64),
     executableSha256: sha256File(sandboxHost),
   }));
@@ -153,7 +153,7 @@ describe("Windows Authenticode release signing", () => {
     writeFileSync(attestation, `${JSON.stringify({
       schemaVersion: 1,
       providerId: "qdevbot.windows-appcontainer-job",
-      policyRevision: "qdevbot.windows-appcontainer-job/3",
+      policyRevision: "qdevbot.windows-appcontainer-job/4",
       sourceSha256: "c".repeat(64),
       executableSha256: sha256File(executable),
     })}\n`);
