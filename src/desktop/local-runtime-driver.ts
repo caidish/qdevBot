@@ -1453,6 +1453,14 @@ export interface IsolatedPythonLaunchContext {
   windowsDllDirectories: readonly string[];
 }
 
+/** Everything one interpreter's runtime probe established: the isolated launch
+ * context (import paths, Windows DLL directories) plus the environment root and
+ * scripts directory it was derived from. */
+interface KernelRuntime extends IsolatedPythonLaunchContext {
+  environmentRoot: string;
+  scriptsPath: string;
+}
+
 export interface WindowsPywin32DistributionEvidence {
   basePath: string;
   recordPath: string;
@@ -1637,6 +1645,14 @@ export function validateWindowsPywin32LaunchLayout(
   return {
     importPaths: [join(basePath, "win32"), join(basePath, "win32", "lib"), join(basePath, "Pythonwin")],
     windowsDllDirectories: [join(basePath, "pywin32_system32")],
+  };
+}
+
+function copyKernelRuntime(runtime: KernelRuntime): KernelRuntime {
+  return {
+    ...runtime,
+    importPaths: [...runtime.importPaths],
+    windowsDllDirectories: [...runtime.windowsDllDirectories],
   };
 }
 
@@ -2666,10 +2682,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   private readonly simulatedProviders = new Map<string, SimulatedStationProviderService>();
   private readonly stationOwnedVirtualStateHost: DesktopStationOwnedVirtualStateHost | null;
   private runtimeDependencies: string[] | null = null;
-  // TODO(ledger:S02): Windows side kept pending PM ruling. Desktop side: replaced these fields with a kernelRuntimes cache keyed by the Python realpath plus distributions, holding { importPaths, environmentRoot, scriptsPath } per interpreter.
-  private readonly kernelLaunchContexts = new Map<string, IsolatedPythonLaunchContext>();
-  private kernelEnvironmentRoot: string | null = null;
-  private pythonScriptsPath: string | null = null;
+  // One driver can launch more than one interpreter: analysis kernels use the
+  // selected Python, while a frozen Station may control through the Python it
+  // was reviewed on. Probe results are therefore kept per interpreter.
+  private readonly kernelRuntimes = new Map<string, KernelRuntime>();
+  private readonly validatedEnvironmentRoots = new Map<string, string>();
   private deviceWriteBroker: DesktopDeviceWriteBroker | null;
 
   constructor(options: LocalDesktopRuntimeDriverOptions = {}) {
@@ -2934,24 +2951,26 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
   }
 
-  // TODO(ledger:S02): Windows side kept pending PM ruling. Desktop side: renamed this to getKernelRuntime(pythonPath, dependencies), probing the given interpreter (the frozen control Python) and caching per Python realpath instead of per distribution set on this.pythonPath.
-  private getKernelImportPaths(
-    dependencies: readonly string[] = [],
-  ): IsolatedPythonLaunchContext | readonly string[] {
+  /**
+   * Probe one interpreter for the inputs an isolated (`-I -S`) launch needs.
+   *
+   * Results are keyed by the interpreter as invoked plus the file it resolves
+   * to, so two environments sharing a base binary never share a result, and a
+   * managed release swapped under the same path is probed again rather than
+   * served stale. Windows re-probes on every launch so pywin32 launch files
+   * replaced since the last launch are found. An interpreter path whose
+   * environment root changes after it was validated is refused.
+   */
+  private getKernelRuntime(pythonPath: string, dependencies: readonly string[] = []): KernelRuntime {
     const distributionNames = [...new Set([
       ...DESKTOP_RUNTIME_DISTRIBUTIONS,
       ...dependencies.map((requirement) => requirement.match(/^[A-Za-z0-9][A-Za-z0-9._-]*/)?.[0] ?? ""),
     ].filter(Boolean).map((name) => name.toLowerCase()))].sort();
-    const cacheKey = distributionNames.join("\0");
-    const cached = this.kernelLaunchContexts.get(cacheKey);
-    if (cached && process.platform !== "win32") {
-      return { importPaths: [...cached.importPaths], windowsDllDirectories: [...cached.windowsDllDirectories] };
-    }
-    if (!existsSync(this.pythonPath)) throw new Error(`Managed Desktop Python is missing: ${this.pythonPath}`);
-    // Compile shim for the S02 Windows-side choice: the auto-merged probe below
-    // names the interpreter `pythonPath` (Desktop parameter); on the Windows
-    // side the probed interpreter is always this.pythonPath.
-    const pythonPath = this.pythonPath;
+    if (!existsSync(pythonPath)) throw new Error(`Managed Desktop Python is missing: ${pythonPath}`);
+    const interpreter = resolve(pythonPath);
+    const cacheKey = [interpreter, realpathSync(pythonPath), ...distributionNames].join("\0");
+    const cached = this.kernelRuntimes.get(cacheKey);
+    if (cached && process.platform !== "win32") return copyKernelRuntime(cached);
     const script = [
       "import hashlib, importlib.metadata as metadata, json, os, pathlib, platform, sys, urllib.parse, urllib.request",
       "executable_directory = pathlib.Path(sys.executable).parent.resolve(strict=True)",
@@ -3038,6 +3057,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       result.external.some((path) => typeof path !== "string")
     ) throw new Error("Managed Desktop Python returned invalid isolated import roots.");
     const prefix = realpathSync(result.prefix);
+    const validatedRoot = this.validatedEnvironmentRoots.get(interpreter);
+    if (validatedRoot !== undefined && validatedRoot !== prefix) {
+      throw new Error("Managed Desktop Python environment root changed after validation.");
+    }
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
     if (paths.some((path) => {
       const relation = relative(prefix, path);
@@ -3058,15 +3081,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     }
     const external = (result.external as string[]).map((path) => realpathSync(path));
     const importPaths = [...new Set([...paths, ...external])].sort();
-    // TODO(ledger:S03): Windows side kept pending PM ruling. Desktop side: returned { importPaths, environmentRoot: prefix, scriptsPath } and cached it in kernelRuntimes, with no pywin32 launch-layout validation and no Windows DLL directories.
-    // Windows-side state restored here: the auto-merge kept Desktop's removal of
-    // these three statements from the probe body above, but the Windows-side
-    // launch paths (JupyterLab PATH, control kernel environment root) read them.
-    if (this.kernelEnvironmentRoot && this.kernelEnvironmentRoot !== prefix) {
-      throw new Error("Managed Desktop Python environment root changed after validation.");
-    }
-    this.kernelEnvironmentRoot = prefix;
-    this.pythonScriptsPath = result.scripts as string;
     let windowsContext: IsolatedPythonLaunchContext = { importPaths: [], windowsDllDirectories: [] };
     if (process.platform === "win32") {
       windowsContext = validateWindowsPywin32LaunchLayout(
@@ -3078,12 +3092,15 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     } else if (result.pywin32 !== null && result.pywin32 !== undefined) {
       throw new Error("Managed Desktop Python returned unexpected Windows pywin32 launch evidence.");
     }
-    const context: IsolatedPythonLaunchContext = {
+    const runtime: KernelRuntime = {
       importPaths: [...new Set([...importPaths, ...windowsContext.importPaths])],
       windowsDllDirectories: [...windowsContext.windowsDllDirectories],
+      environmentRoot: prefix,
+      scriptsPath: result.scripts as string,
     };
-    this.kernelLaunchContexts.set(cacheKey, context);
-    return { importPaths: [...context.importPaths], windowsDllDirectories: [...context.windowsDllDirectories] };
+    this.validatedEnvironmentRoots.set(interpreter, prefix);
+    this.kernelRuntimes.set(cacheKey, runtime);
+    return copyKernelRuntime(runtime);
   }
 
   async startProjectServer(projectPath: string): Promise<{ url: string }> {
@@ -3241,9 +3258,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       }
 
       // TODO(ledger:P04): Windows side kept pending PM ruling. Desktop side: took an analysisRuntime from getKernelRuntime(this.pythonPath) and wrote only its importPaths into the analysis kernel spec (no Windows DLL directories / launch context).
-      const kernelLaunchContext = this.getKernelImportPaths();
+      const analysisRuntime = this.getKernelRuntime(this.pythonPath);
       const kernelJsonExisted = rememberFile(requestedKernelJsonPath);
-      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", kernelLaunchContext);
+      writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", analysisRuntime);
       rememberCreatedFile(requestedKernelJsonPath, kernelJsonExisted);
 
       const docManagerSettingsExisted = rememberFile(requestedDocManagerSettingsFile);
@@ -3328,7 +3345,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           SHELL: process.env.SHELL,
           TMPDIR: process.env.TMPDIR,
           LANG: process.env.LANG ?? "en_US.UTF-8",
-          PATH: isolatedExecutablePath(this.pythonPath, this.pythonScriptsPath ?? dirname(this.pythonPath)),
+          PATH: isolatedExecutablePath(this.pythonPath, analysisRuntime.scriptsPath),
           PYTHONNOUSERSITE: "1",
           PYTHONDONTWRITEBYTECODE: "1",
           MPLBACKEND: "Agg",
@@ -3353,7 +3370,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           "-S",
           "-B",
           "-c",
-          isolatedJupyterModuleLauncher(kernelLaunchContext),
+          isolatedJupyterModuleLauncher(analysisRuntime),
           "lab",
           "--no-browser",
           `--config=${requestedConfigPath}`,
@@ -3630,7 +3647,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
       // TODO(ledger:S04): Windows side kept pending PM ruling. Desktop side: probed the frozen controlPythonPath via getKernelRuntime(controlPythonPath, deps), dropped the snapshot re-read and environment-root check, and passed controlRuntime.importPaths / controlRuntime.environmentRoot to writeKernelSpec.
-      const controlKernelLaunchContext = this.getKernelImportPaths([
+      const controlRuntime = this.getKernelRuntime(this.pythonPath, [
         ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
         ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
       ]);
@@ -3638,13 +3655,12 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       if (canonicalJson(launchSnapshot) !== canonicalJson(snapshot)) {
         throw new Error("Station snapshot or runtime fingerprint changed while the control launch context was validated.");
       }
-      if (!this.kernelEnvironmentRoot) throw new Error("Managed Desktop Python environment root is unavailable.");
       const startupSha256 = writeKernelSpec(
         join(this.runtimePath, "jupyter-path"),
         kernelName,
         controlPythonPath,
         "control",
-        controlKernelLaunchContext,
+        controlRuntime,
         snapshot,
         executionPayload,
         bindingNonce,
@@ -3667,10 +3683,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
             QDEVBOT_STATION_OWNED_VIRTUAL_STATE_BRIDGE: JSON.stringify(stationSafetyProvider.virtualStateBridge),
           } : {}),
         },
-        // S04 Windows side (see TODO(ledger:S04) above): the auto-merged Desktop
-        // argument was controlRuntime.environmentRoot; the Windows side passes the
-        // environment root recorded by getKernelImportPaths.
-        this.kernelEnvironmentRoot,
+        controlRuntime.environmentRoot,
       );
       if (!startupSha256) throw new Error("Control bootstrap source was not generated.");
       controlStartup = {

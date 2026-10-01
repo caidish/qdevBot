@@ -1819,6 +1819,7 @@ interface FakeProjectServerInternals {
   getExactRuntimeDependencies(): string[];
   getKernelRuntime(pythonPath: string, dependencies?: readonly string[]): {
     importPaths: string[];
+    windowsDllDirectories: string[];
     environmentRoot: string;
     scriptsPath: string;
   };
@@ -1933,6 +1934,7 @@ function fakeProjectServerHarness(
   vi.spyOn(internals, "getExactRuntimeDependencies").mockReturnValue([]);
   vi.spyOn(internals, "getKernelRuntime").mockImplementation((selectedPythonPath) => ({
     importPaths: [],
+    windowsDllDirectories: [],
     environmentRoot: dirname(dirname(realpathSync(selectedPythonPath))),
     scriptsPath: dirname(realpathSync(selectedPythonPath)),
   }));
