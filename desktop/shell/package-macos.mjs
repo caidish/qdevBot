@@ -407,7 +407,7 @@ export function buildCodeOssTasks(targetPlatform, requestedArch) {
   ];
 }
 
-function packageDesktopUnlocked(options, targetPlatform) {
+function packageDesktopUnlocked(options, targetPlatform, buildLock) {
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
   const requestedArch = options.arch ?? hostArch;
@@ -489,6 +489,7 @@ function packageDesktopUnlocked(options, targetPlatform) {
     cacheDir: prepared.cacheDir,
     ...(options.installOptions ?? {}),
     platform: targetPlatform,
+    buildLock,
   };
   const sourceInputs = computeInstallSourceInputs(installOptions);
 
@@ -671,7 +672,7 @@ export function packageMacOS(options = {}) {
   const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
   const buildLock = acquireDesktopBuildLock(cacheDir, "package-macos");
   try {
-    return packageDesktopUnlocked(options, "darwin");
+    return packageDesktopUnlocked(options, "darwin", buildLock);
   } finally {
     buildLock.release();
   }
@@ -682,7 +683,7 @@ export function packageWindows(options = {}) {
   const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
   const buildLock = acquireDesktopBuildLock(cacheDir, "package-windows");
   try {
-    return packageDesktopUnlocked(options, "win32");
+    return packageDesktopUnlocked(options, "win32", buildLock);
   } finally {
     buildLock.release();
   }

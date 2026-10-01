@@ -4,18 +4,18 @@
  * package-lock.json changes (marker hash), keeping everyday prepares cheap.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Tree, shellCacheDir } from "./integrity.mjs";
-import { acquireDesktopBuildLock } from "./build-lock.mjs";
+import { withDesktopBuildLock } from "./build-lock.mjs";
+import { beginReplacement, recoverReplacement } from "./directory-transaction.mjs";
+import { recoverPreparedCache } from "./prepare.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
-const STAGE_DIR = join(shellCacheDir(REPO_ROOT), "adapter-stage");
-const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
 const UPSTREAM = JSON.parse(readFileSync(join(HERE, "UPSTREAM.json"), "utf8"));
 const PINNED_ELECTRON = UPSTREAM.electron;
 export const STAGE_SCHEMA_VERSION = 6;
@@ -203,27 +203,58 @@ export function verifyAdapterJavaScriptRuntime(stageDir, executable) {
   });
 }
 
-function recoverStageArtifacts(stageDir) {
-  const parent = dirname(stageDir);
-  const name = stageDir.split(/[\\/]/).pop();
-  const backups = readdirSync(parent).filter((entry) => entry.startsWith(`.${name}.backup-`)).sort();
-  if (!existsSync(stageDir) && backups.length > 0) {
-    renameSync(join(parent, backups[backups.length - 1]), stageDir);
+/** The stage's replacement journal sits beside the stage, under the same cache lock. */
+export function adapterStageJournalPath(stageDir) {
+  return join(dirname(resolve(stageDir)), `.${basename(stageDir)}.transaction.json`);
+}
+
+/**
+ * A usable stage: a current-schema marker whose dependency hash matches the
+ * bytes on disk (recomputed, never trusted) and, when `expected` is given,
+ * whose recorded inputs equal the current ones.
+ */
+export function validateAdapterStage(stageDir, expected) {
+  const marker = JSON.parse(readFileSync(join(stageDir, ".stage-marker"), "utf8"));
+  if (marker?.schemaVersion !== STAGE_SCHEMA_VERSION || !/^[a-f0-9]{64}$/.test(marker.adapterDependenciesSha256 ?? "")) {
+    throw new Error(`Adapter stage marker is invalid: ${stageDir}`);
   }
-  if (existsSync(stageDir)) {
-    for (const backup of backups) rmSync(join(parent, backup), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  for (const [key, value] of Object.entries(expected ?? {})) {
+    if (JSON.stringify(marker[key]) !== JSON.stringify(value)) throw new Error(`Adapter stage is stale (${key}): ${stageDir}`);
   }
+  if (adapterDependenciesSha256(stageDir) !== marker.adapterDependenciesSha256) {
+    throw new Error(`Adapter stage dependency bytes do not match its marker: ${stageDir}`);
+  }
+  return marker;
+}
+
+/** npm through the repository-pinned npm CLI on Windows, the invoking npm elsewhere. */
+function runPinnedNpm(args, { cwd, env, timeout }) {
+  const npmCli = join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js");
+  if (process.platform === "win32" && !existsSync(npmCli)) {
+    throw new Error("Windows adapter staging requires the pinned root npm CLI.");
+  }
+  const npm = process.platform === "win32" ? process.execPath : "npm";
+  const npmPrefix = process.platform === "win32" ? [npmCli] : [];
+  execFileSync(npm, [...npmPrefix, ...args], { cwd, ...(env ? { env } : {}), stdio: "inherit", timeout });
+}
+
+function verifyStagedRuntime(stageDir, electronExecutable) {
+  verifyAdapterNativeRuntime(stageDir, electronExecutable);
+  verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
 }
 
 function stageAdapterDepsUnlocked({
   force = false,
-  cacheDir = shellCacheDir(REPO_ROOT),
-  stageDir = STAGE_DIR,
+  cacheDir,
+  stageDir,
   electronExecutable = resolveAdapterElectron({ cacheDir }),
-} = {}) {
+  // Explicit test injections for the three external tools; production never passes them.
+  runNpm = runPinnedNpm,
+  inspectElectron = electronRuntime,
+  verifyRuntime = verifyStagedRuntime,
+}) {
   const hash = lockHash();
-  const runtime = electronRuntime(electronExecutable);
-  const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
+  const runtime = inspectElectron(electronExecutable);
   const baseMarker = {
     schemaVersion: STAGE_SCHEMA_VERSION,
     platform: process.platform,
@@ -233,36 +264,24 @@ function stageAdapterDepsUnlocked({
     undici: "7.29.0",
     piNode20Patch: PI_NODE20_PATCH_VERSION,
   };
-  const nodeModules = join(stageDir, "node_modules");
-  if (!force && existsSync(markerPath) && existsSync(nodeModules)) {
+  if (!force && existsSync(join(stageDir, ".stage-marker"))) {
     try {
-      const previous = JSON.parse(readFileSync(markerPath, "utf8"));
-      const sameInputs = previous.platform === baseMarker.platform
-        && previous.arch === baseMarker.arch
-        && previous.packageLockSha256 === baseMarker.packageLockSha256
-        && JSON.stringify(previous.runtime) === JSON.stringify(baseMarker.runtime)
-        && previous.undici === baseMarker.undici
-        && previous.piNode20Patch === baseMarker.piNode20Patch;
-      if (
-        sameInputs
-        && previous.schemaVersion === STAGE_SCHEMA_VERSION
-        && typeof previous.adapterDependenciesSha256 === "string"
-        && previous.adapterDependenciesSha256 === adapterDependenciesSha256(stageDir)
-      ) {
-        verifyAdapterNativeRuntime(stageDir, electronExecutable);
-        verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
-        console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
-        return stageDir;
-      }
+      validateAdapterStage(stageDir, baseMarker);
+      verifyRuntime(stageDir, electronExecutable);
+      console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
+      return stageDir;
     } catch {
-      // Rebuild below when the marker is missing, malformed, or stale.
+      // Rebuild below when the marker is malformed, stale, or no longer matches the bytes.
     }
   }
-  const staging = join(dirname(stageDir), `.adapter-stage.staging-${randomUUID()}`);
-  const backup = join(dirname(stageDir), `.adapter-stage.backup-${randomUUID()}`);
-  let movedPrevious = false;
+  mkdirSync(dirname(stageDir), { recursive: true });
+  // The previous stage stays usable until the new one is built, verified and
+  // validated in place; a failure or a crash restores it.
+  const replacement = beginReplacement(adapterStageJournalPath(stageDir), [stageDir]);
+  const staging = replacement.entries[0].candidate;
+  let promoted = false;
   try {
-  mkdirSync(staging, { recursive: true });
+  mkdirSync(staging);
   const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
   writeFileSync(
     join(staging, "package.json"),
@@ -283,27 +302,18 @@ function stageAdapterDepsUnlocked({
   delete lock.packages[""].devDependencies.undici;
   delete lock.packages["node_modules/undici"].dev;
   writeFileSync(join(staging, "package-lock.json"), `${JSON.stringify(lock, null, 2)}\n`, "utf8");
-  const npmCli = process.platform === "win32"
-    ? join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js")
-    : process.env.npm_execpath;
-  if (process.platform === "win32" && (!npmCli || !existsSync(npmCli))) {
-    throw new Error("Windows adapter staging requires the pinned root npm CLI.");
-  }
   const npmEnvironment = { ...process.env };
   if (process.platform === "win32") {
     for (const key of Object.keys(npmEnvironment)) {
       if (key.toLowerCase() === "npm_config_node_gyp") delete npmEnvironment[key];
     }
   }
-  const npm = process.platform === "win32" ? process.execPath : "npm";
-  const npmPrefix = process.platform === "win32" ? [npmCli] : [];
-  execFileSync(npm, [...npmPrefix, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
+  runNpm(["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
     cwd: staging,
-    stdio: "inherit",
     timeout: 5 * 60 * 1000,
   });
   useLockedLocalRipgrepBinary(staging);
-  execFileSync(npm, [...npmPrefix, "rebuild", "better-sqlite3", "--loglevel=error"], {
+  runNpm(["rebuild", "better-sqlite3", "--loglevel=error"], {
     cwd: staging,
     env: {
       ...npmEnvironment,
@@ -313,7 +323,6 @@ function stageAdapterDepsUnlocked({
       npm_config_disturl: "https://artifacts.electronjs.org/headers/dist",
       npm_config_build_from_source: "false",
     },
-    stdio: "inherit",
     timeout: 15 * 60 * 1000,
   });
   const pruned = pruneAdapterNativeDependencies(staging);
@@ -322,35 +331,32 @@ function stageAdapterDepsUnlocked({
   }
   useElectronCompatibleUndici(staging);
   applyPiNode20Compatibility(staging);
-  verifyAdapterNativeRuntime(staging, electronExecutable);
-  verifyAdapterJavaScriptRuntime(staging, electronExecutable);
+  verifyRuntime(staging, electronExecutable);
   const marker = { ...baseMarker, adapterDependenciesSha256: adapterDependenciesSha256(staging) };
   writeFileSync(join(staging, ".stage-marker"), `${JSON.stringify(marker)}\n`, "utf8");
-  if (existsSync(stageDir)) {
-    renameSync(stageDir, backup);
-    movedPrevious = true;
-  }
-  renameSync(staging, stageDir);
-  } catch (error) {
-    if (movedPrevious && !existsSync(stageDir) && existsSync(backup)) renameSync(backup, stageDir);
-    throw error;
+  replacement.commit(() => validateAdapterStage(stageDir, baseMarker));
+  promoted = true;
   } finally {
-    rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (existsSync(stageDir)) rmSync(backup, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (!promoted) replacement.abort();
   }
   console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
   return stageDir;
 }
 
+/**
+ * Stage under the CACHE lock (`<cache>.build.lock`, beside the cache), the
+ * same lock prepare and packaging hold: the stage lives inside the cache that
+ * prepare replaces, so a lock of its own could not exclude that replacement.
+ * A caller that already owns the cache lock passes it as `buildLock`.
+ */
 export function stageAdapterDeps(options = {}) {
-  const stageDir = options.stageDir ?? STAGE_DIR;
-  const buildLock = acquireDesktopBuildLock(stageDir, "stage-adapter");
-  try {
-    recoverStageArtifacts(stageDir);
-    return stageAdapterDepsUnlocked(options);
-  } finally {
-    buildLock.release();
-  }
+  const cacheDir = options.cacheDir ?? shellCacheDir(REPO_ROOT);
+  const stageDir = resolve(options.stageDir ?? join(cacheDir, "adapter-stage"));
+  return withDesktopBuildLock(cacheDir, "stage-adapter", options.buildLock, () => {
+    recoverPreparedCache(cacheDir);
+    recoverReplacement(adapterStageJournalPath(stageDir), () => validateAdapterStage(stageDir));
+    return stageAdapterDepsUnlocked({ ...options, cacheDir, stageDir });
+  });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

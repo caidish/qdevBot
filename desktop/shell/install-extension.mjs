@@ -19,6 +19,8 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Entries, sha256File, sha256Text, sha256Tree, shellCacheDir, treeEntries } from "./integrity.mjs";
 import { excludeAdapterDependency, stageAdapterDeps, STAGE_SCHEMA_VERSION } from "./stage-adapter.mjs";
+import { withDesktopBuildLock } from "./build-lock.mjs";
+import { recoverPreparedCache } from "./prepare.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -64,7 +66,7 @@ function requireArtifacts(resolved) {
 
 function adapterNodeModules(options) {
   if (options.adapterNodeModulesPath) return options.adapterNodeModulesPath;
-  const stage = stageAdapterDeps();
+  const stage = stageAdapterDeps({ cacheDir: paths(options).cacheDir, buildLock: options.buildLock });
   return join(stage, "node_modules");
 }
 
@@ -227,8 +229,19 @@ export function installedExtensionPath(tree) {
   return join(tree, "extensions", "qdevbot-desktop");
 }
 
+/**
+ * Install under the cache lock: the target lives inside the prepared tree that
+ * prepare replaces. Packaging, which already owns the lock, passes `buildLock`.
+ */
 export function install(options = {}) {
   const resolved = paths(options);
+  return withDesktopBuildLock(resolved.cacheDir, "install-extension", options.buildLock, (buildLock) => {
+    recoverPreparedCache(resolved.cacheDir);
+    return installUnlocked({ ...options, buildLock }, resolved);
+  });
+}
+
+function installUnlocked(options, resolved) {
   const stampPath = join(resolved.cacheDir, "PREPARED.json");
   if (!existsSync(stampPath)) throw new Error("No prepared Code - OSS tree. Run `npm run desktop:prepare` first.");
   const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
