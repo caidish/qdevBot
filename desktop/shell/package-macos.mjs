@@ -63,6 +63,17 @@ function within(root, candidate) {
   return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(sep);
 }
 
+function resolveManagedRuntimeBundlePath(options, requestedArch, targetPlatform = "darwin") {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
+  const targetSlug = targetPlatform === "darwin" ? "macos" : "windows";
+  return resolve(
+    options.managedRuntimeBundlePath
+      ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
+      ?? join(dirname(cacheDir), "qdevbot-managed-runtime", `${targetSlug}-${requestedArch}`),
+  );
+}
+
 export function validatePreparedInputs(options) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
@@ -348,12 +359,7 @@ function packageDesktopUnlocked(options, targetPlatform) {
     }
   }
 
-  const runtimeBundlePath = resolve(
-    // TODO(ledger:P10): Windows-side targetSlug-based runtime path is kept pending PM ruling. Desktop side: parameterized runtime path through shellCacheDir.
-    options.managedRuntimeBundlePath
-      ?? process.env.QDEVBOT_MANAGED_RUNTIME_BUNDLE
-      ?? join(options.repoRoot ?? REPO_ROOT, ".cache", "qdevbot-managed-runtime", `${targetSlug}-${requestedArch}`),
-  );
+  const runtimeBundlePath = resolveManagedRuntimeBundlePath(options, requestedArch, targetPlatform);
   // Verify before the expensive Code - OSS build, then verify the copied bytes
   // again in the final application. A fixture probe is an explicit test-only
   // injection; production packaging always executes the bundled Python probe.
@@ -585,7 +591,7 @@ export function packageWindows(options = {}) {
   }
 }
 
-export const __testUtils = { ensurePreparedDependencies };
+export const __testUtils = { ensurePreparedDependencies, resolveManagedRuntimeBundlePath };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {
