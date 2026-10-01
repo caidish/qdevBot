@@ -1,5 +1,5 @@
 diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
-index 44ae612..1bc731c 100644
+index 44ae612..51f1123 100644
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
 @@ -3,7 +3,7 @@
@@ -11,6 +11,15 @@ index 44ae612..1bc731c 100644
  import { lstatSync, realpathSync } from 'node:fs';
  import { isAbsolute } from 'node:path';
  import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
+@@ -120,7 +120,7 @@ import { IAuxiliaryWindowsMainService } from '../../platform/auxiliaryWindow/ele
+ import { AuxiliaryWindowsMainService } from '../../platform/auxiliaryWindow/electron-main/auxiliaryWindowsMainService.js';
+ import { normalizeNFC } from '../../base/common/normalization.js';
+ import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
+-import { QdevbotMainSupervisorClient } from './qdevbotMainSupervisorClient.js';
++import { QdevbotMainSupervisorClient, readQdevbotSupervisorPid, waitForQdevbotSupervisorExit } from './qdevbotMainSupervisorClient.js';
+ import { QdevbotSafetyAuthority } from './qdevbotSafetyMain.js';
+ import { QdevbotBackgroundNotifications, qdevbotWindowsToastXml } from './qdevbotBackgroundNotifications.js';
+ 
 @@ -156,6 +156,7 @@ export class CodeApplication extends Disposable {
  	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
  	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
@@ -50,7 +59,7 @@ index 44ae612..1bc731c 100644
  	private registerQdevbotSafetyAuthority(): void {
  		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
  			this.environmentMainService.appRoot,
-@@ -276,6 +294,106 @@ export class CodeApplication extends Disposable {
+@@ -276,6 +294,115 @@ export class CodeApplication extends Disposable {
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -64,8 +73,17 @@ index 44ae612..1bc731c 100644
 +	private async shutdownQdevbotSupervisor(): Promise<void> {
 +		const client = this.qdevbotSupervisorClient;
 +		if (!client) throw new Error('QDevBot supervisor client is unavailable.');
++		// The PID attestation is removed by the supervisor's own cleanup, so it
++		// is read before the request. The response only means the shutdown was
++		// accepted; the supervisor still disposes the Project server and removes
++		// its endpoint files afterwards. Quitting before that leaves a stale
++		// pipe key / PID / build identity for the next launch to trip over.
++		const supervisorPid = readQdevbotSupervisorPid(client.pidPath);
 +		this.unwrapQdevbotResponse(await client.request('desktop.supervisor.shutdown', {}, 30_000));
++		// Disposing first stops the client's reconnect loop, which would
++		// otherwise launch a fresh supervisor the moment this one disconnects.
 +		client.dispose();
++		await waitForQdevbotSupervisorExit(client, supervisorPid, 30_000);
 +	}
 +
 +	private async requestQdevbotQuit(): Promise<void> {
@@ -157,7 +175,7 @@ index 44ae612..1bc731c 100644
  	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
  		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
  		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -572,11 +690,17 @@ export class CodeApplication extends Disposable {
+@@ -572,11 +699,17 @@ export class CodeApplication extends Disposable {
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
  				contents.on('before-input-event', (event, input) => {
@@ -177,7 +195,7 @@ index 44ae612..1bc731c 100644
  					owner.close();
  				});
  			}
-@@ -1190,6 +1314,13 @@ export class CodeApplication extends Disposable {
+@@ -1190,6 +1323,13 @@ export class CodeApplication extends Disposable {
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
@@ -191,6 +209,73 @@ index 44ae612..1bc731c 100644
  		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
  			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
  			if (windowsMainService.getWindowCount() === 0) {
+diff --git a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+index b4963a1..d0bcca7 100644
+--- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -273,3 +273,61 @@ export class QdevbotMainSupervisorClient {
+ 		this.reconnectTimer.unref();
+ 	}
+ }
++
++export function readQdevbotSupervisorPid(pidPath: string): number | undefined {
++	try {
++		const info = lstatSync(pidPath);
++		if (info.isSymbolicLink() || !info.isFile() || info.size > 32) return undefined;
++		const pid = Number(readFileSync(pidPath, 'utf8').trim());
++		return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
++	} catch {
++		return undefined;
++	}
++}
++
++function qdevbotProcessIsAlive(pid: number): boolean {
++	try { process.kill(pid, 0); return true; } catch { return false; }
++}
++
++/**
++ * Everything a supervisor leaves in its runtime directory until its own
++ * cleanup has run: the process itself, the PID attestation, the build
++ * identity, and the Unix socket or Windows pipe key.
++ */
++export function qdevbotSupervisorResidue(
++	endpoint: Pick<QdevbotMainSupervisorClient, 'runtimeDirectory' | 'socketPath' | 'pidPath'>,
++	pid: number | undefined,
++): string[] {
++	const left: string[] = [];
++	if (pid !== undefined && qdevbotProcessIsAlive(pid)) left.push(`process ${pid}`);
++	if (existsSync(endpoint.pidPath)) left.push('PID attestation');
++	if (existsSync(join(endpoint.runtimeDirectory, 'qdevbot-desktop-build.json'))) left.push('build identity');
++	if (process.platform === 'win32') {
++		if (existsSync(join(endpoint.runtimeDirectory, 'qdevbot-desktop-pipe.key'))) left.push('pipe key');
++	} else if (existsSync(endpoint.socketPath)) {
++		left.push('socket');
++	}
++	return left;
++}
++
++/**
++ * Settles once a supervisor that accepted a shutdown request has exited and
++ * removed its endpoint files. The shutdown response only means the request
++ * was accepted; the supervisor still disposes the Project server and cleans
++ * up afterwards. Rejects at the deadline, naming what is still there.
++ */
++export async function waitForQdevbotSupervisorExit(
++	endpoint: Pick<QdevbotMainSupervisorClient, 'runtimeDirectory' | 'socketPath' | 'pidPath'>,
++	pid: number | undefined,
++	timeoutMs: number,
++): Promise<void> {
++	const deadline = Date.now() + timeoutMs;
++	for (;;) {
++		const left = qdevbotSupervisorResidue(endpoint, pid);
++		if (left.length === 0) return;
++		if (Date.now() >= deadline) {
++			throw new Error(`QDevBot supervisor accepted shutdown but did not finish closing within ${Math.round(timeoutMs / 1000)} s (still present: ${left.join(', ')}).`);
++		}
++		await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 50));
++	}
++}
+\ No newline at end of file
 diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/menubar/electron-main/menubar.ts
 index 42d9f84..717714b 100644
 --- a/src/vs/platform/menubar/electron-main/menubar.ts
@@ -233,7 +318,7 @@ index 42d9f84..717714b 100644
  		}
  
  		const navigate = new Menu();
-diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
 index 2ad3a42..c4d0c9f 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
@@ -245,7 +330,7 @@ index 2ad3a42..c4d0c9f 100644
  	const form = document.createElement('form');
  	form.method = 'dialog';
  	const heading = document.createElement('h3');
-diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 index 341f68c..ea71cfd 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
@@ -283,7 +368,7 @@ index 341f68c..ea71cfd 100644
  	startRendererStartupTimeout();
  	await safetyChrome.refresh();
  }
-diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 index 9d6408c..45824f4 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
@@ -308,7 +393,7 @@ index 9d6408c..45824f4 100644
  			strictEnv: true,
  			useShellEnvironment: false,
  			ignoreConfigurationCwd: true,
-diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+diff --git a/src/vs/workbench/contrib/webview/browser/webviewElement.ts b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
 index 9757c52..dd7cebe 100644
 --- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
 +++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts

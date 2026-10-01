@@ -338,25 +338,37 @@ export async function startDesktopSupervisorServer(
   // whole shutdown has finished. The endpoint files this process wrote are
   // removed even when disposal fails, so a client that awaited `closed` never
   // finds a stale pipe key or PID attestation afterwards.
+  //
+  // Attached peers keep their connection until that cleanup is complete and
+  // are only then disconnected. A peer that received the successful shutdown
+  // response therefore has one observable acknowledgement that the supervisor
+  // is gone: its connection closes. No new peer is accepted meanwhile.
   closeSupervisor = async () => {
     if (closed) return await closedPromise;
     closed = true;
     try {
+      // Stops the listener now; the callback waits for the attached peers,
+      // which are disconnected below once cleanup has finished.
+      const listenerClosed = closeServer(server);
+      listenerClosed.catch(() => undefined);
       try {
-        for (const client of clients) client.destroy();
-        await closeServer(server);
-        await adapter.dispose?.();
+        try {
+          await adapter.dispose?.();
+        } finally {
+          removeWindowsPipeKey(windowsPipeKey);
+          if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+          if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
+            const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
+            if (recordedPid === process.pid) unlinkSync(pidPath);
+          }
+          if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) {
+            const record = JSON.parse(readFileSync(buildPath, "utf8")) as { pid?: unknown };
+            if (record.pid === process.pid) unlinkSync(buildPath);
+          }
+        }
       } finally {
-        removeWindowsPipeKey(windowsPipeKey);
-        if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
-        if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
-          const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
-          if (recordedPid === process.pid) unlinkSync(pidPath);
-        }
-        if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) {
-          const record = JSON.parse(readFileSync(buildPath, "utf8")) as { pid?: unknown };
-          if (record.pid === process.pid) unlinkSync(buildPath);
-        }
+        for (const client of clients) client.destroy();
+        await listenerClosed;
       }
       resolveClosed();
     } catch (error) {

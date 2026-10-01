@@ -1,0 +1,222 @@
+/**
+ * The Electron main-process supervisor client that patch 0014 uses for Quit,
+ * taken from the prepared Code OSS tree and run against this checkout's real
+ * supervisor server and adapter. Proves that the shutdown response alone does
+ * not mean the supervisor is gone, and that the wait patch 0014 performs
+ * before app.quit() ends only once the process and its endpoint files are.
+ */
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+
+const repositoryRoot = resolve(__dirname, "../..");
+const pin = JSON.parse(readFileSync(join(repositoryRoot, "desktop/shell/UPSTREAM.json"), "utf8")) as { commit: string };
+const preparedRoot = resolve(
+  process.env.QDEVBOT_SHELL_CACHE ?? join(repositoryRoot, ".cache/qdevbot-desktop-shell"),
+  `vscode-${pin.commit}`,
+);
+const clientSourcePath = join(preparedRoot, "src/vs/code/electron-main/qdevbotMainSupervisorClient.ts");
+const DIST = resolve(repositoryRoot, "dist");
+/** How long the test supervisor's adapter takes to dispose: long enough that
+ * the shutdown response is observably earlier than the cleanup, short enough
+ * to keep the test quick. */
+const DISPOSE_DELAY_MS = 1_500;
+
+type MainClientModule = {
+  QdevbotMainSupervisorClient: new (entrypoint: string) => {
+    runtimeDirectory: string;
+    socketPath: string;
+    pidPath: string;
+    start(): Promise<void>;
+    request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>;
+    dispose(): void;
+  };
+  readQdevbotSupervisorPid(pidPath: string): number | undefined;
+  qdevbotSupervisorResidue(endpoint: { runtimeDirectory: string; socketPath: string; pidPath: string }, pid: number | undefined): string[];
+  waitForQdevbotSupervisorExit(endpoint: { runtimeDirectory: string; socketPath: string; pidPath: string }, pid: number | undefined, timeoutMs: number): Promise<void>;
+};
+
+const roots: string[] = [];
+const savedEnvironment = {
+  QDEVBOT_HOME: process.env.QDEVBOT_HOME,
+  QDEVBOT_TEST_SUPERVISOR_DISPOSE_DELAY_MS: process.env.QDEVBOT_TEST_SUPERVISOR_DISPOSE_DELAY_MS,
+};
+
+async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+  }
+  return false;
+}
+
+/** Every live process whose command line mentions `fragment`. The client
+ * spawns the supervisor with the test root in its command line, so this finds
+ * it even before it has written its PID attestation. */
+function processesMentioning(fragment: string): number[] {
+  const result = process.platform === "win32"
+    ? spawnSync("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-Command",
+      `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne ${process.pid} -and $_.CommandLine -and $_.CommandLine.Contains('${fragment.replace(/'/g, "''")}') } | ForEach-Object { $_.ProcessId }`,
+    ], { encoding: "utf8", timeout: 30_000, windowsHide: true })
+    : spawnSync("pgrep", ["-f", fragment], { encoding: "utf8", timeout: 30_000 });
+  return (result.stdout ?? "").split(/\r?\n/).map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid);
+}
+
+/** Stop everything this test started under `root`, whatever state it reached. */
+async function stopSupervisorsUnder(root: string): Promise<void> {
+  for (const pid of processesMentioning(root)) {
+    try { process.kill(pid, "SIGTERM"); } catch { continue; }
+    if (!await waitForExit(pid, 2_500)) {
+      try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+}
+
+afterEach(async () => {
+  for (const [name, value] of Object.entries(savedEnvironment)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  for (const root of roots.splice(0)) {
+    await stopSupervisorsUnder(root);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The installed adapter layout the main client expects: `adapter/cli.js`
+ * beside `adapter/desktop/qdevbot-windows-sandbox-host.exe` (+ attestation,
+ * both from this checkout's build) and an `INSTALL-MANIFEST.json` one level
+ * up. This cli.js is a test-owned supervisor host: the same server and adapter
+ * the production CLI starts, with a dispose delay the test can set so the gap
+ * between the shutdown response and the finished cleanup is deterministic.
+ */
+function installLayout(root: string): string {
+  const adapterDirectory = join(root, "adapter");
+  mkdirSync(join(adapterDirectory, "desktop"), { recursive: true });
+  const entrypoint = join(adapterDirectory, "cli.js");
+  writeFileSync(entrypoint, [
+    `const { startDesktopSupervisorServer } = await import(${JSON.stringify(pathToFileURL(join(DIST, "desktop", "supervisor-server.js")).href)});`,
+    `const { DesktopAdapter } = await import(${JSON.stringify(pathToFileURL(join(DIST, "desktop", "adapter.js")).href)});`,
+    "const disposeDelayMs = Number(process.env.QDEVBOT_TEST_SUPERVISOR_DISPOSE_DELAY_MS ?? 0);",
+    "const supervisor = await startDesktopSupervisorServer({",
+    "  runtimeDirectory: process.env.QDEVBOT_DESKTOP_RUNTIME_DIRECTORY,",
+    "  buildId: process.env.QDEVBOT_DESKTOP_BUILD_ID,",
+    "  createAdapter: (emitEvent) => {",
+    "    const adapter = new DesktopAdapter({ emitEvent });",
+    "    const dispose = adapter.dispose.bind(adapter);",
+    "    adapter.dispose = async () => {",
+    "      await new Promise((resolvePromise) => setTimeout(resolvePromise, disposeDelayMs));",
+    "      await dispose();",
+    "    };",
+    "    return adapter;",
+    "  },",
+    "});",
+    "process.once('SIGTERM', () => { void supervisor.close().catch(() => {}); });",
+    "process.once('SIGINT', () => { void supervisor.close().catch(() => {}); });",
+    "await supervisor.closed;",
+    "",
+  ].join("\n"));
+  writeFileSync(join(adapterDirectory, "package.json"), JSON.stringify({ type: "module" }));
+  writeFileSync(join(root, "INSTALL-MANIFEST.json"), JSON.stringify({ payloadSha256: createHash("sha256").update("test-install").digest("hex") }));
+  if (process.platform === "win32") {
+    for (const name of ["qdevbot-windows-sandbox-host.exe", "qdevbot-windows-sandbox-host.exe.attestation.json"]) {
+      const source = join(DIST, "desktop", name);
+      if (!existsSync(source)) throw new Error(`The Windows sandbox host is missing (${source}); run npm run build first.`);
+      copyFileSync(source, join(adapterDirectory, "desktop", name));
+    }
+  }
+  return entrypoint;
+}
+
+/** `start()` gives the supervisor 15 s to come up, the same budget Electron
+ * main uses; in production every later request reconnects with a fresh
+ * budget, so a slow cold start is retried here the same way. */
+async function startWithinBudget(client: { start(): Promise<void>; pidPath: string }, attempts: number): Promise<number> {
+  const started = Date.now();
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await client.start();
+      return Date.now() - started;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`supervisor not reachable after ${attempts} start attempts (${Date.now() - started} ms; pid file ${existsSync(client.pidPath) ? "present" : "absent"}): ${String((lastError as Error)?.message ?? lastError)}`);
+}
+
+describe.skipIf(!existsSync(clientSourcePath))("Electron main supervisor client (patch 0014 Quit path)", () => {
+  it("has to wait after the shutdown response: the supervisor and its endpoint files outlive it, then go away together", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "qds-main-client-")));
+    roots.push(root);
+    const home = join(root, "home");
+    mkdirSync(home, { recursive: true });
+    process.env.QDEVBOT_HOME = home;
+    process.env.QDEVBOT_TEST_SUPERVISOR_DISPOSE_DELAY_MS = String(DISPOSE_DELAY_MS);
+    const entrypoint = installLayout(root);
+    const module = await import(pathToFileURL(clientSourcePath).href) as MainClientModule;
+
+    const client = new module.QdevbotMainSupervisorClient(entrypoint);
+    try {
+      await startWithinBudget(client, 3);
+      const pid = module.readQdevbotSupervisorPid(client.pidPath);
+      expect(pid).toBeDefined();
+      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual(
+        process.platform === "win32"
+          ? [`process ${pid}`, "PID attestation", "build identity", "pipe key"]
+          : [`process ${pid}`, "PID attestation", "build identity", "socket"],
+      );
+
+      // Exactly what patch 0014's shutdownQdevbotSupervisor() does before the wait.
+      const responded = Date.now();
+      const response = await client.request("desktop.supervisor.shutdown", {}, 30_000);
+      expect(response).toMatchObject({ ok: true, payload: { shutdown: true } });
+      client.dispose();
+      // The blocker: the response only means the request was accepted. The
+      // supervisor is still disposing (held here for DISPOSE_DELAY_MS) and
+      // has not removed its files yet. Quitting now would leave all of this.
+      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual(
+        process.platform === "win32"
+          ? [`process ${pid}`, "PID attestation", "build identity", "pipe key"]
+          : [`process ${pid}`, "PID attestation", "build identity", "socket"],
+      );
+
+      await module.waitForQdevbotSupervisorExit(client, pid, 30_000);
+      expect(Date.now() - responded).toBeGreaterThanOrEqual(DISPOSE_DELAY_MS);
+      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual([]);
+      expect(() => process.kill(pid!, 0)).toThrow();
+    } finally {
+      client.dispose();
+      await stopSupervisorsUnder(root);
+    }
+  }, 120_000);
+
+  it("reports what is still there when the supervisor does not finish in time", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "qds-main-client-stale-")));
+    roots.push(root);
+    const module = await import(pathToFileURL(clientSourcePath).href) as MainClientModule;
+    const runtimeDirectory = join(root, "runtime");
+    mkdirSync(runtimeDirectory, { recursive: true });
+    const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
+    writeFileSync(pidPath, `${process.pid}\n`);
+    writeFileSync(join(runtimeDirectory, "qdevbot-desktop-build.json"), "{}");
+    const endpoint = { runtimeDirectory, socketPath: join(runtimeDirectory, "qdevbot-desktop.sock"), pidPath };
+
+    expect(module.readQdevbotSupervisorPid(pidPath)).toBe(process.pid);
+    await expect(module.waitForQdevbotSupervisorExit(endpoint, process.pid, 200)).rejects.toThrow(
+      new RegExp(`did not finish closing within 0 s \\(still present: process ${process.pid}, PID attestation, build identity\\)`),
+    );
+    expect(module.readQdevbotSupervisorPid(join(runtimeDirectory, "missing.pid"))).toBeUndefined();
+  });
+});

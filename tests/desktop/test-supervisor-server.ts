@@ -205,6 +205,74 @@ describe("Desktop supervisor socket server", () => {
     socket.destroy();
   });
 
+  it("disconnects the peer that requested shutdown only after disposal and endpoint cleanup have finished", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-quit-ack-"));
+    roots.push(runtimeDirectory);
+    let releaseDisposal!: () => void;
+    const disposalGate = new Promise<void>((resolvePromise) => { releaseDisposal = resolvePromise; });
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      buildId: "b".repeat(64),
+      createAdapter: () => ({
+        async handle(value) {
+          return {
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: value.requestId,
+            sessionId: value.sessionId,
+            ok: true,
+            payload: { projects: [] },
+          } as unknown as DesktopResponse;
+        },
+        async shutdownIfIdle() {},
+        async dispose() {
+          await disposalGate;
+        },
+      }),
+    });
+
+    const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
+    // What the peer can see at the moment the supervisor drops its connection
+    // (end of input, or close through the Windows proxy): the supervisor's
+    // endpoint files must already be gone by then.
+    const filesAtClose = new Promise<{ pid: boolean; build: boolean; key: boolean | null }>((resolvePromise) => {
+      const snapshot = () => resolvePromise({
+        pid: existsSync(supervisor.pidPath),
+        build: existsSync(supervisor.buildPath),
+        key: process.platform === "win32" ? existsSync(supervisor.pipeKeyPath!) : null,
+      });
+      socket.once("end", snapshot);
+      socket.once("close", snapshot);
+    });
+    let peerClosed = false;
+    void filesAtClose.then(() => { peerClosed = true; });
+    expect(await exchangeResponse(socket, {
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "shutdown",
+      sessionId: null,
+      method: "desktop.supervisor.shutdown",
+      payload: {},
+    }, "shutdown")).toMatchObject({ ok: true, payload: { shutdown: true } });
+    // The readline helper pauses the stream when it closes; keep reading so
+    // the end of input can be observed.
+    socket.resume();
+
+    // Disposal is still pending: the response is out, the files are still
+    // there, and the peer is still attached.
+    await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 100));
+    expect(peerClosed).toBe(false);
+    expect(existsSync(supervisor.pidPath)).toBe(true);
+    expect(existsSync(supervisor.buildPath)).toBe(true);
+
+    releaseDisposal();
+    await supervisor.closed;
+    expect(await filesAtClose).toEqual({
+      pid: false,
+      build: false,
+      key: process.platform === "win32" ? false : null,
+    });
+    socket.destroy();
+  });
+
   it("keeps the supervisor running when an active control owner blocks full quit", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-busy-"));
     roots.push(runtimeDirectory);
