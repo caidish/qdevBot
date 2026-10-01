@@ -61,6 +61,44 @@ function driverInput(
 /** Pure user-mode spin at import: only a CPU or wall-clock limit can end it. */
 const SPINNING_DRIVER = "class ProbeInstrument:\n    pass\nwhile True:\n    pass\n";
 
+/**
+ * A real QCoDeS driver whose import keeps the CPU busy until the process has
+ * used 10 s of user CPU in total (interpreter start and the qcodes import
+ * included): more than the old budgets (Windows 8 s, macOS 5 s), less than the
+ * 15 s budget, well inside the 20 s default wall clock.
+ */
+const HEAVY_IMPORT_CPU_SECONDS = 10;
+const HEAVY_IMPORT_DRIVER = [
+  "import os",
+  "from qcodes.instrument import Instrument",
+  "class ProbeInstrument(Instrument):",
+  "    pass",
+  "_spin = 0",
+  `while os.times().user < ${HEAVY_IMPORT_CPU_SECONDS}.0:`,
+  "    for _ in range(100000):",
+  "        _spin += 1",
+  "",
+].join("\n");
+
+async function expectHeavyImportCompletes(
+  provider: DesktopMacOSDriverProbeSandbox,
+  runtime: Omit<DesktopRuntimeFingerprint, "createdAt">,
+): Promise<void> {
+  // Production defaults: 15 s CPU, 20 s wall clock.
+  expect(provider.limits).toEqual({ cpuSeconds: 15, timeoutMs: 20_000 });
+  await provider.selfTest(runtime);
+  const result = await provider.probeDriver(driverInput(runtime, "probe_cpu_heavy_import", HEAVY_IMPORT_DRIVER));
+  console.info(`[probe cpu budget] ${process.platform} heavy import durationMs=${result.durationMs}`);
+  expect(result).toMatchObject({
+    status: "observed",
+    staticInspection: "verified",
+    sandboxObservation: "clean-exit",
+    userDriverCodeExecuted: true,
+  });
+  // It really used about 10 s of CPU (wall time is at least CPU time).
+  expect(result.durationMs).toBeGreaterThanOrEqual((HEAVY_IMPORT_CPU_SECONDS - 0.5) * 1000);
+}
+
 function cpuLimitTimeout(error: unknown): boolean {
   expect(error).toBeInstanceOf(DesktopDriverProbeSandboxError);
   const sandboxError = error as DesktopDriverProbeSandboxError;
@@ -92,6 +130,14 @@ describe.skipIf(process.platform !== "win32")("Windows driver probe: CPU-bound c
     expect(elapsedMs).toBeGreaterThanOrEqual(15_000);
     expect(elapsedMs).toBeLessThan(30_000);
   }, 240_000);
+
+  it("lets a driver whose import uses about 10 s of CPU complete under the default limits", async () => {
+    const runtime = runtimeFingerprint();
+    await expectHeavyImportCompletes(
+      new DesktopWindowsDriverProbeSandbox({ storagePath: tempRoot("qdevbot-probe-cpu-win-heavy-") }),
+      runtime,
+    );
+  }, 240_000);
 });
 
 describe.skipIf(process.platform !== "darwin")("macOS driver probe: CPU-bound candidates", () => {
@@ -109,5 +155,13 @@ describe.skipIf(process.platform !== "darwin")("macOS driver probe: CPU-bound ca
     console.info(`[probe cpu budget] macos spin elapsed=${(elapsedMs / 1000).toFixed(1)}s`);
     expect(elapsedMs).toBeGreaterThanOrEqual(14_000);
     expect(elapsedMs).toBeLessThan(40_000);
+  }, 240_000);
+
+  it("lets a driver whose import uses about 10 s of CPU complete under the default limits", async () => {
+    const runtime = runtimeFingerprint();
+    await expectHeavyImportCompletes(
+      new DesktopMacOSDriverProbeSandbox({ storagePath: tempRoot("qdevbot-probe-cpu-mac-heavy-") }),
+      runtime,
+    );
   }, 240_000);
 });
