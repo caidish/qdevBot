@@ -479,11 +479,15 @@ function packageDesktopUnlocked(options, targetPlatform) {
     ? join(outputDirectory, `${prepared.product.nameLong}.app`)
     : outputDirectory;
   const manifestPath = join(prepared.cacheDir, `PACKAGE-${targetSlug}-${requestedArch}.json`);
+  const previousOutputDirectory = join(prepared.cacheDir, `.VSCode-${targetSlug}-${requestedArch}.previous-${randomUUID()}`);
+  const hadPreviousOutput = !options.reuseBuiltHost && existsSync(outputDirectory);
+  if (hadPreviousOutput) renameSync(outputDirectory, previousOutputDirectory);
+  let packageCompleted = false;
+  try {
   if (options.reuseBuiltHost) {
     if (!existsSync(appPath)) throw new Error(`Reusable packaged host is missing: ${appPath}`);
     verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
   } else {
-    // TODO(ledger:S10): Windows-side post-build extension installation is kept pending PM ruling. Desktop side: atomic try/rollback structure installs inside the try block.
     rmSync(outputDirectory, { recursive: true, force: true });
     // A previous package leaves the staged extension behind in the prepared
     // tree, and `prepare` will not clear it while the patch queue is unchanged.
@@ -625,7 +629,17 @@ function packageDesktopUnlocked(options, targetPlatform) {
     ],
   };
   atomicJson(manifestPath, manifest);
+  packageCompleted = true;
   return { appPath, manifestPath, manifest };
+  } catch (error) {
+    rmSync(outputDirectory, { recursive: true, force: true });
+    if (hadPreviousOutput && existsSync(previousOutputDirectory)) renameSync(previousOutputDirectory, outputDirectory);
+    throw error;
+  } finally {
+    if (packageCompleted && hadPreviousOutput && existsSync(previousOutputDirectory)) {
+      rmSync(previousOutputDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
 }
 
 export function packageMacOS(options = {}) {
