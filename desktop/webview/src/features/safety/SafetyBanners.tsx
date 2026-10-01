@@ -15,10 +15,6 @@ export function SafetyLockBanner() {
   const [recoverySafetyEvidence, setRecoverySafetyEvidence] = useState("");
   if (!safety?.safetyLock) return null;
   const failure = safety.lastFailure;
-  // TODO(ledger:S12): Windows-side tutorial/manual Resume behavior is kept pending PM ruling. Desktop side: recovery Station can start a new Experiment.
-  const tutorialRequiresExplicitResume = tutorial?.experimentId === selection.experimentId
-    && tutorial.phase !== "completed"
-    && tutorial.phase !== "failed";
   const legacyCandidates = project?.experiments.filter((candidate) => (
     Boolean(candidate.stationSnapshotId)
     && candidate.sessions.some((session) => ["failed", "interrupted", "stopped"].includes(session.status))
@@ -29,6 +25,13 @@ export function SafetyLockBanner() {
     ?? (selectedExperiment?.stationSnapshotId ? selectedExperiment.experimentId : null)
     ?? (legacyCandidates.length === 1 ? legacyCandidates[0]!.experimentId : null);
   const experiment = project?.experiments.find((candidate) => candidate.experimentId === experimentId);
+  // Recovery order after a successful check (mirrors the store): a corrected
+  // Station never resumes the old Experiment, an unfinished Tutorial is resumed
+  // by hand from its own button, anything else resumes automatically.
+  const tutorialRequiresExplicitResume = tutorial?.experimentId === experimentId
+    && tutorial.phase !== "completed"
+    && tutorial.phase !== "failed";
+  const recoveryBranch = recoveryStationId ? "corrected-station" : tutorialRequiresExplicitResume ? "tutorial" : "resume";
   const frozenStation = stations.find((candidate) => candidate.stationId === experiment?.stationId);
   const recoveryStations = frozenStation
     ? stations.filter((candidate) => (
@@ -59,8 +62,13 @@ export function SafetyLockBanner() {
       )}
       {confirming ? (
         <div>
-          <p className="qdb-safety-note" data-testid="safety-reconcile-explanation">
-            {tutorialRequiresExplicitResume ? (
+          <p className="qdb-safety-note" data-testid="safety-reconcile-explanation" data-recovery-branch={recoveryBranch}>
+            {recoveryBranch === "corrected-station" ? (
+              <>QDevBot will ask the selected corrected Station revision&apos;s reviewed safety provider for fresh readbacks.
+              A successful check ends the failed control run and unlocks the Station. The failed Experiment keeps its
+              immutable history and is not resumed; create a new Experiment with the corrected Station to continue.
+              Interrupted measurements and hardware actions are never replayed.</>
+            ) : recoveryBranch === "tutorial" ? (
               <>QDevBot will ask this Station&apos;s reviewed safety provider for fresh readbacks. A successful check ends
               the failed control run and unlocks the Station. Then use Resume Tutorial Session so its evidence lineage
               is preserved. Interrupted measurements and hardware actions are never replayed.</>
@@ -141,7 +149,7 @@ export function SafetyLockBanner() {
               )}
               data-testid="safety-reconcile-confirm"
             >
-              {tutorialRequiresExplicitResume ? "Verify safe state" : "Verify safe state and recover Session"}
+              {recoveryBranch === "resume" ? "Verify safe state and recover Session" : "Verify safe state"}
             </button>
             <button className="qdb-button" onClick={() => setConfirming(false)} data-testid="safety-reconcile-cancel">
               Cancel

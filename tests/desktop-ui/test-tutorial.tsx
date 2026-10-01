@@ -12,6 +12,7 @@ import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
+import { fixtureStations } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 import type { DesktopRequest, DesktopResponse } from "../../src/desktop/contract";
 
@@ -404,7 +405,9 @@ describe("TUT: Tutorial journey", () => {
     const requestSpy = vi.spyOn(transport, "request");
     requestSpy.mockClear();
     fireEvent.click(screen.getByTestId("safety-reconcile"));
+    expect(screen.getByTestId("safety-reconcile-explanation").dataset.recoveryBranch).toBe("tutorial");
     expect(screen.getByTestId("safety-reconcile-explanation").textContent).toContain("Resume Tutorial Session");
+    expect(screen.getByTestId("safety-reconcile-confirm").textContent).toBe("Verify safe state");
     fireEvent.click(screen.getByTestId("safety-reconcile-confirm"));
 
     await screen.findByText("Station safe; Tutorial ready to resume");
@@ -416,6 +419,50 @@ describe("TUT: Tutorial journey", () => {
     await waitFor(() => expect(store.getState().tutorial!.sessionLineage).toHaveLength(2));
     expect(store.getState().tutorial!.sessionLineage[0]).toBe(firstSessionId);
     expect(requestSpy.mock.calls.map(([request]) => request.method)).toContain("session.resume");
+  });
+
+  it("TUT-8c a corrected Station chosen for a Tutorial lock outranks the Tutorial resume prompt and never resumes", async () => {
+    const tutorialStation = fixtureStations()[0]!;
+    const corrected = {
+      ...tutorialStation,
+      stationId: "station-sim-corrected",
+      name: "Corrected Tutorial Station",
+      snapshotId: undefined,
+      runtimeFingerprintHash: "f".repeat(64),
+      controlDescriptorHash: "sha256:corrected-tutorial-plan",
+    };
+    const { store, transport } = await renderWelcome(new MockTransport({
+      latency: 0,
+      stations: [...fixtureStations(), corrected],
+    }));
+    await createTutorial();
+    await startTutorialControl();
+    const journey = store.getState().tutorial!;
+
+    await store.emergencyStop(journey.experimentId, "Tutorial safety regression");
+    await screen.findByTestId("safety-lock-banner");
+    const requestSpy = vi.spyOn(transport, "request");
+    requestSpy.mockClear();
+    fireEvent.click(screen.getByTestId("safety-reconcile"));
+    expect(screen.getByTestId("safety-reconcile-explanation").dataset.recoveryBranch).toBe("tutorial");
+    fireEvent.change(screen.getByTestId("safety-recovery-station"), { target: { value: corrected.stationId } });
+    const explanation = screen.getByTestId("safety-reconcile-explanation");
+    expect(explanation.dataset.recoveryBranch).toBe("corrected-station");
+    expect(explanation.textContent).not.toContain("Resume Tutorial Session");
+    fireEvent.click(screen.getByTestId("safety-recovery-acceptance-confirm"));
+    fireEvent.change(screen.getByTestId("safety-recovery-acceptance-evidence"), {
+      target: { value: "Virtual tutorial safe-value acceptance, 2026-10-01" },
+    });
+    fireEvent.click(screen.getByTestId("safety-reconcile-confirm"));
+
+    await screen.findByText("Station safe; use the corrected Station");
+    expect(screen.queryByText("Station safe; Tutorial ready to resume")).toBeNull();
+    expect(screen.queryByTestId("safety-lock-banner")).toBeNull();
+    const methods = requestSpy.mock.calls.map(([request]) => request.method);
+    expect(methods).toContain("safety.resolve");
+    expect(methods).not.toContain("experiment.start");
+    expect(methods).not.toContain("session.resume");
+    expect(store.getState().safety?.safetyLock).toBe(false);
   });
 
   it("TUT-9 keep is RPC-free; delete needs the byte-exact path and honors the active-session block", async () => {

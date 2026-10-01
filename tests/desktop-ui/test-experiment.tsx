@@ -454,9 +454,17 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
 
     const requestSpy = vi.spyOn(transport, "request");
     fireEvent.click(screen.getByTestId("safety-reconcile"));
+    expect(screen.getByTestId("safety-reconcile-explanation").dataset.recoveryBranch).toBe("resume");
+    expect(screen.getByTestId("safety-reconcile-confirm").textContent).toBe("Verify safe state and recover Session");
     fireEvent.change(screen.getByTestId("safety-recovery-station"), {
       target: { value: corrected.stationId },
     });
+    // The banner now describes the corrected-Station path, not a resume.
+    const explanation = screen.getByTestId("safety-reconcile-explanation");
+    expect(explanation.dataset.recoveryBranch).toBe("corrected-station");
+    expect(explanation.textContent).toContain("is not resumed; create a new Experiment with the corrected Station");
+    expect(explanation.textContent).not.toContain("starts a fresh control kernel");
+    expect(screen.getByTestId("safety-reconcile-confirm").textContent).toBe("Verify safe state");
     fireEvent.click(screen.getByTestId("safety-recovery-acceptance-confirm"));
     fireEvent.change(screen.getByTestId("safety-recovery-acceptance-evidence"), {
       target: { value: "Virtual QDB safe-value acceptance, 2026-08-25" },
@@ -472,8 +480,11 @@ describe("SAFE/REC: safety reconcile and runtime recovery", () => {
       confirmSafetyProvider: true,
       manualSafetyEvidence: "Virtual QDB safe-value acceptance, 2026-08-25",
     });
-    expect(requestSpy.mock.calls.map(([request]) => request.method)).not.toContain("session.resume");
+    const methods = requestSpy.mock.calls.map(([request]) => request.method);
+    expect(methods).not.toContain("session.resume");
+    expect(methods).not.toContain("experiment.start");
     expect(store.getState().safety?.safetyLock).toBe(false);
+    expect(screen.queryByText("Station safe; Session recovered")).toBeNull();
   });
 
   it("REC-1 runtime failure shows a component banner and recover clears it", async () => {

@@ -2861,7 +2861,17 @@ export class DesktopStore {
       });
       this.runtimeStatusSequence += 1;
       this.set({ safety, runtime, recoveryNotice: restoredRuntimeRecoveryNotice(runtime), controlFrontend: null });
-  // TODO(ledger:S12): Windows-side recovery priority is kept pending PM ruling. Desktop side: recoveryStationId takes precedence over tutorial Resume.
+      // Recovery order: a corrected Station never resumes the old Experiment,
+      // a Tutorial is resumed by hand from its own button, everything else
+      // resumes automatically.
+      if (recoveryStationId) {
+        this.pushToast(
+          "success",
+          "Station safe; use the corrected Station",
+          `Fresh readbacks from the corrected Station revision verified every declared safe target. The failed Experiment keeps its immutable history; create a new Experiment with the corrected Station. ${JSON.stringify(verificationReadbacks)}`,
+        );
+        return;
+      }
       if (tutorialRequiresExplicitResume) {
         this.pushToast(
           "success",
@@ -2872,16 +2882,10 @@ export class DesktopStore {
       }
       const resumed = await this.resumeRecoverySession(experimentId, failedSessionId);
       this.pushToast(
-        resumed || recoveryStationId ? "success" : "warning",
-        resumed
-          ? "Station safe; Session recovered"
-          : recoveryStationId
-            ? "Station safe; use the corrected Station"
-            : "Station safe; failed run ended",
+        resumed ? "success" : "warning",
+        resumed ? "Station safe; Session recovered" : "Station safe; failed run ended",
         resumed
           ? `Fresh readbacks verified and a new control runtime is attached to the same Agent context and Notebook. ${JSON.stringify(verificationReadbacks)}`
-          : recoveryStationId
-            ? `Fresh readbacks from the corrected Station revision verified every declared safe target. The failed Experiment keeps its immutable history; create a new Experiment with the corrected Station. ${JSON.stringify(verificationReadbacks)}`
           : `Fresh readbacks verified. Select the failed Session and use Continue Session to keep its context. ${JSON.stringify(verificationReadbacks)}`,
       );
     } catch (error) {
