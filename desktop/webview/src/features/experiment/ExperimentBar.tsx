@@ -5,7 +5,9 @@ import type {
   DesktopStationSummary,
 } from "../../../../../src/desktop/contract";
 import {
+  availableCorrectedStation,
   controlRetirement,
+  CORRECTED_STATION_UNAVAILABLE_REASON,
   RETIRED_CONTROL_REASON,
   useDesktopState,
   useDesktopStore,
@@ -454,10 +456,16 @@ function NewExperimentDialog({
   const stationChoices = preferredExperimentStations(stations);
   const preferredStation = stations.find((station) => station.stationId === preferredStationId);
   const defaultReadyStation = newestReadyStation(stationChoices.current);
+  // In the recovery flow the Station is the corrected one or nothing: never a
+  // silent fallback to another Station behind the locked selector.
+  const correctedStation = startControl ? availableCorrectedStation(stations, preferredStationId) : null;
+  const correctedStationMissing = startControl && !correctedStation;
   const [name, setName] = useState(suggestedName ?? "");
   const [notebook, setNotebook] = useState("experiment.ipynb");
   const [stationId, setStationId] = useState(
-    preferredStation?.stationId ?? defaultReadyStation?.stationId ?? "",
+    startControl
+      ? correctedStation?.stationId ?? ""
+      : preferredStation?.stationId ?? defaultReadyStation?.stationId ?? "",
   );
   const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
   const [confirmSafetyProvider, setConfirmSafetyProvider] = useState(false);
@@ -481,6 +489,7 @@ function NewExperimentDialog({
         onKeyDown={modal.onKeyDown}
         onSubmit={async (event) => {
           event.preventDefault();
+          if (correctedStationMissing) return;
           if (!name.trim() || !stationId) {
             setError(!name.trim() ? "Name the Experiment." : "Choose a Station.");
             return;
@@ -507,6 +516,11 @@ function NewExperimentDialog({
           <p className="qdb-panel-note" data-testid="exp-create-corrected-note">
             The failed Experiment keeps its history and is not resumed. This new Experiment uses the corrected Station
             chosen in the safety recovery and starts its control Session when you confirm.
+          </p>
+        )}
+        {correctedStationMissing && (
+          <p className="qdb-error-text" role="alert" data-testid="exp-create-corrected-missing">
+            {CORRECTED_STATION_UNAVAILABLE_REASON}
           </p>
         )}
         <label className="qdb-field">
@@ -624,7 +638,7 @@ function NewExperimentDialog({
           <button
             className="qdb-button qdb-button--primary"
             type="submit"
-            disabled={!stationId || (requiresSafetyAuthorization && (
+            disabled={!stationId || correctedStationMissing || (requiresSafetyAuthorization && (
               !confirmSafetyProvider || manualSafetyEvidence.trim().length === 0
             ))}
             data-testid="exp-create-submit"

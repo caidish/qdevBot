@@ -60,6 +60,19 @@ export function controlRetirement(
   return safety?.retiredControlExperiments?.find((entry) => entry.experimentId === experimentId) ?? null;
 }
 
+/** S12: shown when the corrected Station of a recovery is no longer usable for a new Experiment. */
+export const CORRECTED_STATION_UNAVAILABLE_REASON =
+  "The corrected Station chosen in the safety recovery is no longer available in the Station Library (removed, deleted, or archived). Restore it in the Station Library to continue with it, or create a new Experiment and choose a Station yourself.";
+
+/** The corrected recovery Station if it is still in the Station Library and usable for a new Experiment. */
+export function availableCorrectedStation(
+  stations: DesktopStationSummary[],
+  stationId: string | null | undefined,
+): DesktopStationSummary | null {
+  const station = stationId ? stations.find((candidate) => candidate.stationId === stationId) : undefined;
+  return station && !station.archivedAt && !station.deletedAt ? station : null;
+}
+
 /** Safety events carry no retirement list; keep the last authoritative one. */
 function retainedControlRetirements(
   safety: DesktopSafetyState | null,
@@ -2597,6 +2610,10 @@ export class DesktopStore {
   openCorrectedStationExperiment = (experimentId: string): void => {
     const retirement = controlRetirement(this.state.safety, experimentId);
     if (!retirement || !this.state.project) return;
+    if (!availableCorrectedStation(this.state.stations, retirement.recoveryStationId)) {
+      this.pushToast("warning", "Corrected Station unavailable", CORRECTED_STATION_UNAVAILABLE_REASON);
+      return;
+    }
     const old = this.state.project.experiments.find((candidate) => candidate.experimentId === experimentId);
     this.set({
       screen: "workspace",
