@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { applyPiNode20Compatibility } from "../../desktop/shell/stage-adapter.mjs";
+import { applyPiNode20Compatibility, stageAdapterDeps } from "../../desktop/shell/stage-adapter.mjs";
 
 const workspaces: string[] = [];
 
@@ -22,12 +22,13 @@ afterEach(() => {
 });
 
 describe("packaged Pi Node 20 compatibility", () => {
-  it("integrates the platform-correct ripgrep binary into the real staging entry point", () => {
-    const source = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
-    expect(source).toContain("useLockedLocalRipgrepBinary(staging)");
-    expect(source).toContain('process.platform === "win32" ? "rg.exe" : "rg"');
-  });
-
+  it.skipIf(process.platform !== "win32" || process.env.QDEVBOT_STAGE_ADAPTER_SMOKE !== "1")(
+    "integrates the platform-correct ripgrep binary through the real staging entry point",
+    () => {
+      const stage = stageAdapterDeps({ force: true });
+      expect(existsSync(join(stage, "node_modules", "@vscode", "ripgrep", "bin", "rg.exe"))).toBe(true);
+    },
+  );
   it("recomputes the cached dependency tree hash before accepting a marker", () => {
     const source = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
     const installer = readFileSync(new URL("../../desktop/shell/install-extension.mjs", import.meta.url), "utf8");

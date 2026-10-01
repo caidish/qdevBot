@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sandbox-host.mjs";
 import { sha256File } from "../../desktop/shell/integrity.mjs";
 import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
+import { buildCodeOssTasks } from "../../desktop/shell/package-macos.mjs";
 import {
   windowsAccessibilitySnapshot,
   windowsCurrentUserSid,
@@ -97,10 +98,9 @@ describe("Windows packaged release evidence helpers", () => {
   });
 
   it("derives Windows build paths from the target platform instead of hardcoded darwin names", () => {
-    const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
-    expect(packager).not.toContain("vscode-darwin-");
-    expect(packager).not.toContain(".VSCode-darwin-");
-    expect(packager).toContain("vscode-${targetPlatform}-${requestedArch}-min-ci");
+    const tasks = buildCodeOssTasks("win32", "x64");
+    expect(tasks).toContain("vscode-win32-x64-min-ci");
+    expect(tasks.some((task) => task.includes("darwin"))).toBe(false);
   });
 
   it("does not let ambient npm_execpath override the pinned Windows npm CLI", () => {

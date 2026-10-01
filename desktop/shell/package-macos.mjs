@@ -394,6 +394,17 @@ function manifestRelativePath(from, to) {
   return relative(from, to).split(sep).join("/");
 }
 
+export function buildCodeOssTasks(targetPlatform, requestedArch) {
+  return [
+    "compile-build-pr",
+    "compile-extensions-build-pr",
+    "compile-extension-media-build",
+    "minify-vscode",
+    `vscode-${targetPlatform}-${requestedArch}-min-ci`,
+    "compile-client",
+  ];
+}
+
 function packageDesktopUnlocked(options, targetPlatform) {
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
@@ -509,14 +520,7 @@ function packageDesktopUnlocked(options, targetPlatform) {
     // packager owns this directory's lifetime, so it removes it here.
     rmSync(installedExtensionPath(prepared.tree), { recursive: true, force: true });
     const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
-    const tasks = [
-      "compile-build-pr",
-      "compile-extensions-build-pr",
-      "compile-extension-media-build",
-      "minify-vscode",
-      `vscode-${targetPlatform}-${requestedArch}-min-ci`,
-      "compile-client",
-    ];
+    const tasks = buildCodeOssTasks(targetPlatform, requestedArch);
     (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
   }
 
