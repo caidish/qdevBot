@@ -3081,7 +3081,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const prefix = realpathSync(result.prefix);
     const validatedRoot = this.validatedEnvironmentRoots.get(interpreter);
     if (validatedRoot !== undefined && validatedRoot !== prefix) {
-      throw new Error("Managed Desktop Python environment root changed after validation.");
+      throw new Error("Managed Desktop Python environment root changed after validation. Close and reopen the Project.");
     }
     const paths = (result.paths as string[]).map((path) => realpathSync(path));
     if (paths.some((path) => {

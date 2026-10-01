@@ -114,7 +114,9 @@ describe("per-interpreter kernel runtime probe", () => {
     unlinkSync(activation);
     symlinkSync(join(root, "release-b"), activation, linkType);
 
-    expect(() => driver.getKernelRuntime(python)).toThrow(/environment root changed after validation/);
+    expect(() => driver.getKernelRuntime(python)).toThrow(
+      "Managed Desktop Python environment root changed after validation. Close and reopen the Project.",
+    );
     expect(probeCount(ledgerPath)).toBe(2);
   });
 });
