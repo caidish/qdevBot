@@ -6,7 +6,7 @@
   "sourceHashes": {
     "src/tui/commands.ts": "3187377c21269b2a12722ff693781ca55bbb3af6b4e43c7b14a4067c66525e89",
     "src/tui/mode-commands.ts": "1ed1c6e42a5ced5b03bb0aeac7bd9d2071dcd9e77ed7b300ace4ada3ddc47536",
-    "src/desktop/harness-commands.ts": "8dfb35522a868ca734122cfc027eff884879ee0a2310e87c99bc2bdbbe917a30"
+    "src/desktop/harness-commands.ts": "562e7527df237f30d834a69706d0ac303470cd9ee337b750f4d3fcda894129d2"
   },
   "commands": [
     {
