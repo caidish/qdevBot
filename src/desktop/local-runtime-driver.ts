@@ -3644,8 +3644,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       rmSync(observabilityPath, { force: true });
       rmSync(consentPath, { force: true });
       kernelName = `qdevbot-control-${stationSnapshotId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}`;
-      // TODO(ledger:S04): Windows side kept pending PM ruling. Desktop side: probed the frozen controlPythonPath via getKernelRuntime(controlPythonPath, deps), dropped the snapshot re-read and environment-root check, and passed controlRuntime.importPaths / controlRuntime.environmentRoot to writeKernelSpec.
-      const controlRuntime = this.getKernelRuntime(this.pythonPath, [
+      // The interpreter, its import paths and its environment root all come from
+      // the Python the frozen Station resolved to, never from the currently
+      // selected one. Re-read the snapshot after the probe: the probe can take
+      // seconds, and the launch must still describe the Station that was frozen.
+      const controlRuntime = this.getKernelRuntime(controlPythonPath, [
         ...(snapshot.driverExecutionAuthorization?.authority.drivers ?? []).flatMap((driver) => driver.dependencies),
         ...(snapshot.driverExecutionAuthorization?.authority.packageDrivers ?? []).flatMap((driver) => driver.dependencies),
       ]);
