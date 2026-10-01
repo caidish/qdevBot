@@ -3019,10 +3019,9 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       encoding: "utf8",
       timeout: 5_000,
       env: {
-        // TODO(ledger:P03): Windows side kept pending PM ruling. Desktop side: probe environment with HOME only and a POSIX PATH built from dirname(pythonPath) plus /usr/bin:/bin:/usr/sbin:/sbin.
         ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),
         HOME: process.env.HOME ?? process.env.USERPROFILE,
-        PATH: isolatedExecutablePath(this.pythonPath),
+        PATH: isolatedExecutablePath(pythonPath),
       },
     });
     const result = JSON.parse(output.trim()) as {
