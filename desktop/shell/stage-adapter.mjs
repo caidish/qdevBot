@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Tree, shellCacheDir } from "./integrity.mjs";
@@ -29,6 +29,23 @@ export function excludeAdapterDependency(path) {
 
 export function adapterDependenciesSha256(stageDir) {
   return sha256Tree(join(stageDir, "node_modules"), { exclude: excludeAdapterDependency });
+}
+
+export function useLockedLocalRipgrepBinary(stageDir, {
+  platform = process.platform,
+  repoRoot = REPO_ROOT,
+} = {}) {
+  const sourceRoot = join(repoRoot, "node_modules", "@vscode", "ripgrep");
+  const targetRoot = join(stageDir, "node_modules", "@vscode", "ripgrep");
+  const sourcePackage = JSON.parse(readFileSync(join(sourceRoot, "package.json"), "utf8"));
+  const targetPackage = JSON.parse(readFileSync(join(targetRoot, "package.json"), "utf8"));
+  const binaryName = platform === "win32" ? "rg.exe" : "rg";
+  const sourceBinary = join(sourceRoot, "bin", binaryName);
+  if (sourcePackage.version !== targetPackage.version || !existsSync(sourceBinary)) {
+    throw new Error("The local ripgrep binary does not match the locked adapter dependency.");
+  }
+  mkdirSync(join(targetRoot, "bin"), { recursive: true });
+  cpSync(sourceBinary, join(targetRoot, "bin", binaryName));
 }
 
 function nativeVariant(platform, arch) {
@@ -204,6 +221,7 @@ export function stageAdapterDeps({
     cwd: stageDir,
     stdio: "inherit",
   });
+  useLockedLocalRipgrepBinary(stageDir);
   execFileSync(npm, [...npmPrefix, "rebuild", "better-sqlite3", "--loglevel=error"], {
     cwd: stageDir,
     env: {
