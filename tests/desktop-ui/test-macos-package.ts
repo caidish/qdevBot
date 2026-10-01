@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { __testUtils, packageMacOS } from "../../desktop/shell/package-macos.mjs";
-import { preparedSourceSha256 } from "../../desktop/shell/integrity.mjs";
+import { preparedSourceSha256, sha256Tree } from "../../desktop/shell/integrity.mjs";
+import { beginReplacement } from "../../desktop/shell/directory-transaction.mjs";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 import { fileURLToPath } from "node:url";
 import { symlinksAllowed } from "../desktop/posix-support.js";
@@ -190,6 +192,171 @@ function fixture() {
   };
 }
 
+/** What the Code OSS build leaves at its fixed output path, reduced to what packaging checks. */
+function fixtureBuild({ environment, outputDirectory, tree }: { environment: NodeJS.ProcessEnv; outputDirectory: string; tree: string }) {
+  const app = join(outputDirectory, "QDevBot Desktop.app");
+  const appRoot = join(app, "Contents", "Resources", "app");
+  mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+  writeFileSync(join(app, "Contents", "MacOS", "Electron"), "binary");
+  write(join(appRoot, "product.json"), JSON.stringify({
+    applicationName: "qdevbot-desktop",
+    commit: environment.BUILD_SOURCEVERSION,
+  }));
+  write(
+    join(appRoot, "out", "main.js"),
+    [
+      "const message = `QDevBot Desktop does not permit extension injection or mutation: ${argument}`;",
+      "args[\"disable-extensions\"]=!0;",
+      "'qdevbot-extension-mutation-policy: install/uninstall disabled';",
+      "'QDevBot supervisor socket is unavailable.';",
+      "'Unknown QDevBot safety dispatch.';",
+      "'QDevBot: approval needed';",
+      "'QDevBot Desktop needs recovery';",
+      "'Recovery never replays a notebook cell, measurement, or hardware action.';",
+    ].join("\n"),
+  );
+  write(
+    join(appRoot, "out", "vs/workbench/workbench.desktop.main.js"),
+    "'QDevBot Desktop supervisor attachment has not started.';\n",
+  );
+  write(join(appRoot, "out", "nls.keys.json"), JSON.stringify([
+    ["vs/platform/windows/electron-main/windowImpl", [
+      "qdevbotRetry", "qdevbotDiagnostics", "qdevbotQuit", "qdevbotRecoveryTitle",
+      "qdevbotRecoveryMessage", "qdevbotRecoveryDetail", "qdevbotRetryAfterDiagnostics",
+      "qdevbotQuitAfterDiagnostics", "qdevbotDiagnosticsTitle", "qdevbotDiagnosticsMessage",
+      "qdevbotDiagnosticsDetail",
+    ]],
+  ]));
+  write(join(appRoot, "out", "nls.messages.json"), JSON.stringify([
+    "QDevBot Desktop needs recovery",
+    "Recovery never replays a notebook cell, measurement, or hardware action.",
+  ]));
+  cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
+  for (const extra of ["theme-defaults", "theme-seti", "github-authentication"]) {
+    const identity = extra === "theme-seti"
+      ? { publisher: "vscode", name: "vscode-theme-seti" }
+      : { publisher: "vscode", name: extra };
+    write(join(appRoot, "extensions", extra, "package.json"), JSON.stringify(identity));
+  }
+}
+
+function fixtureSign(appPath: string): void {
+  write(join(appPath, "Contents", "_CodeSignature", "fixture-signature"), "signed\n");
+}
+
+/** The published pair: every App byte (relative tree hash) and the manifest bytes. */
+function publishedPair(cacheDir: string) {
+  return {
+    app: sha256Tree(join(cacheDir, "VSCode-darwin-arm64")),
+    manifest: readFileSync(join(cacheDir, "PACKAGE-macos-arm64.json"), "utf8"),
+  };
+}
+
+function transientEntries(cacheDir: string): string[] {
+  return readdirSync(cacheDir).filter((name) => name.startsWith(".VSCode-") || name.startsWith(".PACKAGE-") || name.includes(".refresh-"));
+}
+
+/** Make the next rename onto `destination` fail, or let it land and then tear the promoted App. */
+function interceptRenameOnto(destination: string, effect: "fail" | "tear"): () => boolean {
+  const realRename = fs.renameSync;
+  let fired = false;
+  vi.spyOn(fs, "renameSync").mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
+    if (!fired && resolve(String(to)) === resolve(destination)) {
+      fired = true;
+      if (effect === "fail") throw Object.assign(new Error(`simulated rename failure onto ${String(to)}`), { code: "EIO" });
+      realRename(from, to);
+      writeFileSync(join(String(to), "QDevBot Desktop.app", "torn.txt"), "torn\n");
+      return;
+    }
+    realRename(from, to);
+  });
+  syncBuiltinESMExports();
+  return () => fired;
+}
+
+describe("SHELL: macOS package output is replaced as one transaction with its manifest", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    syncBuiltinESMExports();
+  });
+
+  function packagedFixture() {
+    const item = fixture();
+    write(join(item.tree, "extensions", "theme-defaults", "node_modules", "nested-dependency", "index.js"), "module.exports = {};\n");
+    packageMacOS({ ...item, platform: "darwin", hostArch: "arm64", runBuild: fixtureBuild, signApplication: fixtureSign });
+    write(join(item.installOptions.webviewDist, "assets", "index.js"), "export const refreshed = true;\n");
+    return item;
+  }
+
+  for (const reuseBuiltHost of [false, true]) {
+    const mode = reuseBuiltHost ? "reuse" : "rebuild";
+    const failures: Array<[string, (item: ReturnType<typeof fixture>) => { options: Record<string, unknown>; fired?: () => boolean }]> = [
+      ["the signer fails after the new App is assembled", () => ({
+        options: { signApplication: () => { throw new Error("simulated signing failure"); } },
+      })],
+      ["the App promotion rename fails", (item) => ({
+        options: {},
+        fired: interceptRenameOnto(join(item.cacheDir, "VSCode-darwin-arm64"), "fail"),
+      })],
+      ["the manifest publication fails", (item) => ({
+        options: {},
+        fired: interceptRenameOnto(join(item.cacheDir, "PACKAGE-macos-arm64.json"), "fail"),
+      })],
+      ["the promoted App no longer matches its new manifest", (item) => ({
+        options: {},
+        fired: interceptRenameOnto(join(item.cacheDir, "VSCode-darwin-arm64"), "tear"),
+      })],
+    ];
+    for (const [label, inject] of failures) {
+      it(`${mode}: keeps the previous App and manifest byte for byte when ${label}`, () => {
+        const item = packagedFixture();
+        const before = publishedPair(item.cacheDir);
+        const injected = inject(item);
+        expect(() => packageMacOS({
+          ...item,
+          platform: "darwin",
+          hostArch: "arm64",
+          reuseBuiltHost,
+          runBuild: fixtureBuild,
+          signApplication: fixtureSign,
+          ...injected.options,
+        })).toThrow();
+        vi.restoreAllMocks();
+        syncBuiltinESMExports();
+        if (injected.fired) expect(injected.fired(), "the injected failure point was reached").toBe(true);
+        expect(publishedPair(item.cacheDir)).toEqual(before);
+        expect(transientEntries(item.cacheDir)).toEqual([]);
+      });
+    }
+  }
+
+  it("restores the previous App and manifest after a crash in the middle of the swap", () => {
+    const item = packagedFixture();
+    const before = publishedPair(item.cacheDir);
+    const replacement = beginReplacement(
+      __testUtils.packageJournalPath(item.cacheDir, "darwin", "arm64"),
+      [join(item.cacheDir, "VSCode-darwin-arm64"), join(item.cacheDir, "PACKAGE-macos-arm64.json")],
+    );
+    write(join(replacement.entries[0].candidate, "QDevBot Desktop.app", "half.txt"), "half-built\n");
+    writeFileSync(replacement.entries[1].candidate, "{}\n");
+    const steps = replacement.commitSteps(() => {});
+    for (const step of steps.slice(0, 3)) step.run(); // both backed up, half-built App promoted; crash.
+
+    // The next package run recovers before anything else; a failing signer
+    // then leaves whatever recovery produced untouched.
+    expect(() => packageMacOS({
+      ...item,
+      platform: "darwin",
+      hostArch: "arm64",
+      reuseBuiltHost: true,
+      runBuild: fixtureBuild,
+      signApplication: () => { throw new Error("stop after recovery"); },
+    })).toThrow(/stop after recovery/);
+    expect(publishedPair(item.cacheDir)).toEqual(before);
+    expect(transientEntries(item.cacheDir)).toEqual([]);
+  });
+});
+
 describe("SHELL: controlled macOS package pipeline", () => {
   it("refuses a concurrent prepare/package owner before touching App output", () => {
     const item = fixture();
@@ -272,60 +439,16 @@ describe("SHELL: controlled macOS package pipeline", () => {
     write(join(item.tree, "extensions", "theme-defaults", "node_modules", "nested-dependency", "index.js"), "module.exports = {};\n");
     let observedEnvironment: NodeJS.ProcessEnv | undefined;
     let observedTasks: string[] | undefined;
-    let signedApp: string | undefined;
     const result = packageMacOS({
       ...item,
       platform: "darwin",
       hostArch: "arm64",
-      runBuild: ({ environment, outputDirectory, tasks, tree }) => {
-        observedEnvironment = environment;
-        observedTasks = tasks;
-        const app = join(outputDirectory, "QDevBot Desktop.app");
-        const appRoot = join(app, "Contents", "Resources", "app");
-        mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
-        writeFileSync(join(app, "Contents", "MacOS", "Electron"), "binary");
-        write(join(appRoot, "product.json"), JSON.stringify({
-          applicationName: "qdevbot-desktop",
-          commit: environment.BUILD_SOURCEVERSION,
-        }));
-        write(
-          join(appRoot, "out", "main.js"),
-          [
-            "const message = `QDevBot Desktop does not permit extension injection or mutation: ${argument}`;",
-            "args[\"disable-extensions\"]=!0;",
-            "'qdevbot-extension-mutation-policy: install/uninstall disabled';",
-            "'QDevBot supervisor socket is unavailable.';",
-            "'Unknown QDevBot safety dispatch.';",
-            "'QDevBot: approval needed';",
-            "'QDevBot Desktop needs recovery';",
-            "'Recovery never replays a notebook cell, measurement, or hardware action.';",
-          ].join("\n"),
-        );
-        write(
-          join(appRoot, "out", "vs/workbench/workbench.desktop.main.js"),
-          "'QDevBot Desktop supervisor attachment has not started.';\n",
-        );
-        write(join(appRoot, "out", "nls.keys.json"), JSON.stringify([
-          ["vs/platform/windows/electron-main/windowImpl", [
-            "qdevbotRetry", "qdevbotDiagnostics", "qdevbotQuit", "qdevbotRecoveryTitle",
-            "qdevbotRecoveryMessage", "qdevbotRecoveryDetail", "qdevbotRetryAfterDiagnostics",
-            "qdevbotQuitAfterDiagnostics", "qdevbotDiagnosticsTitle", "qdevbotDiagnosticsMessage",
-            "qdevbotDiagnosticsDetail",
-          ]],
-        ]));
-        write(join(appRoot, "out", "nls.messages.json"), JSON.stringify([
-          "QDevBot Desktop needs recovery",
-          "Recovery never replays a notebook cell, measurement, or hardware action.",
-        ]));
-        cpSync(join(tree, "extensions"), join(appRoot, "extensions"), { recursive: true });
-        for (const extra of ["theme-defaults", "theme-seti", "github-authentication"]) {
-          const identity = extra === "theme-seti"
-            ? { publisher: "vscode", name: "vscode-theme-seti" }
-            : { publisher: "vscode", name: extra };
-          write(join(appRoot, "extensions", extra, "package.json"), JSON.stringify(identity));
-        }
+      runBuild: (build) => {
+        observedEnvironment = build.environment;
+        observedTasks = build.tasks;
+        fixtureBuild(build);
       },
-      signApplication: (appPath) => { signedApp = appPath; },
+      signApplication: fixtureSign,
     });
 
     expect(observedEnvironment?.BUILD_SOURCEVERSION).toBe(item.commit);
@@ -337,7 +460,8 @@ describe("SHELL: controlled macOS package pipeline", () => {
       "vscode-darwin-arm64-min-ci",
       "compile-client",
     ]);
-    expect(signedApp).toBe(result.appPath);
+    // The bytes the signer produced are the bytes that were published.
+    expect(readFileSync(join(result.appPath, "Contents", "_CodeSignature", "fixture-signature"), "utf8")).toBe("signed\n");
     expect(result.manifest.codeOssCommit).toBe(item.commit);
     expect(result.manifest.qdevbotCommit).toBe(item.qdevbotSourceEvidence.commit);
     expect(result.manifest.qdevbotTree).toBe(item.qdevbotSourceEvidence.tree);

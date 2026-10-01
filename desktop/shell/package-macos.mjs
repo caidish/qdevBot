@@ -3,15 +3,18 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   cpSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -29,6 +32,8 @@ import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
 import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
 import { acquireDesktopBuildLock } from "./build-lock.mjs";
+import { beginReplacement, recoverReplacement, rename } from "./directory-transaction.mjs";
+import { recoverPreparedCache } from "./prepare.mjs";
 import {
   authenticodeIsConfigured,
   preflightWindowsAuthenticode,
@@ -331,14 +336,41 @@ function signMacOSApplication(appPath) {
   });
 }
 
-function atomicJson(path, value) {
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp-${randomUUID()}`;
+function writeDurableJson(path, value) {
+  const descriptor = openSync(path, "w", 0o644);
   try {
-    writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-    renameSync(temporary, path);
+    writeFileSync(descriptor, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    fsyncSync(descriptor);
   } finally {
-    rmSync(temporary, { force: true });
+    closeSync(descriptor);
+  }
+}
+
+/** Where a package lands: the app directory, its manifest, and their shared journal. */
+function packageOutputPaths(cacheDir, targetPlatform, arch) {
+  const slug = targetPlatform === "darwin" ? "macos" : "windows";
+  return {
+    outputDirectory: join(cacheDir, `VSCode-${targetPlatform}-${arch}`),
+    manifestPath: join(cacheDir, `PACKAGE-${slug}-${arch}.json`),
+    journalPath: join(cacheDir, `.PACKAGE-${slug}-${arch}.transaction.json`),
+  };
+}
+
+function packageJournalPath(cacheDir, targetPlatform, arch) {
+  return packageOutputPaths(cacheDir, targetPlatform, arch).journalPath;
+}
+
+/** A usable package: the manifest names an app inside the output directory whose bytes hash to it. */
+function validatePackagedOutput(cacheDir, targetPlatform, arch) {
+  const { outputDirectory, manifestPath } = packageOutputPaths(cacheDir, targetPlatform, arch);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const appPath = typeof manifest?.appDirectory === "string" ? resolve(cacheDir, manifest.appDirectory) : null;
+  const relation = appPath === null ? ".." : relative(outputDirectory, appPath);
+  if (relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation)) {
+    throw new Error(`Package manifest does not describe its output directory: ${manifestPath}`);
+  }
+  if (!existsSync(appPath) || sha256Tree(appPath) !== manifest.appSha256) {
+    throw new Error(`Packaged app bytes do not match ${manifestPath}.`);
   }
 }
 
@@ -420,6 +452,14 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
   }
 
   const targetSlug = targetPlatform === "darwin" ? "macos" : "windows";
+  // Finish or roll back anything a crashed prepare or package left behind
+  // before reading the prepared tree or the previous package.
+  const lockedCacheDir = shellCacheDir(options.repoRoot ?? REPO_ROOT, options.cacheDir);
+  recoverPreparedCache(lockedCacheDir);
+  recoverReplacement(
+    packageJournalPath(lockedCacheDir, targetPlatform, requestedArch),
+    () => validatePackagedOutput(lockedCacheDir, targetPlatform, requestedArch),
+  );
   const authenticodeEnvironment = options.authenticodeEnvironment ?? process.env;
   let requireAuthenticode = false;
   let configuredAuthenticode = false;
@@ -493,29 +533,33 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
   };
   const sourceInputs = computeInstallSourceInputs(installOptions);
 
-  const outputDirectory = join(prepared.cacheDir, `VSCode-${targetPlatform}-${requestedArch}`);
+  const { outputDirectory, manifestPath, journalPath } = packageOutputPaths(prepared.cacheDir, targetPlatform, requestedArch);
   if (!within(prepared.cacheDir, outputDirectory)) throw new Error("Refusing to clean an uncontrolled package output path.");
-  const workingOutputDirectory = options.reuseBuiltHost
-    ? `${outputDirectory}.refresh-${randomUUID()}`
-    : outputDirectory;
-  const appPath = targetPlatform === "darwin"
-    ? join(workingOutputDirectory, `${prepared.product.nameLong}.app`)
-    : workingOutputDirectory;
   const finalAppPath = targetPlatform === "darwin"
     ? join(outputDirectory, `${prepared.product.nameLong}.app`)
     : outputDirectory;
-  const manifestPath = join(prepared.cacheDir, `PACKAGE-${targetSlug}-${requestedArch}.json`);
-  const previousOutputDirectory = join(prepared.cacheDir, `.VSCode-${targetSlug}-${requestedArch}.previous-${randomUUID()}`);
-  const hadPreviousOutput = !options.reuseBuiltHost && existsSync(outputDirectory);
-  if (hadPreviousOutput) renameSync(outputDirectory, previousOutputDirectory);
-  let packageCompleted = false;
-  try {
   if (options.reuseBuiltHost) {
     if (!existsSync(finalAppPath)) throw new Error(`Reusable packaged host is missing: ${finalAppPath}`);
     verifyReusableBuiltHost({ appPath: finalAppPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
+  }
+  // The app and its manifest are one transaction: the new pair is assembled
+  // beside the old one and swapped in only after it validates; any failure
+  // or crash restores the previous app and manifest together.
+  const replacement = beginReplacement(journalPath, [outputDirectory, manifestPath]);
+  const [appEntry, manifestEntry] = replacement.entries;
+  const workingOutputDirectory = appEntry.candidate;
+  const appPath = targetPlatform === "darwin"
+    ? join(workingOutputDirectory, `${prepared.product.nameLong}.app`)
+    : workingOutputDirectory;
+  let packageCompleted = false;
+  try {
+  if (options.reuseBuiltHost) {
     cpSync(outputDirectory, workingOutputDirectory, { recursive: true, verbatimSymlinks: true });
   } else {
-    rmSync(outputDirectory, { recursive: true, force: true });
+    // The Code - OSS build writes to the fixed output path, so the previous
+    // output is parked in its backup first and the result is moved into the
+    // candidate slot afterwards.
+    replacement.park(0);
     // A previous package leaves the staged extension behind in the prepared
     // tree, and `prepare` will not clear it while the patch queue is unchanged.
     // The staging below therefore only orders things correctly the first time:
@@ -525,6 +569,8 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
     const environment = { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit };
     const tasks = buildCodeOssTasks(targetPlatform, requestedArch);
     (options.runBuild ?? defaultBuild)({ environment, outputDirectory, tree: prepared.tree, tasks, gulpPath });
+    if (!existsSync(outputDirectory)) throw new Error(`Code - OSS build did not produce its output directory: ${outputDirectory}`);
+    rename(outputDirectory, workingOutputDirectory);
   }
 
   // Stage the QDevBot extension only after Code - OSS has been built. It lands
@@ -648,22 +694,12 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
       "Clean-machine launch has not been attested by this build step.",
     ],
   };
-  if (options.reuseBuiltHost) {
-    rmSync(outputDirectory, { recursive: true, force: true });
-    renameSync(workingOutputDirectory, outputDirectory);
-    manifest.appSha256 = sha256Tree(finalAppPath);
-  }
-  atomicJson(manifestPath, manifest);
+  writeDurableJson(manifestEntry.candidate, manifest);
+  replacement.commit(() => validatePackagedOutput(prepared.cacheDir, targetPlatform, requestedArch));
   packageCompleted = true;
   return { appPath: finalAppPath, manifestPath, manifest };
-  } catch (error) {
-    rmSync(options.reuseBuiltHost ? workingOutputDirectory : outputDirectory, { recursive: true, force: true });
-    if (hadPreviousOutput && existsSync(previousOutputDirectory)) renameSync(previousOutputDirectory, outputDirectory);
-    throw error;
   } finally {
-    if (packageCompleted && hadPreviousOutput && existsSync(previousOutputDirectory)) {
-      rmSync(previousOutputDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
+    if (!packageCompleted) replacement.abort();
   }
 }
 
@@ -689,7 +725,7 @@ export function packageWindows(options = {}) {
   }
 }
 
-export const __testUtils = { ensurePreparedDependencies, resolveManagedRuntimeBundlePath };
+export const __testUtils = { ensurePreparedDependencies, packageJournalPath, resolveManagedRuntimeBundlePath };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   try {

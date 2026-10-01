@@ -61,7 +61,7 @@ function present(path) {
 }
 
 /** Windows refuses a directory rename while a scanner briefly holds a handle inside it. */
-function rename(from, to) {
+export function rename(from, to) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       renameSync(from, to);
