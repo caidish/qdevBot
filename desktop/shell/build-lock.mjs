@@ -75,8 +75,14 @@ export function acquireDesktopBuildLock(cacheDir, operation) {
       return {
         release() {
           if (!existsSync(lockPath)) return;
-          const current = readLock(lockPath);
-          if (current.value.nonce === nonce && sameFile(current.stat, ownedStat)) unlinkSync(lockPath);
+          try {
+            const current = readLock(lockPath);
+            if (current.value.nonce === nonce && sameFile(current.stat, ownedStat)) {
+              try { unlinkSync(lockPath); } catch (error) { if (error?.code !== "ENOENT") throw error; }
+            }
+          } catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+          }
         },
       };
     } catch (error) {
@@ -91,15 +97,32 @@ export function acquireDesktopBuildLock(cacheDir, operation) {
         throw error;
       }
 
-      const existing = readLock(lockPath);
+      let existing;
+      try {
+        existing = readLock(lockPath);
+      } catch (readError) {
+        if (readError?.code === "ENOENT") continue;
+        throw readError;
+      }
       if (processIsAlive(existing.value.pid)) {
         throw new Error(`Desktop build is already running (PID ${existing.value.pid}).`);
       }
-      const current = lstatSync(lockPath);
+      let current;
+      try {
+        current = lstatSync(lockPath);
+      } catch (statError) {
+        if (statError?.code === "ENOENT") continue;
+        throw statError;
+      }
       if (!sameFile(existing.stat, current)) {
         throw new Error(`Desktop build lock changed while being recovered: ${lockPath}`);
       }
-      unlinkSync(lockPath);
+      try {
+        unlinkSync(lockPath);
+      } catch (unlinkError) {
+        if (unlinkError?.code === "ENOENT") continue;
+        throw unlinkError;
+      }
     }
   }
 }
