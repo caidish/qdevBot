@@ -18,7 +18,7 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Entries, sha256File, sha256Text, sha256Tree, shellCacheDir, treeEntries } from "./integrity.mjs";
-import { excludeAdapterDependency, stageAdapterDeps } from "./stage-adapter.mjs";
+import { excludeAdapterDependency, stageAdapterDeps, STAGE_SCHEMA_VERSION } from "./stage-adapter.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -75,7 +75,7 @@ function adapterDependenciesSha256(nodeModules, packageLockSha256, cachedSha256)
     try {
       const marker = JSON.parse(readFileSync(markerPath, "utf8"));
       if (
-        marker.schemaVersion === 5
+        marker.schemaVersion === STAGE_SCHEMA_VERSION
         && marker.platform === process.platform
         && marker.arch === process.arch
         && marker.packageLockSha256 === packageLockSha256

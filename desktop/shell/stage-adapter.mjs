@@ -4,9 +4,9 @@
  * package-lock.json changes (marker hash), keeping everyday prepares cheap.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Tree, shellCacheDir } from "./integrity.mjs";
@@ -17,7 +17,7 @@ const STAGE_DIR = join(shellCacheDir(REPO_ROOT), "adapter-stage");
 const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
 const UPSTREAM = JSON.parse(readFileSync(join(HERE, "UPSTREAM.json"), "utf8"));
 const PINNED_ELECTRON = UPSTREAM.electron;
-const STAGE_SCHEMA_VERSION = 5;
+export const STAGE_SCHEMA_VERSION = 6;
 const PI_CODING_AGENT_VERSION = "0.84.4";
 const PI_NODE20_PATCH_VERSION = 1;
 
@@ -26,7 +26,8 @@ function lockHash() {
 }
 
 export function excludeAdapterDependency(path) {
-  return path.endsWith(".map") || path.split("/").includes(".bin");
+  const normalized = path.replaceAll("\\", "/");
+  return normalized.endsWith(".map") || normalized.split("/").includes(".bin") || normalized.split("/").at(-1) === ".DS_Store";
 }
 
 export function adapterDependenciesSha256(stageDir) {
@@ -137,7 +138,6 @@ export function verifyAdapterNativeRuntime(stageDir, executable) {
   });
 }
 
-// TODO(ledger:S11): Desktop helpers kept unused until S11 is ruled.
 function useElectronCompatibleUndici(stageDir) {
   const compatiblePackage = join(stageDir, "node_modules", "undici", "package.json");
   const nestedUndici = join(stageDir, "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "undici");
@@ -207,7 +207,6 @@ export function stageAdapterDeps({
   stageDir = STAGE_DIR,
   electronExecutable = resolveAdapterElectron({ cacheDir }),
 } = {}) {
-  // TODO(ledger:S11): Windows-side staging flow kept pending PM ruling. Desktop side: atomic temporary staging with Electron-compatible undici and Pi Node 20 patch.
   const hash = lockHash();
   const runtime = electronRuntime(electronExecutable);
   const markerPath = stageDir === STAGE_DIR ? MARKER_PATH : join(stageDir, ".stage-marker");
@@ -217,6 +216,8 @@ export function stageAdapterDeps({
     arch: process.arch,
     packageLockSha256: hash,
     runtime,
+    undici: "7.29.0",
+    piNode20Patch: PI_NODE20_PATCH_VERSION,
   };
   const nodeModules = join(stageDir, "node_modules");
   if (!force && existsSync(markerPath) && existsSync(nodeModules)) {
@@ -225,9 +226,12 @@ export function stageAdapterDeps({
       const sameInputs = previous.platform === baseMarker.platform
         && previous.arch === baseMarker.arch
         && previous.packageLockSha256 === baseMarker.packageLockSha256
-        && JSON.stringify(previous.runtime) === JSON.stringify(baseMarker.runtime);
+        && JSON.stringify(previous.runtime) === JSON.stringify(baseMarker.runtime)
+        && previous.undici === baseMarker.undici
+        && previous.piNode20Patch === baseMarker.piNode20Patch;
       if (sameInputs && previous.schemaVersion === STAGE_SCHEMA_VERSION && typeof previous.adapterDependenciesSha256 === "string") {
         verifyAdapterNativeRuntime(stageDir, electronExecutable);
+        verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
         console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
         return stageDir;
       }
@@ -235,23 +239,31 @@ export function stageAdapterDeps({
       // Rebuild below when the marker is missing, malformed, or stale.
     }
   }
-  rmSync(stageDir, { recursive: true, force: true });
-  mkdirSync(stageDir, { recursive: true });
+  const staging = join(dirname(stageDir), `.adapter-stage.staging-${randomUUID()}`);
+  const backup = join(dirname(stageDir), `.adapter-stage.backup-${randomUUID()}`);
+  let movedPrevious = false;
+  try {
+  mkdirSync(staging, { recursive: true });
   const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
   writeFileSync(
-    join(stageDir, "package.json"),
+    join(staging, "package.json"),
     JSON.stringify(
       {
         name: "qdevbot-adapter-bundle",
         version: rootPkg.version,
         private: true,
         type: "module",
-        dependencies: rootPkg.dependencies,
+        dependencies: { ...rootPkg.dependencies, undici: "7.29.0" },
       },
       null,
       2,
     ),
   );
+  const lock = JSON.parse(readFileSync(join(REPO_ROOT, "package-lock.json"), "utf8"));
+  lock.packages[""].dependencies.undici = "7.29.0";
+  delete lock.packages[""].devDependencies.undici;
+  delete lock.packages["node_modules/undici"].dev;
+  writeFileSync(join(staging, "package-lock.json"), `${JSON.stringify(lock, null, 2)}\n`, "utf8");
   const npmCli = process.platform === "win32"
     ? join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js")
     : process.env.npm_execpath;
@@ -266,30 +278,47 @@ export function stageAdapterDeps({
   }
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const npmPrefix = process.platform === "win32" ? [npmCli] : [];
-  execFileSync(npm, [...npmPrefix, "install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
-    cwd: stageDir,
+  execFileSync(npm, [...npmPrefix, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], {
+    cwd: staging,
     stdio: "inherit",
+    timeout: 5 * 60 * 1000,
   });
+  useLockedLocalRipgrepBinary(staging);
   execFileSync(npm, [...npmPrefix, "rebuild", "better-sqlite3", "--loglevel=error"], {
-    cwd: stageDir,
+    cwd: staging,
     env: {
       ...npmEnvironment,
       npm_config_runtime: "electron",
       npm_config_target: runtime.electron,
       npm_config_target_arch: process.arch,
-      npm_config_disturl: "https://electronjs.org/headers",
+      npm_config_disturl: "https://artifacts.electronjs.org/headers/dist",
       npm_config_build_from_source: "false",
     },
     stdio: "inherit",
     timeout: 15 * 60 * 1000,
   });
-  const pruned = pruneAdapterNativeDependencies(stageDir);
+  const pruned = pruneAdapterNativeDependencies(staging);
   if (pruned.length > 0) {
     console.log(`[stage-adapter] pruned ${pruned.length} foreign native dependency variant(s)`);
   }
-  verifyAdapterNativeRuntime(stageDir, electronExecutable);
-  const marker = { ...baseMarker, adapterDependenciesSha256: adapterDependenciesSha256(stageDir) };
-  writeFileSync(markerPath, `${JSON.stringify(marker)}\n`, "utf8");
+  useElectronCompatibleUndici(staging);
+  applyPiNode20Compatibility(staging);
+  verifyAdapterNativeRuntime(staging, electronExecutable);
+  verifyAdapterJavaScriptRuntime(staging, electronExecutable);
+  const marker = { ...baseMarker, adapterDependenciesSha256: adapterDependenciesSha256(staging) };
+  writeFileSync(join(staging, ".stage-marker"), `${JSON.stringify(marker)}\n`, "utf8");
+  if (existsSync(stageDir)) {
+    renameSync(stageDir, backup);
+    movedPrevious = true;
+  }
+  renameSync(staging, stageDir);
+  } catch (error) {
+    if (movedPrevious && !existsSync(stageDir) && existsSync(backup)) renameSync(backup, stageDir);
+    throw error;
+  } finally {
+    rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (existsSync(stageDir)) rmSync(backup, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
   console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
   return stageDir;
 }
