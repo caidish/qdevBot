@@ -455,7 +455,6 @@ function packageDesktopUnlocked(options, targetPlatform) {
   if (!existsSync(appPath)) throw new Error(`Code - OSS build did not produce the expected app: ${appPath}`);
   if (options.runBuild === undefined) attestCompiled({ cacheDir: prepared.cacheDir });
   const resourcesRoot = targetPlatform === "darwin" ? join(appPath, "Contents", "Resources") : join(appPath, "resources");
-  // TODO(ledger:P13): Windows-side resourcesRoot, executable, and Authenticode content is kept pending PM ruling. Desktop side: macOS-only paths and indentation.
   const appRoot = join(resourcesRoot, "app");
   const packagedNativeRuntime = options.runBuild === undefined
     ? verifyNativeRuntime({
