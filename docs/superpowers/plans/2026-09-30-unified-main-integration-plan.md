@@ -273,11 +273,15 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
   - `be75aca`：探测 worker 字节恢复到原样；
   - `b95a8d1`：CLI parity 清单哈希。
 
+- 新隐患 H11（`f79c911`）：Desktop 新加的"死进程留下的草稿锁自动回收"，安全检查只认 POSIX 权限位，所以在 Windows 上从不生效。已改为用 Windows 线现有的私有 ACL 检查，并补了反例。
+- 步骤 3 合并 main #62：`157345b`。S13 暂时保留整合分支一侧，并标注 `TODO(ledger:S13)`。#62 的完整编号恢复、ephemeral 优先两条测试已移植；按前缀、文件名、路径恢复的测试等 S13 裁定后再移植。
+
 本地门禁 L0–L2（Node 22.19.0，`Invoke-LocalL3.ps1 -Level L2`）：
 - `9fd9068`：全过。
 - `0e606bf`：全过。
 - `477ac1c`：L1 失败。原因是 Desktop 线改了 `harness-commands.ts`，但没有更新 parity 清单里的哈希，`b95a8d1` 已修正。
-- 合并后的结果见进度台账。
+- `b95a8d1`：L2 共 519 条，515 过。失败的 4 条是：P14 三条，H11 一条（已修）。
+- `157345b`（三线合一）：L0、L1 全过；L2 共 520 条，517 过。失败的 3 条都属于 P14，原因是 Desktop 的"准备源码时原子替换并加锁"还没有采用，属于预期失败。
 
 评审确认、仍待裁定的缺陷：
 - 原生退出：S08 裁定前，空闲时点 Quit 会弹出"QDevBot did not quit"。
