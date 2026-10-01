@@ -267,17 +267,19 @@ export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
   if (!allowInstall) {
     throw new Error(`Upstream Code - OSS gulp prerequisite is missing: ${gulpPath}. Install the pinned upstream dependencies first.`);
   }
+  // The target platform is explicit so contract tests can exercise both branches on any host.
+  const platform = options.platform ?? process.platform;
   // npm 10 bundles node-gyp 10, which cannot discover Visual Studio 2026.
   // Run the upstream install through our pinned npm 11 toolchain so every
   // lifecycle build receives its bundled VS-2026-aware node-gyp 12.
   const pinnedWindowsNpmCli = join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js");
-  const npmCli = options.npmCli ?? (process.platform === "win32" ? pinnedWindowsNpmCli : process.env.npm_execpath);
+  const npmCli = options.npmCli ?? (platform === "win32" ? pinnedWindowsNpmCli : process.env.npm_execpath);
   if (!npmCli || !existsSync(npmCli)) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
   }
   const npmEnvironment = { ...process.env };
   let visualStudioInstall = null;
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     for (const key of Object.keys(npmEnvironment)) {
       if (key.toLowerCase() === "npm_config_node_gyp") delete npmEnvironment[key];
     }
@@ -289,12 +291,12 @@ export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
   // Explicit test injection: unit fixtures must not download or write persistent caches.
-  (options.seedDownloadCaches ?? seedPreparedDownloadCaches)(tree, process.platform);
+  (options.seedDownloadCaches ?? seedPreparedDownloadCaches)(tree, platform);
   const inheritedPath = process.env.PATH?.trim();
   const environment = {
     ...npmEnvironment,
     CI: "true",
-    ...(process.platform === "darwin"
+    ...(platform === "darwin"
       ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
       : {}),
     PATH: [dirname(process.execPath), inheritedPath].filter(Boolean).join(delimiter),
@@ -307,8 +309,8 @@ export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
     npm_config_prefer_offline: process.env.npm_config_prefer_offline ?? "true",
     ...(visualStudioInstall ? { vs2022_install: visualStudioInstall } : {}),
   };
-  const npmCommand = process.platform === "win32" ? process.execPath : npmCli;
-  const npmPrefix = process.platform === "win32" ? [npmCli] : [];
+  const npmCommand = platform === "win32" ? process.execPath : npmCli;
+  const npmPrefix = platform === "win32" ? [npmCli] : [];
   const runNpm = (cwd, args, timeout) => execFileSync(npmCommand, [...npmPrefix, ...args], { cwd, env: environment, stdio: "inherit", timeout });
   runNpm(tree, ["ci", "--ignore-scripts"], 15 * 60 * 1000);
   if (!existsSync(join(tree, "package.json"))) return gulpPath;

@@ -146,19 +146,22 @@ describe("Windows packaged release evidence helpers", () => {
       roots.push(root);
       const tree = join(root, "prepared-code-oss");
       write(join(tree, "package.json"), "{}\n");
-      write(join(tree, "package-lock.json"), JSON.stringify({ packages: {
-        "node_modules/@vscode/ripgrep": { version: "1.15.9" },
-        "node_modules/electron": { version: "32.2.6" },
-      } }));
       write(join(tree, "node_modules", "electron", "install.js"), "\n");
       write(join(tree, "build", "npm", "dirs.js"), "exports.dirs = [];\n");
       const ambient = join(root, "ambient-npm-cli.cjs");
       writeFileSync(ambient, "require('node:fs').writeFileSync(process.env.QDEVBOT_TEST_AMBIENT_NPM, 'ran');\n");
-      return { root, tree, ambient, ambientMarker: join(root, "ambient-npm-ran") };
+      const seeded: string[] = [];
+      // The target platform is injected so every branch runs on every host; the
+      // macOS download-cache seeding (network, persistent caches) is recorded instead.
+      const options = (platform: string) => ({
+        platform,
+        seedDownloadCaches: (_tree: string, seededPlatform: string) => { seeded.push(seededPlatform); },
+      });
+      return { root, tree, ambient, ambientMarker: join(root, "ambient-npm-ran"), seeded, options };
     }
 
-    it.runIf(process.platform === "win32")("dispatches through the pinned npm CLI with the discovered Visual Studio and no stale node-gyp", () => {
-      const { root, tree, ambient, ambientMarker } = preparedTree();
+    it("dispatches Windows installs through the pinned npm CLI with the discovered Visual Studio and no stale node-gyp", () => {
+      const { root, tree, ambient, ambientMarker, seeded, options } = preparedTree();
       const visualStudio = join(root, "VisualStudio");
       mkdirSync(visualStudio);
       const calls = recordNpmDispatches(tree);
@@ -168,18 +171,20 @@ describe("Windows packaged release evidence helpers", () => {
         vs2022_install: visualStudio,
         VSINSTALLDIR: undefined,
         npm_config_node_gyp: join(root, "stale-node-gyp.js"),
-      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true));
+      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true, options("win32")));
 
       expect(calls).toHaveLength(1);
       expect(calls[0].command).toBe(process.execPath);
       expect(calls[0].args).toEqual([join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js"), "ci", "--ignore-scripts"]);
       expect(calls[0].env.vs2022_install).toBe(visualStudio);
       expect(Object.keys(calls[0].env).some((key) => key.toLowerCase() === "npm_config_node_gyp")).toBe(false);
+      expect(calls[0].env.CXXFLAGS ?? "").not.toContain("-DFMT_CONSTEVAL=");
+      expect(seeded).toEqual(["win32"]);
       expect(existsSync(ambientMarker), "the ambient npm must never run").toBe(false);
     });
 
-    it.runIf(process.platform === "win32")("fails the Visual Studio preflight before any npm runs, whatever npm_execpath says", () => {
-      const { root, tree, ambient, ambientMarker } = preparedTree();
+    it("fails the Windows Visual Studio preflight before any npm runs, whatever npm_execpath says", () => {
+      const { root, tree, ambient, ambientMarker, options } = preparedTree();
       const calls = recordNpmDispatches(tree);
       expect(() => withEnvironment({
         npm_execpath: ambient,
@@ -187,17 +192,27 @@ describe("Windows packaged release evidence helpers", () => {
         vs2022_install: undefined,
         VSINSTALLDIR: undefined,
         "ProgramFiles(x86)": root,
-      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true))).toThrow(/discoverable Visual Studio/);
+      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true, options("win32")))).toThrow(/discoverable Visual Studio/);
       expect(calls).toEqual([]);
       expect(existsSync(ambientMarker)).toBe(false);
     });
 
-    it.runIf(process.platform === "darwin")("keeps macOS on the invoking npm (npm_execpath), executed directly", () => {
-      const { tree, ambient, ambientMarker } = preparedTree();
+    it("keeps macOS on the invoking npm (npm_execpath), executed directly, without the Windows preflight", () => {
+      const { root, tree, ambient, ambientMarker, seeded, options } = preparedTree();
       const calls = recordNpmDispatches(tree);
-      withEnvironment({ npm_execpath: ambient, QDEVBOT_TEST_AMBIENT_NPM: ambientMarker }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true));
-      expect(calls[0]?.command).toBe(ambient);
-      expect(calls[0]?.args).toEqual(["ci", "--ignore-scripts"]);
+      withEnvironment({
+        npm_execpath: ambient,
+        QDEVBOT_TEST_AMBIENT_NPM: ambientMarker,
+        vs2022_install: undefined,
+        VSINSTALLDIR: undefined,
+        "ProgramFiles(x86)": root,
+      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true, options("darwin")));
+      expect(calls).toHaveLength(1);
+      expect(calls[0].command).toBe(ambient);
+      expect(calls[0].args).toEqual(["ci", "--ignore-scripts"]);
+      expect(calls[0].env.CXXFLAGS).toContain("-DFMT_CONSTEVAL=");
+      expect(calls[0].env.vs2022_install).toBeUndefined();
+      expect(seeded).toEqual(["darwin"]);
     });
   });
 
