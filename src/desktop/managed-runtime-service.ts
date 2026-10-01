@@ -307,7 +307,6 @@ export class DesktopManagedRuntimeService {
     return () => this.progressListeners.delete(listener);
   }
 
-  // TODO(ledger:S07): Windows side kept pending PM ruling. Desktop side: added findRetainedPython (frozen-Station retained release lookup) and kept status() synchronous. Carried for compilation only: findRetainedPython (auto-merged frozen-runtime-recovery.ts calls it); status() stays async as on the Windows side.
   /** Resolve only a still-present managed release whose executable bytes match
    * the exact identity frozen with an older Station. */
   findRetainedPython(input: {
