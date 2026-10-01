@@ -311,7 +311,9 @@ export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
   const dirsPath = join(tree, "build", "npm", "dirs.js");
   if (!existsSync(dirsPath)) return gulpPath;
   const { dirs } = require(dirsPath);
-  const desktopBuildDirs = dirs.filter((dir) => dir === "build" || dir === "extensions" || dir.startsWith("extensions/"));
+  const desktopBuildDirs = dirs
+    .filter((dir) => dir === "build" || dir === "extensions" || dir.startsWith("extensions/"))
+    .filter((dir) => existsSync(join(tree, dir, "package-lock.json")));
   for (const directory of desktopBuildDirs) runNpm(join(tree, directory), ["ci"], 5 * 60 * 1000);
   if (existsSync(directGulpPath)) return directGulpPath;
   if (!existsSync(shimGulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${directGulpPath}.`);
