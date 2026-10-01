@@ -1403,7 +1403,7 @@ function identityConsentRuntime(options: { prerequisitesReady?: boolean; startTi
         return {
           type: "dict",
           repr_truncated: false,
-          repr: `{'schemaVersion': 1, 'connected': True, 'target': 'mcp:toolbar_control', 'connectionCount': 1, 'nonce': 'frontend-nonce', 'stationSnapshotId': '${attestedSnapshotId}'}`,
+          repr: "{'schemaVersion': 1, 'connected': True, 'target': 'mcp:toolbar_control', 'connectedAt': '2026-07-29T00:00:00Z', 'connectionCount': 1, 'nonce': 'frontend-nonce', 'package': {'name': 'instrmcp', 'version': '2.4.4', 'revision': 'cdccd7ca3dfdbda7ef75cc63225a571b7d8db21f'}}",
         };
       }
       if (toolName === "qcodes_instrument_info") {

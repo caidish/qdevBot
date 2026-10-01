@@ -1320,23 +1320,19 @@ export function validateControlToolNames(toolNames: readonly string[]): string[]
   return failures;
 }
 
-export function matchesFrontendAttestation(
-  value: unknown,
-  expectedNonce: string,
-  expectedStationSnapshotId: string,
-): boolean {
+// The per-launch nonce binds the attestation to this control kernel launch;
+// the Station snapshot is checked separately through `qdevbot_binding`.
+export function matchesFrontendAttestation(value: unknown, expectedNonce: string): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   if (record.type !== "dict" || record.repr_truncated !== false || typeof record.repr !== "string") return false;
   const repr = record.repr;
   const escapedNonce = expectedNonce.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const escapedSnapshotId = expectedStationSnapshotId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return /['\"]schemaVersion['\"]\s*:\s*1/.test(repr)
     && /['\"]connected['\"]\s*:\s*True/.test(repr)
     && /['\"]target['\"]\s*:\s*['\"]mcp:toolbar_control['\"]/.test(repr)
     && /['\"]connectionCount['\"]\s*:\s*[1-9]\d*/.test(repr)
-    && new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(repr)
-    && new RegExp(`['\"]stationSnapshotId['\"]\\s*:\\s*['\"]${escapedSnapshotId}['\"]`).test(repr);
+    && new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(repr);
 }
 
 function measurementStatus(value: unknown): DesktopLiveObservabilitySnapshot["measurements"][number]["status"] {
@@ -4074,11 +4070,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           name: "qdevbot_instrmcp_frontend",
           detailed: true,
         }));
-        if (!matchesFrontendAttestation(
-          frontend,
-          binding.frontendAttestationNonce,
-          binding.snapshotId,
-        )) {
+        if (!matchesFrontendAttestation(frontend, binding.frontendAttestationNonce)) {
           lastError = new Error("JupyterLab is running, but its InstrMCP consent toolbar has not attached to this control kernel.");
         } else {
           // The bridge can retain a valid-looking snapshot briefly after its
@@ -4226,11 +4218,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         if (this.getDeviceWriteBrokerStatus().normalWritesAuthorized) {
           readinessFailures.push("Safety-only control has an invalid normal-write authorization.");
         }
-      } else if (!matchesFrontendAttestation(
-        frontendRecord,
-        activeControlBinding.frontendAttestationNonce,
-        activeControlBinding.snapshotId,
-      )) {
+      } else if (!matchesFrontendAttestation(frontendRecord, activeControlBinding.frontendAttestationNonce)) {
         readinessFailures.push("InstrMCP consent frontend is not attested for the active control kernel.");
       }
       const result = unwrapMCPResult(await this.mcp.callUnfiltered("qcodes_instrument_info", {
