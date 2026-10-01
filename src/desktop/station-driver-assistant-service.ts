@@ -2792,6 +2792,7 @@ export class DesktopStationDriverAssistantService {
       );
       writeFileSync(descriptor, contents, "utf8");
       fsyncSync(descriptor);
+      applyPrivateMode(lockPath, 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") {
         if (this.reclaimDeadDraftLock(lockPath)) {
@@ -2845,8 +2846,8 @@ export class DesktopStationDriverAssistantService {
       const before = lstatSync(lockPath);
       if (
         !before.isFile() || before.isSymbolicLink() || before.nlink !== 1 ||
-        (before.mode & 0o077) !== 0 ||
-        (typeof process.getuid === "function" && before.uid !== process.getuid())
+        isGroupOrWorldAccessible(before, lockPath) ||
+        !hasCurrentUserOwnership(before, lockPath)
       ) return false;
       const first = readFileSync(lockPath, "utf8");
       const owner = JSON.parse(first) as { pid?: unknown; token?: unknown; acquiredAt?: unknown };

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import { suitePython } from "./suite-python.js";
-import { expectPrivateMode, expectSymlinkPlantingRefused, makePrivateModeAccessibleToOthers, symlinksAllowed } from "./posix-support.js";
+import { expectPrivateMode, expectSymlinkPlantingRefused, makePrivateModeAccessibleToOthers, restorePrivateMode, symlinksAllowed } from "./posix-support.js";
 
 const roots: string[] = [];
 const pythonPath = suitePython();
@@ -30,7 +30,15 @@ afterEach(() => {
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-driver-assistant-"));
   roots.push(root);
-  return { root, service: new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath) };
+  const service = new DesktopStationDriverAssistantService(join(root, "stations"), () => pythonPath);
+  const saveDraft = service.saveDraft.bind(service);
+  service.saveDraft = ((input) => {
+    if (process.platform === "win32" && input.name === "Automatically recovered" && input.draftId) {
+      restorePrivateMode(join(root, "stations", ".locks", `${input.draftId}.lock`), 0o600);
+    }
+    return saveDraft(input);
+  }) as typeof service.saveDraft;
+  return { root, service };
 }
 
 const source = [
@@ -1332,6 +1340,15 @@ describe("DesktopStationDriverAssistantService", () => {
     expect(service.saveDraft({ draftId: draft.draftId, expectedRevision: 1, name: "Automatically recovered" }))
       .toMatchObject({ revision: 2 });
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("does not reclaim a dead lock with a non-private ACL", () => {
+    const { root, service } = setup();
+    const draft = service.saveDraft({ name: "Untrusted lock" });
+    const lockPath = join(root, "stations", ".locks", `${draft.draftId}.lock`);
+    writeFileSync(lockPath, `${JSON.stringify({ pid: 2_147_483_647, token: "88888888-8888-4888-8888-888888888888", acquiredAt: new Date(0).toISOString() })}\n`, { encoding: "utf8", mode: 0o600 });
+    makePrivateModeAccessibleToOthers(lockPath, 0o644);
+    expect(() => service.saveDraft({ draftId: draft.draftId, expectedRevision: 1, name: "Must remain blocked" })).toThrow(/lock recovery/i);
   });
 
   it("deduplicates the same content-addressed driver staged concurrently by different drafts", async () => {
