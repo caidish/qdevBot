@@ -3331,7 +3331,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND,
         0o600,
       );
-      // TODO(ledger:P05): Windows side kept pending PM ruling. Desktop side: POSIX-only launch (fchmodSync on the log fd, POSIX PATH from analysisRuntime.scriptsPath, spawn the venv Python directly with analysisRuntime.importPaths) without the Windows base-interpreter spawn, bounded log-fd close in finally, and child close observation.
       let child: ChildProcess;
       try {
         applyPrivateDescriptorMode(requestedLogPath, logFd, 0o600);

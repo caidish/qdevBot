@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { LocalDesktopRuntimeDriver } from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { windowsVenvBaseInterpreter } from "../../src/desktop/runtime-environment-service.js";
 import { writeFakeJupyterRuntime } from "./fake-jupyter-runtime-support.js";
 
 /**
@@ -65,6 +68,47 @@ describe("Project server launch from the selected runtime", () => {
       expect(kernelSpec.argv[5]).toContain(JSON.stringify(expected.importPath));
       expect(kernelSpec.argv[5]).toContain(`for path in ${JSON.stringify(expected.dllDirectories)}`);
     } finally {
+      await driver.stopProjectServer().catch(() => {});
+      stopRecordedChildren(fakeRuntime.spawnLedgerPath);
+    }
+  });
+
+  it("spawns JupyterLab on the interpreter that runs Python, with the same launch context", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-project-server-spawn-"));
+    roots.push(root);
+    const projectPath = join(root, "project");
+    DesktopProjectStore.create(projectPath, "Project server spawn");
+    const fakeRuntime = writeFakeJupyterRuntime(root);
+    const driver = new LocalDesktopRuntimeDriver({
+      runtimeRoot: join(root, "runtime"),
+      pythonPath: fakeRuntime.pythonPath,
+      startTimeoutMs: 10_000,
+    });
+    const published: ChildProcess[] = [];
+    const childProcessChannel = channel("child_process");
+    const subscriber = (message: unknown): void => {
+      const child = (message as { process?: unknown } | null)?.process;
+      if (child && typeof child === "object" && typeof (child as { once?: unknown }).once === "function") {
+        published.push(child as ChildProcess);
+      }
+    };
+    childProcessChannel.subscribe(subscriber);
+
+    try {
+      await driver.startProjectServer(projectPath);
+      const jupyterLab = published.filter((child) => child.spawnargs.includes("lab"));
+      const expected = expectedLaunchContext(fakeRuntime.pythonPath);
+
+      expect(jupyterLab).toHaveLength(1);
+      // Windows spawns the base interpreter behind a venv redirector so the pid it
+      // holds is the pid that attests; elsewhere (and for this non-venv fake) it is
+      // the selected interpreter itself.
+      expect(jupyterLab[0]!.spawnfile).toBe(windowsVenvBaseInterpreter(fakeRuntime.pythonPath) ?? fakeRuntime.pythonPath);
+      expect(jupyterLab[0]!.spawnargs.slice(1, 5)).toEqual(["-I", "-S", "-B", "-c"]);
+      expect(jupyterLab[0]!.spawnargs[5]).toContain(JSON.stringify(expected.importPath));
+      expect(jupyterLab[0]!.spawnargs[5]).toContain(`for path in ${JSON.stringify(expected.dllDirectories)}`);
+    } finally {
+      childProcessChannel.unsubscribe(subscriber);
       await driver.stopProjectServer().catch(() => {});
       stopRecordedChildren(fakeRuntime.spawnLedgerPath);
     }
