@@ -984,7 +984,10 @@ internal static class QDevBotWindowsSandboxHost
             job = CreateJobObject(IntPtr.Zero, null);
             if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObjectW failed");
             JobObjectExtendedLimitInformation limits = new JobObjectExtendedLimitInformation();
-            limits.BasicLimitInformation.PerProcessUserTimeLimit = 8L * 10000000L;
+            // Driver probe CPU budget: 15 s of user time, the same bound the
+            // macOS worker applies through RLIMIT_CPU. The wall clock comes from
+            // --timeout-ms (the TypeScript runner's 20 s default) plus one second.
+            limits.BasicLimitInformation.PerProcessUserTimeLimit = 15L * 10000000L;
             limits.BasicLimitInformation.LimitFlags = JobObjectLimitProcessTime | JobObjectLimitActiveProcess | JobObjectLimitKillOnJobClose;
             limits.BasicLimitInformation.ActiveProcessLimit = 1;
             IntPtr limitsPointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation)));

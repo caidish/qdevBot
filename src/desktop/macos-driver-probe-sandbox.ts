@@ -83,7 +83,14 @@ export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
-// TODO(ledger:S06): Windows side kept pending PM ruling. Desktop side: raised the probe CPU rlimit from 5 s to 15 s and applied it unconditionally (no guard for a missing resource module).
+/** Driver probe budgets, shared by both platforms. The macOS worker applies
+ * the CPU bound through RLIMIT_CPU; the Windows AppContainer host applies the
+ * same 15 s through its Job object (`desktop/native/windows-sandbox-host.cs`).
+ * The wall clock is this runner's own timer on macOS and `--timeout-ms` on
+ * Windows. */
+export const DRIVER_PROBE_CPU_SECONDS = 15;
+export const DRIVER_PROBE_WALL_CLOCK_MS = 20_000;
+
 export const MACOS_DRIVER_PROBE_WORKER = String.raw`import ast, contextlib, ctypes, hashlib, importlib.util, json, os, pathlib, socket, stat, subprocess, sys
 
 try:
@@ -147,7 +154,7 @@ def private_request(path):
 
 def apply_limits():
     if resource is not None:
-        resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+        resource.setrlimit(resource.RLIMIT_CPU, (${DRIVER_PROBE_CPU_SECONDS}, ${DRIVER_PROBE_CPU_SECONDS}))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
         resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 
@@ -611,7 +618,7 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       this.platform === "win32" ? sha256Text(WINDOWS_SANDBOX_POLICY) : MACOS_DRIVER_PROBE_PROFILE_SHA256
     );
     this.expectedWorkerSha256 = options.expectedWorkerSha256 ?? MACOS_DRIVER_PROBE_WORKER_SHA256;
-    this.timeoutMs = options.limits?.timeoutMs ?? 20_000;
+    this.timeoutMs = options.limits?.timeoutMs ?? DRIVER_PROBE_WALL_CLOCK_MS;
     this.maxOutputBytes = options.limits?.maxOutputBytes ?? 64 * 1024;
     this.maxSourceBytes = options.limits?.maxSourceBytes ?? 512 * 1024;
     this.now = options.now ?? (() => new Date());
@@ -630,6 +637,13 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       writePrivateAsset(this.profilePath, MACOS_DRIVER_PROBE_PROFILE);
     }
     if (!options.workerPath) writePrivateAsset(this.workerPath, MACOS_DRIVER_PROBE_WORKER);
+  }
+
+  /** The budgets this runner enforces on a candidate driver: CPU seconds
+   * (worker RLIMIT_CPU on macOS, Job object user time on Windows) and the
+   * wall clock after which the candidate is killed. */
+  get limits(): { cpuSeconds: number; timeoutMs: number } {
+    return { cpuSeconds: DRIVER_PROBE_CPU_SECONDS, timeoutMs: this.timeoutMs };
   }
 
   selfTest(runtimeFingerprint: Omit<DesktopRuntimeFingerprint, "createdAt">): Promise<DesktopDriverProbeSandboxAttestation> {
