@@ -17,6 +17,7 @@ import {
   LocalDesktopRuntimeDriver,
   type LocalDesktopRuntimeDriverOptions,
   matchesActiveCellFrontendSnapshot,
+  matchesFrontendAttestation,
   normalizeQcodesParameterBounds,
   type WindowsPywin32DistributionEvidence,
   validateWindowsPywin32LaunchLayout,
@@ -24,6 +25,7 @@ import {
   writeKernelSpec,
 } from "../../src/desktop/local-runtime-driver.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
+import { unwrapMCPResult } from "../../src/mcp/instrmcp-adapter.js";
 import type {
   DesktopIdentityQueryConsentReceipt,
   DesktopIdentityQueryConsentScope,
@@ -4710,16 +4712,20 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       status: 0,
       stderr: "",
     });
-    expect(startup).toContain("__qdb_frontend_attestation_nonce = os.environ.pop('QDEVBOT_FRONTEND_ATTESTATION_NONCE', '')");
-    expect(startup).toContain("def __qdb_emit_frontend_server_status(status):");
-    expect(startup).toContain("__qdb_Comm(target_name='mcp:server_status'");
-    expect(startup).toContain("__qdb_original_toolbar_control(comm, open_msg)");
-    expect(startup).toContain("__qdb_publish_frontend_attestation(True)");
-    expect(startup).toContain("__qdb_emit_frontend_server_status('server_ready')");
-    expect(startup).toContain("with __qdb_extension._toolbar_comms_lock:");
-    expect(startup).toContain("__qdb_extension._toolbar_comms.discard(comm)");
-    expect(startup).toContain("__qdb_publish_frontend_attestation(__qdb_connected)");
-    expect(startup).toContain("register_target('mcp:toolbar_control', __qdb_toolbar_control)");
+    // InstrMCP owns the frontend attestation, the toolbar Comm target, and the
+    // server_ready broadcast. The control bootstrap must not imitate them, and
+    // must leave the nonce in the environment where InstrMCP reads it.
+    expect(startup).toContain("os.environ.get('QDEVBOT_FRONTEND_ATTESTATION_NONCE', '')");
+    expect(startup).not.toContain("os.environ.pop('QDEVBOT_FRONTEND_ATTESTATION_NONCE'");
+    expect(startup).not.toContain("qdevbot_instrmcp_frontend");
+    expect(startup).not.toContain("mcp:toolbar_control");
+    expect(startup).not.toContain("_handle_toolbar_control");
+    expect(startup).not.toContain("_toolbar_comms");
+    expect(startup).not.toContain("mcp:server_status");
+    expect(startup).not.toContain("server_ready");
+    expect(startup).toContain("__qdb_mcp_port = int(os.environ['QDEVBOT_MCP_PORT'])");
+    expect(startup).toContain("__qdb_extension._do_start_server(announce=False, host=__qdb_mcp_host, port=__qdb_mcp_port)");
+    expect(startup).not.toMatch(/^ {4}__qdb_extension\._do_start_server\(announce=False\)$/m);
     expect(startup).toContain("__qdb_active_cell_bridge._wrap_snapshot_with_metadata = __qdb_wrap_snapshot_with_metadata");
     expect(startup).toContain("'qdevbot_frontend_ts_ms': wrapped.get('ts_ms'), 'ts_ms': int(received_at * 1000)");
     expect(startup).toContain("snapshot_received_at_ms = result.get('timestamp_ms')");
@@ -4759,11 +4765,13 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-instrmcp-start-signature-"));
     roots.push(root);
     const snapshot = frozenSimulatorSnapshot(root);
+    // A control kernel spec binds the real interpreter it names (C-x.1), and
+    // the probe below needs only the standard library: use the suite Python.
+    const pythonPath = suitePython();
     writeKernelSpec(
       join(root, "jupyter-path"),
       "qdevbot-instrmcp-start-signature",
-      // A control kernel spec now binds the real interpreter it names (C-x.1).
-      process.platform === "win32" ? suitePython() : "/usr/bin/python3",
+      pythonPath,
       "control",
       [],
       snapshot,
@@ -4816,7 +4824,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       "assert legacy.JupyterMCPServer is original",
       "print(json.dumps({'modern': modern.bound, 'legacy': legacy.bound}))",
     ].join("\n");
-    const result = spawnSync("/usr/bin/python3", ["-I", "-S", "-B", "-c", probe], {
+    const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", probe], {
       encoding: "utf8",
       timeout: 10_000,
     });
@@ -7401,6 +7409,79 @@ describe("LocalDesktopRuntimeDriver startup launch-error transaction", () => {
   });
 });
 
+/** Process ids listening on 127.0.0.1:<port>, as the operating system reports them. */
+function listeningPids(port: number): number[] {
+  if (process.platform === "win32") {
+    const output = execFileSync("netstat", ["-ano", "-p", "TCP"], { encoding: "utf8", timeout: 15_000 });
+    return output.split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/))
+      .filter((fields) => fields.length === 5 && fields[1] === `127.0.0.1:${port}` && fields[3] === "LISTENING")
+      .map((fields) => Number(fields[4]));
+  }
+  const output = execFileSync("lsof", ["-nP", `-iTCP@127.0.0.1:${port}`, "-sTCP:LISTEN", "-Fp"], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  return output.split("\n").filter((line) => line.startsWith("p")).map((line) => Number(line.slice(1)));
+}
+
+/**
+ * Talks to the control kernel the way the JupyterLab consent toolbar does:
+ * opens or closes an `mcp:toolbar_control` Comm, then reports the kernel pid
+ * and which module owns the toolbar Comm target.
+ */
+function runKernelToolbarProbe(
+  runtimeRoot: string,
+  kernelId: string,
+  action: "inspect" | "open" | "close",
+  commId: string,
+): { pid: number; handlerModule: string } {
+  const probe = [
+    "import ast, json, pathlib, queue, sys, time",
+    "from jupyter_client import BlockingKernelClient",
+    "matches = list(pathlib.Path(sys.argv[1]).glob('**/kernel-' + sys.argv[2] + '.json'))",
+    "assert len(matches) == 1, matches",
+    "action, comm_id = sys.argv[3], sys.argv[4]",
+    "client = BlockingKernelClient(connection_file=str(matches[0]))",
+    "client.load_connection_file()",
+    "client.start_channels()",
+    "try:",
+    "    client.wait_for_ready(timeout=15)",
+    "    if action == 'open':",
+    "        client.shell_channel.send(client.session.msg('comm_open', {'comm_id': comm_id, 'target_name': 'mcp:toolbar_control', 'data': {}}))",
+    "    elif action == 'close':",
+    "        client.shell_channel.send(client.session.msg('comm_close', {'comm_id': comm_id, 'data': {}}))",
+    "    expressions = {",
+    "        'pid': \"__import__('os').getpid()\",",
+    "        'handlerModule': \"get_ipython().kernel.comm_manager.targets['mcp:toolbar_control'].__module__\",",
+    "    }",
+    "    message_id = client.execute('', store_history=False, user_expressions=expressions, allow_stdin=False)",
+    "    deadline = time.monotonic() + 15",
+    "    while time.monotonic() < deadline:",
+    "        try:",
+    "            reply = client.get_shell_msg(timeout=1)",
+    "        except queue.Empty:",
+    "            continue",
+    "        if reply.get('parent_header', {}).get('msg_id') != message_id:",
+    "            continue",
+    "        content = reply.get('content', {})",
+    "        assert content.get('status') == 'ok', reply",
+    "        values = content.get('user_expressions', {})",
+    "        for name, value in values.items():",
+    "            assert value.get('status') == 'ok', (name, value)",
+    "        print(json.dumps({name: ast.literal_eval(value['data']['text/plain']) for name, value in values.items()}))",
+    "        break",
+    "    else:",
+    "        raise RuntimeError('toolbar probe execute reply timed out')",
+    "finally:",
+    "    client.stop_channels()",
+  ].join("\n");
+  return JSON.parse(execFileSync(suitePython(), ["-c", probe, runtimeRoot, kernelId, action, commId], {
+    encoding: "utf8",
+    timeout: 40_000,
+  })) as { pid: number; handlerModule: string };
+}
+
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRuntimeDriver integration", () => {
   it("starts the real stack, executes its publisher in the control kernel, and refuses readiness without consent", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-real-runtime-"));
@@ -7572,6 +7653,46 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("LocalDesktopRunt
           contentSha256: createHash("sha256").update(outputContent).digest("hex"),
         }],
       });
+
+      // The port handed to the agent is the socket the control kernel's
+      // InstrMCP actually listens on.
+      const mcpPort = Number(new URL(endpoint!.url).port);
+      const kernelPid = runKernelToolbarProbe(join(root, "runtime"), control.kernelId, "inspect", "").pid;
+      if (process.platform === "win32" || process.platform === "darwin") {
+        expect(listeningPids(mcpPort)).toEqual([kernelPid]);
+      }
+
+      // A headless client stands in for the JupyterLab consent toolbar. The
+      // attestation it produces is InstrMCP's own: one writer, native shape,
+      // this launch's nonce, and it follows the toolbar across a reattach.
+      const runtimeState = driver as unknown as {
+        mcp: { callUnfiltered(toolName: string, input: Record<string, unknown>): Promise<unknown> };
+        controlBinding: { frontendAttestationNonce: string };
+      };
+      const frontendNonce = runtimeState.controlBinding.frontendAttestationNonce;
+      const readFrontend = async (): Promise<{ repr: string }> => unwrapMCPResult(await runtimeState.mcp.callUnfiltered(
+        "notebook_read_variable",
+        { name: "qdevbot_instrmcp_frontend", detailed: true },
+      )) as { repr: string };
+      const toolbarCommId = randomUUID().replaceAll("-", "");
+      const opened = runKernelToolbarProbe(join(root, "runtime"), control.kernelId, "open", toolbarCommId);
+      expect(opened.handlerModule).toBe("instrmcp.servers.jupyter_qcodes.jupyter_mcp_extension");
+      const firstRead = await readFrontend();
+      const secondRead = await readFrontend();
+      for (const read of [firstRead, secondRead]) {
+        expect(matchesFrontendAttestation(read, frontendNonce)).toBe(true);
+        expect(read.repr).toContain(`'nonce': '${frontendNonce}'`);
+        expect(read.repr).toContain("'package': {'name': 'instrmcp'");
+        expect(read.repr).not.toContain("stationSnapshotId");
+      }
+      expect(secondRead.repr).toBe(firstRead.repr);
+      runKernelToolbarProbe(join(root, "runtime"), control.kernelId, "close", toolbarCommId);
+      const closedRead = await readFrontend();
+      expect(closedRead.repr).toContain("'connected': False");
+      expect(matchesFrontendAttestation(closedRead, frontendNonce)).toBe(false);
+      runKernelToolbarProbe(join(root, "runtime"), control.kernelId, "open", randomUUID().replaceAll("-", ""));
+      expect(matchesFrontendAttestation(await readFrontend(), frontendNonce)).toBe(true);
+
       await driver.stopKernel(control.kernelId);
       await expect(driver.requestEmergencyStop(snapshot.snapshotId, {
         operationId: "runtime-smoke-emergency",
