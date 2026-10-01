@@ -138,7 +138,6 @@ describe("Windows packaged release evidence helpers", () => {
     const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
     const nativePreparation = readFileSync(new URL("../../desktop/shell/prepare-native.mjs", import.meta.url), "utf8");
     const adapterStaging = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
-    const extensionInstaller = readFileSync(new URL("../../desktop/shell/install-extension.mjs", import.meta.url), "utf8");
     const fixture = readFileSync(new URL("../desktop-codeoss/support/prepared-codeoss.ts", import.meta.url), "utf8");
     const unitFixture = readFileSync(new URL("../desktop-codeoss/runtime-contracts.unit.ts", import.meta.url), "utf8");
     const workbenchFixture = readFileSync(new URL("../desktop-codeoss/workbench-fixture.spec.ts", import.meta.url), "utf8");
@@ -168,7 +167,6 @@ describe("Windows packaged release evidence helpers", () => {
     expect(adapterStaging).toContain("pruneAdapterNativeDependencies(staging)");
     expect(adapterStaging).toContain("koffi/build/koffi");
     expect(adapterStaging).toContain("const koffi = require('koffi');");
-    expect(extensionInstaller).toContain("marker.schemaVersion === STAGE_SCHEMA_VERSION");
     for (const source of [packager, nativePreparation, adapterStaging]) {
       expect(source).toContain('"node_modules", "npm", "bin", "npm-cli.js"');
       expect(source).toContain('key.toLowerCase() === "npm_config_node_gyp"');

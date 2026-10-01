@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,9 +11,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeInstallSourceInputs,
   install,
@@ -23,8 +26,17 @@ import {
   findForbiddenExtensionArgument,
   loadExtensionPolicy,
 } from "../../desktop/shell/extension-policy.mjs";
-import { pruneAdapterNativeDependencies } from "../../desktop/shell/stage-adapter.mjs";
+import {
+  excludeAdapterDependency,
+  pruneAdapterNativeDependencies,
+  STAGE_SCHEMA_VERSION,
+} from "../../desktop/shell/stage-adapter.mjs";
+import { sha256Tree } from "../../desktop/shell/integrity.mjs";
 import { fileURLToPath } from "node:url";
+
+function copyDirectory(from: string, to: string): void {
+  cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+}
 import { expectSymlinkPlantingRefused, symlinksAllowed } from "../desktop/posix-support.js";
 
 const POLICY = fileURLToPath(new URL("../../desktop/shell/extensions.allowlist.json", import.meta.url));
@@ -144,6 +156,70 @@ describe("SHELL: atomic built-in extension staging", () => {
       fileHash(join(item.extensionSrc, "dist", "extension.js")),
     );
     expect(verifyInstalledExtension(second.target, computeInstallSourceInputs(item.options))).toEqual(second.manifest);
+  });
+
+  it("hashes adapter dependencies from their bytes even when a matching stage marker claims a digest", () => {
+    const item = fixture();
+    const stage = join(item.root, "stage");
+    const nodeModules = join(stage, "node_modules");
+    copyDirectory(item.options.adapterNodeModulesPath, nodeModules);
+    const packageLockPath = join(item.root, "package-lock.json");
+    writeFileSync(packageLockPath, "{\"lockfileVersion\":3}\n");
+    writeFileSync(join(stage, ".stage-marker"), JSON.stringify({
+      schemaVersion: STAGE_SCHEMA_VERSION,
+      platform: process.platform,
+      arch: process.arch,
+      packageLockSha256: fileHash(packageLockPath),
+      adapterDependenciesSha256: "a".repeat(64),
+    }));
+
+    // The marker is not evidence. (It used to be read, and the check recursed
+    // into itself once per stack frame until the stack was exhausted.)
+    const realRead = fs.readFileSync;
+    let markerReads = 0;
+    vi.spyOn(fs, "readFileSync").mockImplementation(((path: fs.PathOrFileDescriptor, options?: unknown) => {
+      if (String(path).endsWith(".stage-marker")) markerReads += 1;
+      return realRead(path, options as never);
+    }) as typeof fs.readFileSync);
+    syncBuiltinESMExports();
+    let inputs: ReturnType<typeof computeInstallSourceInputs>;
+    try {
+      inputs = computeInstallSourceInputs({ ...item.options, adapterNodeModulesPath: nodeModules, packageLockPath });
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+
+    expect(markerReads).toBe(0);
+    expect(inputs.adapterDependenciesSha256).toBe(sha256Tree(nodeModules, { exclude: excludeAdapterDependency }));
+    expect(inputs.adapterDependenciesSha256).not.toBe("a".repeat(64));
+  });
+
+  it("rebuilds an install whose payload bytes changed even though its manifest still matches the sources", () => {
+    const item = fixture();
+    const first = install(item.options);
+    const installed = join(first.target, "dist", "extension.js");
+    writeFileSync(installed, "export const build = 'tampered';\n");
+    const messages: string[] = [];
+    const originalLog = console.log;
+    try {
+      console.log = (message?: unknown) => { messages.push(String(message)); };
+      install(item.options);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(messages.some((message) => message.includes("[install-extension] reused"))).toBe(false);
+    expect(fileHash(installed)).toBe(fileHash(join(item.extensionSrc, "dist", "extension.js")));
+    expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).not.toThrow();
+  });
+
+  it("installs changed dependency bytes instead of reusing the previous install's dependency entries", () => {
+    const item = fixture();
+    const first = install(item.options);
+    writeFileSync(join(item.options.adapterNodeModulesPath, "dependency", "index.js"), "module.exports = 'updated';\n");
+    install(item.options);
+    expect(readFileSync(join(first.target, "adapter", "node_modules", "dependency", "index.js"), "utf8")).toBe("module.exports = 'updated';\n");
+    expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).not.toThrow();
   });
 
   it("preserves the last valid install when a new source contains a forbidden symlink", () => {
