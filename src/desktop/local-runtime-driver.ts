@@ -1845,6 +1845,7 @@ export function writeKernelSpec(
     "__qdb_pending_execution_lock = threading.Lock()",
     "__qdb_phase = 'database-load'",
     `__qdb_launch_interpreter = json.loads(${JSON.stringify(JSON.stringify(launchInterpreter))})`,
+    "# Trusts sys.executable as the running interpreter (as before); verifying the loaded process image is out of scope.",
     "def __qdb_verify_launch_interpreter(expected, environment_root):",
     // Python canonicalizes both sides: the recorded path comes from Node, whose
     // spelling can differ from Python's on Windows (8.3 names, mapped drives).
