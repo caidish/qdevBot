@@ -375,46 +375,81 @@ describe("SHELL: controlled macOS package pipeline", () => {
     })).toThrow(/already running/i);
   });
 
-  it("runs upstream npm ci in CI mode so nested Husky cannot install parent repository hooks", () => {
+  it("installs prepared dependencies with npm ci only, and runs Electron's installer directly with the pinned Node", () => {
     const root = mkdtempSync(join(tmpdir(), "qdb-package-ci-"));
     temporaryRoots.push(root);
     const tree = join(root, "prepared-code-oss");
-    const capturePath = join(root, "install-environment.txt");
+    const npmLog = join(root, "npm-invocations.jsonl");
+    const electronLog = join(root, "electron-install.json");
     const npmCli = join(root, "npm-cli.cjs");
-    mkdirSync(tree, { recursive: true });
-    writeFileSync(
-      npmCli,
-      [
-        "const fs = require('node:fs');",
-        "const path = require('node:path');",
-        "fs.writeFileSync(process.env.QDEVBOT_TEST_INSTALL_ENV, process.env.CI || '');",
-        "const bin = path.join(process.cwd(), 'node_modules', '.bin');",
-        "fs.mkdirSync(bin, { recursive: true });",
-        "fs.writeFileSync(path.join(bin, 'gulp'), '#!/bin/sh\\n');",
-      ].join("\n"),
-    );
-    mkdirSync(join(tree, "node_modules", "electron"), { recursive: true });
-    writeFileSync(join(tree, "package.json"), "{}\n");
-    writeFileSync(join(tree, "node_modules", "electron", "install.js"), "require('node:fs').writeFileSync(process.env.QDEVBOT_TEST_INSTALL_ENV, process.env.CI || '');\n");
+    // A faithful stand-in for npm: it accepts only the commands the packager
+    // is allowed to send (`ci`, optionally `--ignore-scripts`), rejects anything
+    // else the way npm does ("Unknown command"), and records each invocation in
+    // its own log. It carries a shebang and the exec bit because macOS runs the
+    // npm CLI directly.
+    writeFileSync(npmCli, [
+      "#!/usr/bin/env node",
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const args = process.argv.slice(2);",
+      "fs.appendFileSync(process.env.QDEVBOT_TEST_NPM_LOG, JSON.stringify({ args, cwd: process.cwd(), ci: process.env.CI }) + '\\n');",
+      "if (args[0] !== 'ci' || args.slice(1).some((arg) => arg !== '--ignore-scripts')) {",
+      "  console.error(`Unknown command: \"${args.join(' ')}\"`);",
+      "  process.exit(1);",
+      "}",
+      "if (args.includes('--ignore-scripts')) {",
+      "  const bin = path.join(process.cwd(), 'node_modules', '.bin');",
+      "  fs.mkdirSync(bin, { recursive: true });",
+      "  fs.writeFileSync(path.join(bin, 'gulp'), '#!/bin/sh\\n');",
+      "}",
+      "",
+    ].join("\n"));
+    chmodSync(npmCli, 0o755);
+    write(join(tree, "package.json"), "{}\n");
+    // macOS seeds the pinned ripgrep and Electron download caches from this lock first.
+    write(join(tree, "package-lock.json"), JSON.stringify({ packages: {
+      "node_modules/@vscode/ripgrep": { version: "1.15.9" },
+      "node_modules/electron": { version: "32.2.6" },
+    } }));
+    write(join(tree, "node_modules", "electron", "install.js"), [
+      "require('node:fs').writeFileSync(process.env.QDEVBOT_TEST_ELECTRON_LOG, JSON.stringify({",
+      "  script: __filename, node: process.execPath, args: process.argv.slice(2), ci: process.env.CI,",
+      "}));",
+      "",
+    ].join("\n"));
+    write(join(tree, "build", "npm", "dirs.js"), "exports.dirs = ['build', 'extensions', 'extensions/with-lock', 'remote'];\n");
+    write(join(tree, "build", "package-lock.json"), "{}\n");
+    write(join(tree, "extensions", "with-lock", "package-lock.json"), "{}\n");
+    write(join(tree, "remote", "package-lock.json"), "{}\n");
 
-    const previousNpmExecPath = process.env.npm_execpath;
-    const previousCapturePath = process.env.QDEVBOT_TEST_INSTALL_ENV;
-    const previousCi = process.env.CI;
+    const saved = { npm_execpath: process.env.npm_execpath, CI: process.env.CI, npmLog: process.env.QDEVBOT_TEST_NPM_LOG, electronLog: process.env.QDEVBOT_TEST_ELECTRON_LOG };
+    // As under `npm run`, the ambient npm is the same CLI.
     process.env.npm_execpath = npmCli;
-    process.env.QDEVBOT_TEST_INSTALL_ENV = capturePath;
+    process.env.QDEVBOT_TEST_NPM_LOG = npmLog;
+    process.env.QDEVBOT_TEST_ELECTRON_LOG = electronLog;
     process.env.CI = "false";
+    let gulp: string;
     try {
-      __testUtils.ensurePreparedDependencies(tree, true, { npmCli });
+      gulp = __testUtils.ensurePreparedDependencies(tree, true, { npmCli });
     } finally {
-      if (previousNpmExecPath === undefined) delete process.env.npm_execpath;
-      else process.env.npm_execpath = previousNpmExecPath;
-      if (previousCapturePath === undefined) delete process.env.QDEVBOT_TEST_INSTALL_ENV;
-      else process.env.QDEVBOT_TEST_INSTALL_ENV = previousCapturePath;
-      if (previousCi === undefined) delete process.env.CI;
-      else process.env.CI = previousCi;
+      for (const [key, value] of [["npm_execpath", saved.npm_execpath], ["CI", saved.CI], ["QDEVBOT_TEST_NPM_LOG", saved.npmLog], ["QDEVBOT_TEST_ELECTRON_LOG", saved.electronLog]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
 
-    expect(readFileSync(capturePath, "utf8")).toBe("true");
+    const npmCalls = readFileSync(npmLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(npmCalls.map((call) => ({ ...call, cwd: resolve(call.cwd) }))).toEqual([
+      { args: ["ci", "--ignore-scripts"], cwd: resolve(tree), ci: "true" },
+      { args: ["ci"], cwd: resolve(tree, "build"), ci: "true" },
+      { args: ["ci"], cwd: resolve(tree, "extensions", "with-lock"), ci: "true" },
+    ]);
+    const electron = JSON.parse(readFileSync(electronLog, "utf8"));
+    expect(resolve(electron.script)).toBe(resolve(tree, "node_modules", "electron", "install.js"));
+    expect(electron.node).toBe(process.execPath);
+    expect(electron.args).toEqual([]);
+    expect(electron.ci).toBe("true");
+    expect(gulp).toBe(join(tree, "node_modules", ".bin", "gulp"));
   });
 
   it("keeps prepared-source attestation stable across repeat Code OSS builds", () => {
