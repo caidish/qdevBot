@@ -6523,7 +6523,7 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
     });
   });
 
-  it("accepts a frozen Station snapshot rebound to a runtime already approved by the host verifier", async () => {
+  it("rejects a frozen Station snapshot rebound to a different runtime fingerprint", async () => {
     const provider = safetyProvider({
       providerId: "lab.compatible-runtime-provider",
       providerRevision: sha256("compatible-runtime-provider-v1"),
@@ -6535,11 +6535,7 @@ describe("LocalDesktopRuntimeDriver Stop wiring", () => {
 
     await expect(restartDriver().previewSafetyFinalization(snapshot.snapshotId, {
       preserveDeclaredState: true,
-    })).resolves.toMatchObject({
-      providerId: provider.providerId,
-      providerRevision: provider.providerRevision,
-      preserveDeclaredStateAllowed: true,
-    });
+    })).rejects.toThrow(/execution authorization is invalid/i);
   });
 
   it("refuses safety authorization when provider health identities differ from the frozen descriptor", async () => {

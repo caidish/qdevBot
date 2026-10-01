@@ -983,6 +983,7 @@ function parseSnapshotAuthority(
       !authorization || !receipt || !executionAuthorizationVerifier?.(authorization, receipt, snapshot) ||
       snapshot.stationRevisionId !== authorization.authority.stationRevisionId ||
       snapshot.stationRevisionManifestSha256 !== authorization.authority.manifestSha256 ||
+      snapshot.runtimeFingerprintHash !== authorization.authority.runtimeFingerprintHash ||
       snapshot.profileHash !== authorization.authority.stationYamlSha256 ||
       createHash("sha256").update(canonicalJson(descriptor)).digest("hex") !==
         authorization.authority.controlDescriptorSha256 ||
