@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -41,7 +42,17 @@ async function stopDaemon(pid: number): Promise<void> {
 afterEach(async () => {
   for (const pid of daemonPids.splice(0)) await stopDaemon(pid);
   for (const supervisor of supervisors.splice(0)) await supervisor.close();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) {
+    // A daemon a bridge spawned before an assertion failed is known only
+    // through the PID attestation it wrote into its runtime directory (the
+    // root itself in these tests). Stop it before the root is removed.
+    const pidPath = join(root, "qdevbot-desktop.pid");
+    if (existsSync(pidPath)) {
+      const pid = Number(readFileSync(pidPath, "utf8").trim());
+      if (Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid) await stopDaemon(pid);
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 function makeBridge(runtimeDirectory: string, events: Record<string, unknown>[] = []) {
@@ -434,25 +445,45 @@ describe("Desktop persistent supervisor bridge", () => {
     await bridge.dispose();
   });
 
-  it("replaces an idle supervisor from an older installed application build", async () => {
+  it("replaces an idle supervisor from an older installed application build by closing it gracefully", async () => {
     const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-build-upgrade-"));
     roots.push(runtimeDirectory);
     const oldBuildId = "1".repeat(64);
     const newBuildId = "2".repeat(64);
     const environment = { HOME: runtimeDirectory };
 
+    // The old supervisor is spawned here, not by a bridge, so its exit can be
+    // observed: a graceful close returns from the CLI's main() with code 0,
+    // a signal on Windows ends it with code 1 and no cleanup. stderr stays a
+    // pipe: with stderr discarded, koffi's exit-time stdout sync failure on
+    // Windows turns a clean exit into an abort code (pre-existing, unrelated).
+    const oldDaemon = spawn(process.execPath, [CLI, "--mode", "desktop-supervisor"], {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: {
+        ...process.env,
+        ...environment,
+        QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: runtimeDirectory,
+        QDEVBOT_DESKTOP_BUILD_ID: oldBuildId,
+      },
+    });
+    const oldPid = oldDaemon.pid!;
+    daemonPids.push(oldPid);
+    oldDaemon.stderr!.resume();
+    const oldExit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolvePromise) => {
+      oldDaemon.once("exit", (code, signal) => resolvePromise({ code, signal }));
+    });
     const oldBridge = new DesktopSupervisorBridge({
-      command: process.execPath,
-      args: [CLI, "--mode", "desktop-supervisor"],
+      command: "/must/not/spawn/while/old/daemon/is/live",
+      args: [],
       runtimeDirectory,
-      environment,
       expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
       expectedBuildId: oldBuildId,
+      spawnSupervisorIfMissing: false,
       onEvent: () => {},
       onDiagnostics: () => {},
     });
     await oldBridge.start();
-    const oldPid = oldBridge.pid!;
+    expect(oldBridge.pid).toBe(oldPid);
     await oldBridge.dispose();
 
     const upgradedBridge = new DesktopSupervisorBridge({
@@ -471,11 +502,86 @@ describe("Desktop persistent supervisor bridge", () => {
 
     expect(upgradedPid).not.toBe(oldPid);
     expect(() => process.kill(oldPid, 0)).toThrow();
+    daemonPids.splice(daemonPids.indexOf(oldPid), 1);
+    // The old supervisor closed itself: it ran its own cleanup and exited
+    // normally, instead of being terminated by a signal.
+    expect(await oldExit).toEqual({ code: 0, signal: null });
     expect(JSON.parse(readFileSync(upgradedBridge.buildPath, "utf8"))).toEqual({
       schemaVersion: 1,
       buildId: newBuildId,
       pid: upgradedPid,
     });
+    expect(Number(readFileSync(upgradedBridge.pidPath, "utf8").trim())).toBe(upgradedPid);
+    if (process.platform === "win32") {
+      expect(readFileSync(upgradedBridge.pipeKeyPath, "utf8").split("\n")[1]).toBe(String(upgradedPid));
+    }
+    await upgradedBridge.dispose();
+  });
+
+  it("replaces an older supervisor that predates the shutdown request by signalling it and clearing the files it owned", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-build-upgrade-legacy-"));
+    roots.push(runtimeDirectory);
+    const oldBuildId = "5".repeat(64);
+    const newBuildId = "6".repeat(64);
+    const methodsLogPath = join(runtimeDirectory, "legacy-methods.log");
+    writeFileSync(methodsLogPath, "");
+
+    const legacy = spawn(process.execPath, [
+      join(process.cwd(), "node_modules", "vite-node", "vite-node.mjs"),
+      join(process.cwd(), "tests", "desktop-ui", "fixtures", "legacy-supervisor.mts"),
+      JSON.stringify({ runtimeDirectory, buildId: oldBuildId, methodsLogPath }),
+    ], { cwd: process.cwd(), stdio: ["ignore", "pipe", "pipe"], env: process.env });
+    const legacyPid = legacy.pid!;
+    daemonPids.push(legacyPid);
+    const legacyExit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolvePromise) => {
+      legacy.once("exit", (code, signal) => resolvePromise({ code, signal }));
+    });
+    let legacyStderr = "";
+    legacy.stderr!.setEncoding("utf8");
+    legacy.stderr!.on("data", (chunk: string) => { legacyStderr += chunk; });
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      let buffered = "";
+      legacy.stdout!.setEncoding("utf8");
+      legacy.stdout!.on("data", (chunk: string) => {
+        buffered += chunk;
+        if (buffered.includes("\n")) resolvePromise();
+      });
+      legacy.once("exit", (code) => rejectPromise(new Error(`legacy supervisor exited early (${code}): ${legacyStderr}`)));
+    });
+    expect(existsSync(join(runtimeDirectory, "qdevbot-desktop.pid"))).toBe(true);
+
+    const upgradedBridge = new DesktopSupervisorBridge({
+      command: process.execPath,
+      args: [CLI, "--mode", "desktop-supervisor"],
+      runtimeDirectory,
+      environment: { HOME: runtimeDirectory },
+      expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
+      expectedBuildId: newBuildId,
+      onEvent: () => {},
+      onDiagnostics: () => {},
+    });
+    await upgradedBridge.start();
+    const upgradedPid = upgradedBridge.pid!;
+    daemonPids.push(upgradedPid);
+
+    // The bridge asked first; only the refusal led to the signal.
+    expect(readFileSync(methodsLogPath, "utf8").split("\n").filter(Boolean)).toContain("desktop.supervisor.shutdown");
+    const exit = await legacyExit;
+    daemonPids.splice(daemonPids.indexOf(legacyPid), 1);
+    expect(exit.code === 0 && exit.signal === null).toBe(false);
+    expect(() => process.kill(legacyPid, 0)).toThrow();
+    expect(upgradedPid).not.toBe(legacyPid);
+    // Every endpoint file now names the new supervisor; nothing of the legacy
+    // one was left for it to trip over.
+    expect(JSON.parse(readFileSync(upgradedBridge.buildPath, "utf8"))).toEqual({
+      schemaVersion: 1,
+      buildId: newBuildId,
+      pid: upgradedPid,
+    });
+    expect(Number(readFileSync(upgradedBridge.pidPath, "utf8").trim())).toBe(upgradedPid);
+    if (process.platform === "win32") {
+      expect(readFileSync(upgradedBridge.pipeKeyPath, "utf8").split("\n")[1]).toBe(String(upgradedPid));
+    }
     await upgradedBridge.dispose();
   });
 

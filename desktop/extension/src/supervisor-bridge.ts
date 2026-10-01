@@ -18,6 +18,7 @@ import {
   readFileSync,
   realpathSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -53,6 +54,7 @@ function delay(milliseconds: number): Promise<void> {
 
 const DEFAULT_SUPERVISOR_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_WINDOWS_SUPERVISOR_STARTUP_TIMEOUT_MS = 60_000;
+const DESKTOP_SUPERVISOR_SHUTDOWN_METHOD = "desktop.supervisor.shutdown";
 const WINDOWS_SUPERVISOR_CONNECT_ATTEMPT_MS = 10_000;
 const WINDOWS_SUPERVISOR_RETRY_DELAY_MS = 50;
 const WINDOWS_PIPE_ATTESTATION_TIMEOUT = "Desktop supervisor named-pipe proxy timed out before attestation.";
@@ -665,27 +667,39 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
 
   private async restartSupervisorForBuild(expectedBuildId: string): Promise<void> {
     const stalePid = this.readAndValidatePid();
+    // Ask the idle supervisor to close itself over the authenticated
+    // connection, then wait until it has exited and removed its endpoint
+    // files. An older supervisor that does not know the shutdown method is
+    // the only case that still gets a signal; on Windows that is a hard kill,
+    // so the files it provably owned are removed here instead.
+    const shutdown = await this.sendRequest({
+      schemaVersion: this.options.expectedSchemaVersion,
+      requestId: "__build_shutdown__",
+      sessionId: null,
+      method: DESKTOP_SUPERVISOR_SHUTDOWN_METHOD,
+      payload: {},
+    }, 30_000).catch((error: Error) => ({ ok: false, error: { code: "TRANSPORT", message: error.message } }));
     const socket = this.socket;
     this.lines?.close();
     this.lines = null;
     this.socket = null;
     if (socket && !socket.destroyed) socket.destroy();
-    process.kill(stalePid, "SIGTERM");
-
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      try {
-        process.kill(stalePid, 0);
-      } catch {
-        break;
-      }
-      await delay(50);
+    const refusal = shutdown.ok === true ? null : (shutdown.error as { code?: unknown; message?: unknown } | undefined);
+    if (refusal && refusal.code !== "INVALID_REQUEST") {
+      throw new Error(`The old Desktop supervisor refused to close for the application upgrade: ${String(refusal.message ?? refusal.code)}`);
     }
-    try {
-      process.kill(stalePid, 0);
+    if (refusal) {
+      // Pre-shutdown-RPC supervisor: it answers "Unknown Desktop method".
+      process.kill(stalePid, "SIGTERM");
+    }
+
+    if (!await this.waitForSupervisorExit(stalePid, 10_000)) {
       throw new Error("The old Desktop supervisor did not stop for the application upgrade.");
-    } catch (error) {
-      if (error instanceof Error && error.message.includes("did not stop")) throw error;
+    }
+    if (refusal) this.removeEndpointFilesOwnedBy(stalePid);
+    const residue = this.supervisorEndpointResidue();
+    if (residue.length > 0) {
+      throw new Error(`The old Desktop supervisor stopped but left ${residue.join(", ")} behind.`);
     }
 
     const spawnedPid = this.options.spawnSupervisorIfMissing !== false
@@ -702,6 +716,63 @@ export class DesktopSupervisorBridge implements DesktopTransportBridge {
       throw new Error("The restarted Desktop supervisor does not match the installed application build.");
     }
     this.report("running", "updated the idle Desktop supervisor to the installed application build");
+  }
+
+  private async waitForSupervisorExit(pid: number, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        return true;
+      }
+      await delay(50);
+    }
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /** The endpoint files a supervisor writes into the runtime directory and
+   * removes when it closes itself. Anything listed here after an exit is a
+   * stale attestation the next launch would trip over. */
+  private supervisorEndpointResidue(): string[] {
+    const left: string[] = [];
+    if (existsSync(this.pidPath)) left.push("PID attestation");
+    if (existsSync(this.buildPath)) left.push("build identity");
+    if (process.platform === "win32") {
+      if (existsSync(this.pipeKeyPath)) left.push("pipe key");
+    } else if (existsSync(this.socketPath)) {
+      left.push("socket");
+    }
+    return left;
+  }
+
+  /** Remove the endpoint files that record `pid` as their writer. Files that
+   * name another process are left alone: they belong to a supervisor this
+   * bridge did not stop. Used only after a signal-terminated (pre-shutdown-RPC)
+   * supervisor, which never runs its own cleanup. */
+  private removeEndpointFilesOwnedBy(pid: number): void {
+    const regularFile = (path: string): boolean => existsSync(path) && !lstatSync(path).isSymbolicLink() && lstatSync(path).isFile();
+    if (regularFile(this.pidPath) && Number.parseInt(readFileSync(this.pidPath, "utf8").trim(), 10) === pid) unlinkSync(this.pidPath);
+    if (regularFile(this.buildPath)) {
+      try {
+        const record = JSON.parse(readFileSync(this.buildPath, "utf8")) as { pid?: unknown };
+        if (record.pid === pid) unlinkSync(this.buildPath);
+      } catch {
+        // An unreadable build identity is not evidence of ownership; leave it.
+      }
+    }
+    if (process.platform === "win32") {
+      if (regularFile(this.pipeKeyPath) && readFileSync(this.pipeKeyPath, "utf8").split("\n", 3)[1] === String(pid)) unlinkSync(this.pipeKeyPath);
+    } else if (existsSync(this.socketPath) && lstatSync(this.socketPath).isSocket()) {
+      // A Unix socket carries no writer identity; the PID file that named this
+      // supervisor was the proof, and the listener is gone with the process.
+      unlinkSync(this.socketPath);
+    }
   }
 
   private dispatch(line: string): void {
