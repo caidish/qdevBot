@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -212,6 +212,48 @@ describe("desktop build lock ownership", () => {
     const lock = acquireDesktopBuildLock(cacheDir, "after-manual-cleanup");
     expect(lock.owns()).toBe(true);
     lock.release();
+  });
+
+  it("returns a working handle when the private record cannot be removed after the lock was published", () => {
+    const { root, cacheDir, lockPath } = cacheFixture();
+    const realUnlink = fs.unlinkSync;
+    vi.spyOn(fs, "unlinkSync").mockImplementation((path: fs.PathLike) => {
+      if (String(path).startsWith(`${lockPath}.`) && String(path).endsWith(".tmp")) {
+        throw Object.assign(new Error(`EPERM: simulated scanner hold, unlink '${String(path)}'`), { code: "EPERM" });
+      }
+      return realUnlink(path);
+    });
+    syncBuiltinESMExports();
+    let lock: ReturnType<typeof acquireDesktopBuildLock> | undefined;
+    try {
+      lock = acquireDesktopBuildLock(cacheDir, "published");
+      expect(lock.owns()).toBe(true);
+      expect(JSON.parse(readFileSync(lockPath, "utf8")).operation).toBe("published");
+    } finally {
+      lock?.release();
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+    expect(existsSync(lockPath), "release must still remove the published lock").toBe(false);
+    expect(readdirSync(root).filter((name) => name.endsWith(".tmp")).length).toBeLessThanOrEqual(1);
+  });
+
+  it("refuses a filesystem without hard links instead of publishing a record non-atomically", () => {
+    const { root, cacheDir, lockPath } = cacheFixture();
+    const realLink = fs.linkSync;
+    vi.spyOn(fs, "linkSync").mockImplementation((existing: fs.PathLike, created: fs.PathLike) => {
+      if (String(created) === lockPath) throw Object.assign(new Error("ENOTSUP: simulated filesystem without hard links"), { code: "ENOTSUP" });
+      return realLink(existing, created);
+    });
+    syncBuiltinESMExports();
+    try {
+      expect(() => acquireDesktopBuildLock(cacheDir, "no-hard-links")).toThrow(/cannot be published atomically.*hard links/);
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+    expect(existsSync(lockPath)).toBe(false);
+    expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("retries when the lock disappears between the exclusive create and the read (ENOENT is a retry)", () => {

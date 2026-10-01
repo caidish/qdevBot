@@ -230,23 +230,42 @@ function writeDurably(path, text, flags) {
   }
 }
 
-/** Publish a complete record at `path`; throws EEXIST when the name is taken. */
-function publishRecord(path, record) {
-  const text = `${JSON.stringify(record)}\n`;
-  const exclusive = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
-  const temporary = `${path}.${record.nonce}.tmp`;
-  writeDurably(temporary, text, exclusive);
+function privateRecordPath(path, record) {
+  return `${path}.${record.nonce}.tmp`;
+}
+
+/** Best effort: the private copy is garbage once publication succeeded or failed. */
+function discardPrivateRecord(temporary) {
   try {
+    unlinkSync(temporary);
+  } catch {
+    // A scanner holding the file must not turn a published lock into a failure.
+  }
+}
+
+/**
+ * Publish a complete record at `path`; throws EEXIST when the name is taken.
+ * Publication is link() only: a filesystem without hard links is refused
+ * rather than exposing a half-written record through a non-atomic write.
+ */
+function publishRecord(path, record) {
+  const temporary = privateRecordPath(path, record);
+  try {
+    writeDurably(temporary, `${JSON.stringify(record)}\n`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
     try {
       linkSync(temporary, path);
     } catch (error) {
-      if (error?.code === "EEXIST" || !["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL"].includes(error?.code)) throw error;
-      // A filesystem without hard links: fall back to an exclusive create.
-      writeDurably(path, text, exclusive);
+      if (["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL"].includes(error?.code)) {
+        throw new Error(
+          `Desktop build lock cannot be published atomically here (${error.code}: hard links unavailable): ${path}.`
+          + " Keep the shell cache on a local filesystem that supports hard links (NTFS, APFS, ext4).",
+        );
+      }
+      throw error;
     }
     return lstatSync(path);
   } finally {
-    ignoreMissing(() => unlinkSync(temporary));
+    discardPrivateRecord(temporary);
   }
 }
 
@@ -330,6 +349,7 @@ export function acquireDesktopBuildLock(cacheDir, operation, options = {}) {
         if (released) return;
         released = true;
         removeExact(lockPath, owned);
+        discardPrivateRecord(privateRecordPath(lockPath, record));
       },
     };
   }
