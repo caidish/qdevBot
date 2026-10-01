@@ -108,3 +108,44 @@ describe("Project server shutdown (P06)", () => {
     expect(() => process.kill(-leader.pid!, 0)).toThrow();
   }, 20_000);
 });
+
+interface CandidateInternals {
+  terminateCandidateChild(child: ChildProcess): Promise<void>;
+}
+
+describe("rejected startup candidate rollback (P07)", () => {
+  it("closes the lifecycle pipe first and sends no signal when the candidate then exits", async () => {
+    vi.useFakeTimers();
+    const { child, signals } = fakeChild([]);
+    let pipeEnded = false;
+    (child as unknown as { stdio: unknown[] }).stdio = [null, null, null, null, null, {
+      destroyed: false,
+      end: () => {
+        pipeEnded = true;
+        (child as unknown as { exitCode: number }).exitCode = 0;
+        queueMicrotask(() => (child as unknown as EventEmitter).emit("close", 0, null));
+      },
+    }];
+    const { driver } = driverOwning(child);
+
+    const terminating = (driver as unknown as CandidateInternals).terminateCandidateChild(child);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await expect(terminating).resolves.toBeUndefined();
+    expect(pipeEnded).toBe(true);
+    expect(signals).toEqual([]);
+  });
+
+  it("escalates and reports a candidate whose handles never close", async () => {
+    vi.useFakeTimers();
+    const { child, signals } = fakeChild([]);
+    const { driver } = driverOwning(child);
+
+    const terminating = (driver as unknown as CandidateInternals).terminateCandidateChild(child);
+    const outcome = expect(terminating).rejects.toThrow("Rejected JupyterLab startup candidate did not close its process handles.");
+    await vi.advanceTimersByTimeAsync(4_000);
+    await outcome;
+
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+  });
+});

@@ -5595,13 +5595,11 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   }
 
   private async terminateCandidateChild(child: ChildProcess): Promise<void> {
-    // TODO(ledger:P07): Windows side kept pending PM ruling. Desktop side: returned early unless the detached POSIX process group was alive, then SIGTERM/SIGKILL the whole group via signalDetachedProcessGroup / waitForProcessTreeExit, without ending the lifecycle pipe or awaiting handle close.
+    // Closing the lifecycle pipe lets the candidate's watchdog end it (and, on
+    // macOS/Linux, its process group) gracefully before any signal is sent.
     const lifecycle = child.stdio.at(5) as Writable | null | undefined;
     if (lifecycle && !lifecycle.destroyed) lifecycle.end();
-    if (await waitForClose(child, 500)) return;
-    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-    if (!await waitForClose(child, 1_000)) child.kill("SIGKILL");
-    if (!await waitForClose(child, 2_000)) {
+    if (!await stopRuntimeProcessTree(child, 500, 1_000)) {
       throw new Error("Rejected JupyterLab startup candidate did not close its process handles.");
     }
   }
