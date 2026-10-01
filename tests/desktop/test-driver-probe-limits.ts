@@ -46,10 +46,13 @@ describe("driver probe limits (S06: 15 s CPU, 20 s wall clock on both platforms)
     expect(windows.limits).toEqual({ cpuSeconds: 15, timeoutMs: 20_000 });
   });
 
-  it("gives the Windows native host the same CPU budget in its Job object", () => {
+  it("gives the Windows native host the same CPU budget in its Job object, for driver probe runs only", () => {
     const source = readFileSync(NATIVE_HOST_SOURCE, "utf8");
-    expect(source).toContain("limits.BasicLimitInformation.PerProcessUserTimeLimit = 15L * 10000000L;");
-    expect(source).not.toMatch(/PerProcessUserTimeLimit = (?!15L)/);
+    expect(source).toContain("private const long DriverProbeCpuSeconds = 15;");
+    expect(source).toContain("private const long CapabilityInspectionCpuSeconds = 8;");
+    expect(source).toContain("limits.BasicLimitInformation.PerProcessUserTimeLimit = options.CpuSeconds * 10000000L;");
+    expect(source).not.toMatch(/PerProcessUserTimeLimit = (?!options\.CpuSeconds)/);
+    // Behaviour on the real host: tests/desktop/test-windows-sandbox-host-cpu-budget.ts.
   });
 
   it.skipIf(process.platform !== "win32")("ships a native host built from the 15 s source", () => {

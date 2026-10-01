@@ -85,9 +85,10 @@ export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
 
 /** Driver probe budgets, shared by both platforms. The macOS worker applies
  * the CPU bound through RLIMIT_CPU; the Windows AppContainer host applies the
- * same 15 s through its Job object (`desktop/native/windows-sandbox-host.cs`).
- * The wall clock is this runner's own timer on macOS and `--timeout-ms` on
- * Windows. */
+ * same 15 s through its Job object when this runner passes
+ * `--cpu-budget driver-probe` (`desktop/native/windows-sandbox-host.cs`;
+ * capability inspection keeps the host's 8 s default). The wall clock is this
+ * runner's own timer on macOS and `--timeout-ms` on Windows. */
 export const DRIVER_PROBE_CPU_SECONDS = 15;
 export const DRIVER_PROBE_WALL_CLOCK_MS = 20_000;
 
@@ -1107,6 +1108,9 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
       "--runtime-root", runtime.python.prefixRealPath,
       "--base-runtime-root", runtime.python.basePrefixRealPath,
       "--timeout-ms", String(this.timeoutMs),
+      // The host's 15 s driver probe budget; without it the host applies the
+      // 8 s capability-inspection budget.
+      "--cpu-budget", "driver-probe",
       "--",
       ...child,
     ];

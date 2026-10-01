@@ -46,6 +46,12 @@ internal static class QDevBotWindowsSandboxHost
     private const uint WaitObject0 = 0;
     private const uint WaitTimeout = 258;
     private const uint Infinite = 0xFFFFFFFF;
+    // Job object user-time budgets per run mode. A run is capability inspection
+    // (8 s, the same bound as the macOS capability worker) unless the caller
+    // passes --cpu-budget driver-probe (15 s, the bound the macOS driver probe
+    // worker applies through RLIMIT_CPU).
+    private const long CapabilityInspectionCpuSeconds = 8;
+    private const long DriverProbeCpuSeconds = 15;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct StartupInfo
@@ -291,6 +297,7 @@ internal static class QDevBotWindowsSandboxHost
         public string RuntimeRoot;
         public string BaseRuntimeRoot;
         public int TimeoutMilliseconds;
+        public long CpuSeconds;
         public string Executable;
         public string[] Arguments;
     }
@@ -497,6 +504,15 @@ internal static class QDevBotWindowsSandboxHost
         {
             throw new ArgumentException("sandbox host options are incomplete");
         }
+        long cpuSeconds = CapabilityInspectionCpuSeconds;
+        if (values.ContainsKey("--cpu-budget"))
+        {
+            if (values["--cpu-budget"] == "driver-probe") cpuSeconds = DriverProbeCpuSeconds;
+            else if (values["--cpu-budget"] != "capability-inspection")
+            {
+                throw new ArgumentException("unknown sandbox host CPU budget");
+            }
+        }
         string runRoot = ExistingDirectory(values["--run-root"], "run root");
         string runtimeRoot = ExistingDirectory(values["--runtime-root"], "runtime root");
         string baseRuntimeRoot = ExistingDirectory(values["--base-runtime-root"], "base runtime root");
@@ -509,6 +525,7 @@ internal static class QDevBotWindowsSandboxHost
             RuntimeRoot = runtimeRoot,
             BaseRuntimeRoot = baseRuntimeRoot,
             TimeoutMilliseconds = timeout,
+            CpuSeconds = cpuSeconds,
             Executable = executable,
             Arguments = childArguments,
         };
@@ -984,10 +1001,10 @@ internal static class QDevBotWindowsSandboxHost
             job = CreateJobObject(IntPtr.Zero, null);
             if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObjectW failed");
             JobObjectExtendedLimitInformation limits = new JobObjectExtendedLimitInformation();
-            // Driver probe CPU budget: 15 s of user time, the same bound the
-            // macOS worker applies through RLIMIT_CPU. The wall clock comes from
-            // --timeout-ms (the TypeScript runner's 20 s default) plus one second.
-            limits.BasicLimitInformation.PerProcessUserTimeLimit = 15L * 10000000L;
+            // User-time budget of this run mode (see CapabilityInspectionCpuSeconds /
+            // DriverProbeCpuSeconds). The wall clock comes from --timeout-ms (the
+            // driver probe runner's 20 s default) plus one second.
+            limits.BasicLimitInformation.PerProcessUserTimeLimit = options.CpuSeconds * 10000000L;
             limits.BasicLimitInformation.LimitFlags = JobObjectLimitProcessTime | JobObjectLimitActiveProcess | JobObjectLimitKillOnJobClose;
             limits.BasicLimitInformation.ActiveProcessLimit = 1;
             IntPtr limitsPointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation)));
