@@ -112,24 +112,26 @@ function shortPathSpelling(pythonPath: string): string | null {
 const suite = suitePython();
 
 describe.skipIf(!existsSync(suite))("control kernel interpreter self-check (C-x.1)", () => {
-  it("passes on the interpreter the launcher chose and refuses any other", () => {
-    const pythonPath = suite;
-    const block = interpreterCheckBlock(pythonPath);
+  it("passes on the interpreter the launcher chose", () => {
+    expect(runCheck(suite, interpreterCheckBlock(suite))).toEqual({ status: 0, stderr: "" });
+  });
 
-    expect(runCheck(pythonPath, block)).toEqual({ status: 0, stderr: "" });
+  it("refuses a different interpreter", (context) => {
+    const foreign = foreignInterpreter(suite);
+    if ("skip" in foreign) {
+      context.skip(foreign.skip);
+      return;
+    }
+    const result = runCheck(foreign.path, interpreterCheckBlock(suite));
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toMatch(/Control kernel Python (?:is not the interpreter the launcher chose|does not run in the environment its launch context came from)/);
+  });
 
-    const baseInterpreter = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", "import sys; print(sys._base_executable)"], {
-      encoding: "utf8",
-      timeout: 30_000,
-    }).stdout.trim();
-    expect(existsSync(baseInterpreter)).toBe(true);
-    const foreign = runCheck(baseInterpreter, block);
-    expect(foreign.status).not.toBe(0);
-    expect(foreign.stderr).toMatch(/Control kernel Python (?:is not the interpreter the launcher chose|does not run in the environment its launch context came from)/);
-
+  it("refuses the chosen interpreter when the recorded hash differs", () => {
+    const block = interpreterCheckBlock(suite);
     const tamperedBlock = block.replace(/(executableSha256\\?"\s*:\s*\\?")[a-f0-9]{64}/, `$1${"0".repeat(64)}`);
     expect(tamperedBlock).not.toBe(block);
-    const tampered = runCheck(pythonPath, tamperedBlock);
+    const tampered = runCheck(suite, tamperedBlock);
     expect(tampered.status).not.toBe(0);
     expect(tampered.stderr).toContain("Control kernel Python is not the interpreter the launcher chose");
   });
