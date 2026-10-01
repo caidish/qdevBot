@@ -4419,6 +4419,7 @@ describe("DesktopAdapter", () => {
     const initialStatus = await adapter.handle(request("runtime.managed.status", {}));
     expect(initialStatus, JSON.stringify(initialStatus, null, 2))
       .toMatchObject({ ok: true, payload: { runtime: { state: "not-installed" } } });
+    expect((initialStatus as { payload?: { runtime?: unknown } }).payload?.runtime).not.toBeInstanceOf(Promise);
     const installed = await adapter.handle(request("runtime.managed.install", {}));
     expect(installed, JSON.stringify(installed, null, 2)).toMatchObject({
       ok: true,
