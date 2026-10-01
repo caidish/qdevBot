@@ -67,7 +67,7 @@ import { fileURLToPath } from "url";
 export interface CreateQdevBotSessionOptions {
   /** Working directory for the agent (default: process.cwd()) */
   cwd?: string;
-  /** Session ID for persistence (default: new random session) */
+  /** Resume a persisted session by ID, unique ID prefix, file name, or path (default: new random session) */
   sessionId?: string;
   /** Resume an existing session file path */
   resumeSession?: string;
@@ -194,6 +194,7 @@ export async function createQdevBotSession(
   } else if (opts.resumeSession) {
     sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir(), cwd);
   } else if (opts.sessionId) {
+    // TODO(ledger:S13): integration side kept pending PM ruling. main #62 side: resolves --session by id prefix, file name or .jsonl path, without a cwd filter.
     const sessionFile = await resolveSessionFileById(opts.sessionId, cwd);
     sessionManager = SessionManager.open(sessionFile, getSessionsDir());
   } else {
