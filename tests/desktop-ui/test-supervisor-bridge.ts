@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,20 +15,26 @@ const supervisors: DesktopSupervisorServer[] = [];
 const daemonPids: number[] = [];
 const CLI = resolve(__dirname, "../../dist/cli.js");
 
+async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+  }
+  return false;
+}
+
 async function stopDaemon(pid: number): Promise<void> {
   try {
     process.kill(pid, "SIGTERM");
   } catch {
     return;
   }
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      process.kill(pid, 0);
-    } catch {
-      return;
-    }
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
-  }
+  if (await waitForExit(pid, 2_500)) return;
   process.kill(pid, "SIGKILL");
 }
 
@@ -389,6 +395,43 @@ describe("Desktop persistent supervisor bridge", () => {
     await stopDaemon(pid);
     daemonPids.splice(daemonPids.indexOf(pid), 1);
     expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it("shuts the real CLI daemon down over the authenticated bridge and sees it exit only after its endpoint files are gone", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qds-client-quit-"));
+    roots.push(runtimeDirectory);
+    const bridge = new DesktopSupervisorBridge({
+      command: process.execPath,
+      args: [CLI, "--mode", "desktop-supervisor"],
+      runtimeDirectory,
+      environment: { HOME: runtimeDirectory },
+      expectedSchemaVersion: DESKTOP_SCHEMA_VERSION,
+      onEvent: () => {},
+      onDiagnostics: () => {},
+    });
+    await bridge.start();
+    const pid = bridge.pid!;
+    daemonPids.push(pid);
+    expect(existsSync(bridge.pidPath)).toBe(true);
+    if (process.platform === "win32") expect(existsSync(bridge.pipeKeyPath)).toBe(true);
+
+    // The same request patch 0014 sends from Electron main on Quit.
+    expect(await bridge.request({
+      schemaVersion: DESKTOP_SCHEMA_VERSION,
+      requestId: "quit",
+      sessionId: null,
+      method: "desktop.supervisor.shutdown",
+      payload: {},
+    }, 30_000)).toMatchObject({ ok: true, payload: { shutdown: true } });
+
+    const exited = await waitForExit(pid, 15_000);
+    daemonPids.splice(daemonPids.indexOf(pid), 1);
+    expect(exited).toBe(true);
+    // The daemon awaited `closed` before exiting, so nothing it wrote is left behind.
+    expect(existsSync(bridge.pidPath)).toBe(false);
+    if (process.platform === "win32") expect(existsSync(bridge.pipeKeyPath)).toBe(false);
+    else expect(existsSync(bridge.socketPath)).toBe(false);
+    await bridge.dispose();
   });
 
   it("replaces an idle supervisor from an older installed application build", async () => {

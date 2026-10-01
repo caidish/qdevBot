@@ -334,22 +334,29 @@ export async function startDesktopSupervisorServer(
     resolveClosed = resolvePromise;
     rejectClosed = rejectPromise;
   });
+  // Every caller, including the second and later ones, settles only when the
+  // whole shutdown has finished. The endpoint files this process wrote are
+  // removed even when disposal fails, so a client that awaited `closed` never
+  // finds a stale pipe key or PID attestation afterwards.
   closeSupervisor = async () => {
     if (closed) return await closedPromise;
     closed = true;
     try {
-      for (const client of clients) client.destroy();
-      await closeServer(server);
-      await adapter.dispose?.();
-      removeWindowsPipeKey(windowsPipeKey);
-      if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
-      if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
-        const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
-        if (recordedPid === process.pid) unlinkSync(pidPath);
-      }
-      if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) {
-        const record = JSON.parse(readFileSync(buildPath, "utf8")) as { pid?: unknown };
-        if (record.pid === process.pid) unlinkSync(buildPath);
+      try {
+        for (const client of clients) client.destroy();
+        await closeServer(server);
+        await adapter.dispose?.();
+      } finally {
+        removeWindowsPipeKey(windowsPipeKey);
+        if (process.platform !== "win32" && existsSync(socketPath) && lstatSync(socketPath).isSocket()) unlinkSync(socketPath);
+        if (existsSync(pidPath) && !lstatSync(pidPath).isSymbolicLink() && lstatSync(pidPath).isFile()) {
+          const recordedPid = Number.parseInt(readFileSync(pidPath, "utf8").trim(), 10);
+          if (recordedPid === process.pid) unlinkSync(pidPath);
+        }
+        if (existsSync(buildPath) && !lstatSync(buildPath).isSymbolicLink() && lstatSync(buildPath).isFile()) {
+          const record = JSON.parse(readFileSync(buildPath, "utf8")) as { pid?: unknown };
+          if (record.pid === process.pid) unlinkSync(buildPath);
+        }
       }
       resolveClosed();
     } catch (error) {

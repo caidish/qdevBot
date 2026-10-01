@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { createConnection } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -333,6 +334,136 @@ describe("Desktop supervisor socket server", () => {
         expect(await exchange(authenticated, request("still-serving"))).toMatchObject({ requestId: "still-serving", ok: true });
         expect(handled).toBe(1);
         authenticated.destroy();
+      } finally {
+        await supervisor.close();
+      }
+    },
+  );
+
+  it("settles every close() caller only after disposal and endpoint cleanup have finished", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-close-wait-"));
+    roots.push(runtimeDirectory);
+    let releaseDisposal!: () => void;
+    const disposalGate = new Promise<void>((resolvePromise) => { releaseDisposal = resolvePromise; });
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      createAdapter: () => ({
+        async handle(value) {
+          return {
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: value.requestId,
+            sessionId: value.sessionId,
+            ok: true,
+            payload: { projects: [] },
+          } as unknown as DesktopResponse;
+        },
+        async dispose() {
+          await disposalGate;
+        },
+      }),
+    });
+
+    const settled: string[] = [];
+    const first = supervisor.close().then(() => settled.push("first"));
+    const second = supervisor.close().then(() => settled.push("second"));
+    const closedSignal = supervisor.closed.then(() => settled.push("closed"));
+    // Give both callers every chance to return early; none may while disposal is pending.
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 50));
+    expect(settled).toEqual([]);
+    expect(existsSync(supervisor.pidPath)).toBe(true);
+    if (process.platform === "win32") expect(existsSync(supervisor.pipeKeyPath!)).toBe(true);
+
+    releaseDisposal();
+    await Promise.all([first, second, closedSignal]);
+    expect(settled.sort()).toEqual(["closed", "first", "second"]);
+    expect(existsSync(supervisor.pidPath)).toBe(false);
+    if (process.platform === "win32") expect(existsSync(supervisor.pipeKeyPath!)).toBe(false);
+    else expect(existsSync(supervisor.socketPath)).toBe(false);
+  });
+
+  it("removes its endpoint files even when adapter disposal fails, and reports the failure to close() and closed", async () => {
+    const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-close-fail-"));
+    roots.push(runtimeDirectory);
+    const supervisor = await startDesktopSupervisorServer({
+      runtimeDirectory,
+      buildId: "a".repeat(64),
+      createAdapter: () => ({
+        async handle(value) {
+          return {
+            schemaVersion: DESKTOP_SCHEMA_VERSION,
+            requestId: value.requestId,
+            sessionId: value.sessionId,
+            ok: true,
+            payload: { projects: [] },
+          } as unknown as DesktopResponse;
+        },
+        async dispose() {
+          throw new Error("Project server refused to stop.");
+        },
+      }),
+    });
+    const closedOutcome = supervisor.closed.then(() => "resolved", (error: Error) => error.message);
+
+    await expect(supervisor.close()).rejects.toThrow(/refused to stop/);
+    expect(await closedOutcome).toBe("Project server refused to stop.");
+    expect(existsSync(supervisor.pidPath)).toBe(false);
+    expect(existsSync(supervisor.buildPath)).toBe(false);
+    if (process.platform === "win32") expect(existsSync(supervisor.pipeKeyPath!)).toBe(false);
+    else expect(existsSync(supervisor.socketPath)).toBe(false);
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "refuses a Windows pipe peer that presents well-formed evidence without the private key",
+    async () => {
+      const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-wrong-key-"));
+      roots.push(runtimeDirectory);
+      let handled = 0;
+      const errors: string[] = [];
+      const supervisor = await startDesktopSupervisorServer({
+        runtimeDirectory,
+        errorOutput: new Writable({
+          write(chunk: Buffer, _encoding, callback) {
+            errors.push(chunk.toString("utf8"));
+            callback();
+          },
+        }),
+        createAdapter: () => ({
+          async handle(value) {
+            handled += 1;
+            return {
+              schemaVersion: DESKTOP_SCHEMA_VERSION,
+              requestId: value.requestId,
+              sessionId: value.sessionId,
+              ok: true,
+              payload: { projects: [] },
+            } as unknown as DesktopResponse;
+          },
+        }),
+      });
+      try {
+        const raw = createConnection(supervisor.socketPath);
+        await new Promise<void>((resolvePromise, rejectPromise) => {
+          raw.once("connect", () => resolvePromise());
+          raw.once("error", rejectPromise);
+        });
+        const rawReceived: Buffer[] = [];
+        raw.on("data", (chunk: Buffer) => rawReceived.push(chunk));
+        raw.on("error", () => {});
+        const rawClosed = new Promise<void>((resolvePromise) => raw.once("close", () => resolvePromise()));
+        // Correct schema, correct server PID, a key the peer guessed instead of read.
+        const nonce = "7".repeat(64);
+        const mac = createHmac("sha256", Buffer.alloc(32, 0x42))
+          .update(`qdevbot.named-pipe-auth/1\n${process.pid}\n${nonce}`)
+          .digest("hex");
+        raw.write(`${JSON.stringify({ schemaVersion: "qdevbot.named-pipe-auth/1", serverPid: process.pid, nonce, mac })}\n`);
+        await rawClosed;
+        raw.write(`${JSON.stringify(request("after-refusal"))}\n`);
+
+        expect(Buffer.concat(rawReceived).length).toBe(0);
+        expect(handled).toBe(0);
+        expect(errors.join("")).toMatch(/authentication failed/i);
+        expect(existsSync(supervisor.pipeKeyPath!)).toBe(true);
       } finally {
         await supervisor.close();
       }
