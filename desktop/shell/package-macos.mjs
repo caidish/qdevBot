@@ -248,7 +248,7 @@ function seedPreparedElectronCache(tree) {
   downloadPinnedCacheAsset(`https://github.com/electron/electron/releases/download/v${version}/${asset}`, cachePath, expectedSha256);
 }
 
-export function ensurePreparedDependencies(tree, allowInstall) {
+export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
   const gulpPath = existsSync(directGulpPath) ? directGulpPath : shimGulpPath;
@@ -260,9 +260,7 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   // Run the upstream install through our pinned npm 11 toolchain so every
   // lifecycle build receives its bundled VS-2026-aware node-gyp 12.
   const pinnedWindowsNpmCli = join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js");
-  const npmCli = process.platform === "win32"
-    ? (process.env.npm_execpath ?? pinnedWindowsNpmCli)
-    : process.env.npm_execpath;
+  const npmCli = options.npmCli ?? (process.platform === "win32" ? pinnedWindowsNpmCli : process.env.npm_execpath);
   if (!npmCli || !existsSync(npmCli)) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
   }
@@ -303,9 +301,16 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   const runNpm = (cwd, args, timeout) => execFileSync(npmCommand, [...npmPrefix, ...args], { cwd, env: environment, stdio: "inherit", timeout });
   runNpm(tree, ["ci", "--ignore-scripts"], 15 * 60 * 1000);
   if (!existsSync(join(tree, "package.json"))) return gulpPath;
-  runNpm(tree, [join(tree, "node_modules", "electron", "install.js")], 5 * 60 * 1000);
+  execFileSync(process.execPath, [join(tree, "node_modules", "electron", "install.js")], {
+    cwd: tree,
+    env: environment,
+    stdio: "inherit",
+    timeout: 5 * 60 * 1000,
+  });
   const require = createRequire(import.meta.url);
-  const { dirs } = require(join(tree, "build", "npm", "dirs.js"));
+  const dirsPath = join(tree, "build", "npm", "dirs.js");
+  if (!existsSync(dirsPath)) return gulpPath;
+  const { dirs } = require(dirsPath);
   const desktopBuildDirs = dirs.filter((dir) => dir === "build" || dir === "extensions" || dir.startsWith("extensions/"));
   for (const directory of desktopBuildDirs) runNpm(join(tree, directory), ["ci"], 5 * 60 * 1000);
   if (existsSync(directGulpPath)) return directGulpPath;

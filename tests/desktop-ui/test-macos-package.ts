@@ -226,6 +226,9 @@ describe("SHELL: controlled macOS package pipeline", () => {
         "fs.writeFileSync(path.join(bin, 'gulp'), '#!/bin/sh\\n');",
       ].join("\n"),
     );
+    mkdirSync(join(tree, "node_modules", "electron"), { recursive: true });
+    writeFileSync(join(tree, "package.json"), "{}\n");
+    writeFileSync(join(tree, "node_modules", "electron", "install.js"), "require('node:fs').writeFileSync(process.env.QDEVBOT_TEST_INSTALL_ENV, process.env.CI || '');\n");
 
     const previousNpmExecPath = process.env.npm_execpath;
     const previousCapturePath = process.env.QDEVBOT_TEST_INSTALL_ENV;
@@ -234,7 +237,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
     process.env.QDEVBOT_TEST_INSTALL_ENV = capturePath;
     process.env.CI = "false";
     try {
-      __testUtils.ensurePreparedDependencies(tree, true);
+      __testUtils.ensurePreparedDependencies(tree, true, { npmCli });
     } finally {
       if (previousNpmExecPath === undefined) delete process.env.npm_execpath;
       else process.env.npm_execpath = previousNpmExecPath;
