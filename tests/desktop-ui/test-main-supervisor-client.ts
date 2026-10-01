@@ -203,6 +203,47 @@ describe.skipIf(!existsSync(clientSourcePath))("Electron main supervisor client 
     }
   }, 120_000);
 
+  it("shutdown() reports an unconfirmed close at the deadline and leaves the client connected for a retry", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "qds-main-client-slow-")));
+    roots.push(root);
+    const home = join(root, "home");
+    mkdirSync(home, { recursive: true });
+    process.env.QDEVBOT_HOME = home;
+    // Disposal outlasts the deadline given below.
+    process.env.QDEVBOT_TEST_SUPERVISOR_DISPOSE_DELAY_MS = "6000";
+    const entrypoint = installLayout(root);
+    const module = await import(pathToFileURL(clientSourcePath).href) as MainClientModule;
+
+    const client = new module.QdevbotMainSupervisorClient(entrypoint);
+    try {
+      await startWithinBudget(client, 3);
+      const pid = module.readQdevbotSupervisorPid(client.pidPath);
+      const started = Date.now();
+      const failure = await client.shutdown(2_000).then(() => null, (error: Error) => error);
+      expect(failure?.name).toBe("QdevbotSupervisorCloseUnconfirmed");
+      expect(failure?.message).toMatch(/could not confirm that its background service finished closing.*has not closed its connection within 2 s/);
+      expect(Date.now() - started).toBeLessThan(6_000);
+      // Still the supervisor's files: it has not finished, nothing was removed.
+      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual(ownedFiles);
+      // The client is still connected to that supervisor: a request goes
+      // through and gets the supervisor's own "shutting down" answer, not a
+      // transport error and not a freshly launched supervisor.
+      const probe = await client.request("project.recent.list", {}, 5_000);
+      expect(probe).toMatchObject({ ok: false, error: { code: "SUPERVISOR_BUSY" } });
+      expect(module.readQdevbotSupervisorPid(client.pidPath)).toBe(pid);
+      // Exactly one supervisor process under this root: the original one.
+      // (On Windows the pipe proxy helpers also carry the root in their
+      // command line; they are not supervisors.)
+      expect(supervisorsMentioning(root)).toEqual([pid]);
+      // The supervisor eventually finishes on its own.
+      expect(await waitForExit(pid!, 15_000)).toBe(true);
+      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual([]);
+    } finally {
+      client.dispose();
+      await stopSupervisorsUnder(root);
+    }
+  }, 120_000);
+
   it("counts endpoint files only for the supervisor that was asked, so a reused PID or another process's files cannot block Quit", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "qds-main-client-stale-")));
     roots.push(root);

@@ -1,5 +1,5 @@
 diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
-index 44ae612..f9ca113 100644
+index 44ae612..a564150 100644
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
 @@ -3,7 +3,7 @@
@@ -50,7 +50,7 @@ index 44ae612..f9ca113 100644
  	private registerQdevbotSafetyAuthority(): void {
  		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
  			this.environmentMainService.appRoot,
-@@ -276,6 +294,111 @@ export class CodeApplication extends Disposable {
+@@ -276,6 +294,123 @@ export class CodeApplication extends Disposable {
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -67,8 +67,9 @@ index 44ae612..f9ca113 100644
 +		// The shutdown response only means the request was accepted; the
 +		// supervisor still disposes the Project server and removes its endpoint
 +		// files, and closes this connection only when that is done. shutdown()
-+		// waits for that acknowledgement (bounded). The client is disposed only
-+		// once the close is confirmed, right before quitting.
++		// waits for that acknowledgement (bounded) and, if it does not come,
++		// leaves the client connected so the user can try again. The client is
++		// disposed only once the close is confirmed, right before quitting.
 +		await client.shutdown(30_000);
 +		client.dispose();
 +	}
@@ -143,12 +144,23 @@ index 44ae612..f9ca113 100644
 +			await this.shutdownQdevbotSupervisor();
 +			app.quit();
 +		} catch (error) {
-+			this.logService.error('QDevBot did not quit because safety finalization failed.', error);
++			// Two different failures end here: the Experiment could not be stopped
++			// safely, or the Experiment is stopped (or there was none) and only the
++			// background service's closing went unconfirmed. The second keeps its
++			// client, so Quit can simply be tried again.
++			const closeUnconfirmed = error instanceof Error && error.name === 'QdevbotSupervisorCloseUnconfirmed';
++			this.logService.error(closeUnconfirmed
++				? 'QDevBot did not quit because its background service did not confirm closing.'
++				: 'QDevBot did not quit because safety finalization failed.', error);
 +			await dialog.showMessageBox({
 +				type: 'error',
 +				title: 'QDevBot did not quit',
-+				message: 'The Experiment could not be stopped safely.',
-+				detail: `${toErrorMessage(error)}\n\nQDevBot remains open. Resolve the runtime problem or choose Leave Running.`,
++				message: closeUnconfirmed
++					? 'QDevBot could not confirm that its background service finished closing.'
++					: 'The Experiment could not be stopped safely.',
++				detail: closeUnconfirmed
++					? `${toErrorMessage(error)}\n\nQDevBot remains open and keeps its connection to the background service. Try Quit again in a moment. Closing the window instead leaves the service running in the background, as it always does.`
++					: `${toErrorMessage(error)}\n\nQDevBot remains open. Resolve the runtime problem or choose Leave Running.`,
 +				buttons: ['OK'],
 +				defaultId: 0,
 +				cancelId: 0,
@@ -162,7 +174,7 @@ index 44ae612..f9ca113 100644
  	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
  		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
  		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -572,11 +695,17 @@ export class CodeApplication extends Disposable {
+@@ -572,11 +707,17 @@ export class CodeApplication extends Disposable {
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
  				contents.on('before-input-event', (event, input) => {
@@ -182,7 +194,7 @@ index 44ae612..f9ca113 100644
  					owner.close();
  				});
  			}
-@@ -1190,6 +1319,13 @@ export class CodeApplication extends Disposable {
+@@ -1190,6 +1331,13 @@ export class CodeApplication extends Disposable {
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
@@ -197,7 +209,7 @@ index 44ae612..f9ca113 100644
  			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
  			if (windowsMainService.getWindowCount() === 0) {
 diff --git a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
-index b4963a1..f2d1c18 100644
+index b4963a1..ba6b74e 100644
 --- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
 +++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
 @@ -196,6 +196,7 @@ export class QdevbotMainSupervisorClient {
@@ -219,7 +231,7 @@ index b4963a1..f2d1c18 100644
  	}
  
  	private scheduleReconnect(delay: number): void {
-@@ -272,4 +275,97 @@ export class QdevbotMainSupervisorClient {
+@@ -272,4 +275,107 @@ export class QdevbotMainSupervisorClient {
  		}, delay);
  		this.reconnectTimer.unref();
  	}
@@ -233,6 +245,10 @@ index b4963a1..f2d1c18 100644
 +	 * are checked afterwards only for the supervisor that was asked (the PID it
 +	 * attested before the request); another process's stale files are not
 +	 * waited for. While the wait runs no new supervisor is launched.
++	 *
++	 * Rejects with name 'QdevbotSupervisorCloseUnconfirmed' when the deadline
++	 * passes, leaving this client connected and usable for a retry; any other
++	 * rejection carries the supervisor's own refusal.
 +	 */
 +	async shutdown(timeoutMs: number): Promise<void> {
 +		const deadline = Date.now() + timeoutMs;
@@ -253,12 +269,12 @@ index b4963a1..f2d1c18 100644
 +					const onClose = (): void => { clearTimeout(timer); resolvePromise(true); };
 +					socket.once('close', onClose);
 +				});
-+				if (!closed) throw new Error(`QDevBot supervisor accepted the shutdown request but has not closed its connection within ${Math.round(timeoutMs / 1000)} s.`);
++				if (!closed) throw closeUnconfirmed(`the background service accepted the request but has not closed its connection within ${Math.round(timeoutMs / 1000)} s`);
 +			}
 +			for (;;) {
 +				const left = qdevbotSupervisorResidue(this, pid);
 +				if (left.length === 0) return;
-+				if (Date.now() >= deadline) throw new Error(`QDevBot supervisor closed its connection but left: ${left.join(', ')}.`);
++				if (Date.now() >= deadline) throw closeUnconfirmed(`still present after the service closed: ${left.join(', ')}`);
 +				await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 50));
 +			}
 +		} finally {
@@ -267,6 +283,12 @@ index b4963a1..f2d1c18 100644
 +	}
 +
 +	private shutdownInProgress = false;
++}
++
++function closeUnconfirmed(detail: string): Error {
++	const error = new Error(`QDevBot could not confirm that its background service finished closing: ${detail}.`);
++	error.name = 'QdevbotSupervisorCloseUnconfirmed';
++	return error;
 +}
 +
 +export function readQdevbotSupervisorPid(pidPath: string): number | undefined {

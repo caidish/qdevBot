@@ -599,8 +599,9 @@ describe("primary Workbench executable source architecture", () => {
     expect(application).toContain("Leave Running");
     expect(application).toContain("if (choice.response === 2)");
     // Quit waits for the supervisor's acknowledgement (its authenticated
-    // connection closing after cleanup) through client.shutdown() and
-    // disposes the client only once that is confirmed.
+    // connection closing after cleanup) through client.shutdown(), disposes
+    // the client only once that is confirmed, and tells an unconfirmed close
+    // apart from a failed safety stop in the dialog.
     const shutdownStart = application.indexOf("private async shutdownQdevbotSupervisor()");
     const shutdownEnd = application.indexOf("private async requestQdevbotQuit()");
     expect(shutdownStart).toBeGreaterThan(-1);
@@ -610,7 +611,11 @@ describe("primary Workbench executable source architecture", () => {
     expect(wait).toBeGreaterThan(-1);
     expect(dispose).toBeGreaterThan(wait);
     expect(shutdown).not.toContain("client.request(");
+    expect(application).toContain("error.name === 'QdevbotSupervisorCloseUnconfirmed'");
+    expect(application).toContain("QDevBot could not confirm that its background service finished closing.");
+    expect(application).toContain("Try Quit again in a moment.");
     const client = sourceFile(mainSupervisorClientPath).getText();
+    expect(client).toContain("error.name = 'QdevbotSupervisorCloseUnconfirmed';");
     expect(client).toContain("async shutdown(timeoutMs: number): Promise<void> {");
     expect(client).toContain("this.request('desktop.supervisor.shutdown', {}, timeoutMs)");
     expect(client).toContain("export function readQdevbotSupervisorPid(");
