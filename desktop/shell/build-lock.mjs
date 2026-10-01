@@ -1,9 +1,35 @@
+/**
+ * The desktop build lock: one owner at a time for everything that lives in a
+ * shell cache directory (prepare, adapter staging, extension install,
+ * packaging). The lock file sits BESIDE the cache (`<cache>.build.lock`), never
+ * inside it, because prepare replaces the whole cache directory.
+ *
+ * Owner identity is {pid, process start time, random nonce}:
+ *   - a live owner is never displaced: the PID must be alive AND its current
+ *     start time must equal the recorded one, so a recycled PID neither keeps a
+ *     dead lock forever nor lets anyone steal a live one;
+ *   - the record is written to a private file and published with link(), which
+ *     is atomic and fails with EEXIST, so a lock file is never seen half-written;
+ *   - stale reclamation is serialized by a short-lived reclaim mutex
+ *     (`<lock>.reclaim`, published the same way). Under it the lock is re-read
+ *     and removed only if it still carries the exact stale nonce and the same
+ *     dev/ino. Acquirers never remove anything outside that mutex.
+ * ENOENT anywhere during acquisition means the owner just released: retry.
+ *
+ * Residual risk (documented, not handled): a reclaim mutex whose holder died
+ * inside its few-syscall critical section is removed by the next contender
+ * after the same identity check; two contenders doing that at the same instant
+ * can race each other. That needs a crash inside a microsecond window plus two
+ * simultaneous recoverers.
+ */
+
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
-  existsSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -11,34 +37,99 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+
+const RECORD_LIMIT = 4096;
+const MAX_ATTEMPTS = 200;
+const BUSY_WAIT_MS = 20;
+
+export function desktopBuildLockPath(cacheDir) {
+  return `${resolve(cacheDir)}.build.lock`;
+}
 
 function sameFile(left, right) {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function readLock(lockPath) {
-  const before = lstatSync(lockPath);
-  if (!before.isFile() || before.isSymbolicLink()) {
-    throw new Error(`Desktop build lock is not a regular file: ${lockPath}`);
-  }
-  if (before.size > 4096) throw new Error(`Desktop build lock is invalid: ${lockPath}`);
-  const value = JSON.parse(readFileSync(lockPath, "utf8"));
-  const after = lstatSync(lockPath);
-  if (!sameFile(before, after)) throw new Error(`Desktop build lock changed while being read: ${lockPath}`);
-  if (
-    value?.schemaVersion !== 1
-    || !Number.isInteger(value.pid)
-    || value.pid <= 0
-    || !/^[a-f0-9]{32}$/.test(value.nonce ?? "")
-    || Number.isNaN(Date.parse(value.startedAt ?? ""))
-  ) {
-    throw new Error(`Desktop build lock is invalid: ${lockPath}`);
-  }
-  return { value, stat: after };
+function pause(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
-function processIsAlive(pid) {
+function ignoreMissing(action) {
+  try {
+    action();
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
+}
+
+/**
+ * Start time of a process, as an opaque string compared for equality only.
+ * Returns null when no such process exists and undefined when it exists but
+ * cannot be inspected (the caller then never displaces it).
+ *
+ * Windows: kernel creation time from System.Diagnostics.Process.StartTime via
+ * the in-box Windows PowerShell (no WMI round trip, no wmic, which current
+ * Windows removed). Win32_Process.CreationDate is used only when the process
+ * denies query access. Both are truncated to microseconds so they compare.
+ * macOS and other POSIX: `ps -o lstart=` in the C locale and UTC (second
+ * precision). Linux: /proc/<pid>/stat field 22 (clock ticks since boot).
+ */
+export function processStartTime(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === "win32") {
+    const systemRoot = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
+    const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const script = [
+      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+      "if (-not $p) { exit 3 }",
+      "$t = $null",
+      "try { $t = $p.StartTime } catch { $t = $null }",
+      `if ($null -eq $t) { $c = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if (-not $c) { exit 3 }; $t = $c.CreationDate }`,
+      "if ($null -eq $t) { exit 4 }",
+      "[Console]::Out.Write($t.ToUniversalTime().Ticks)",
+    ].join("; ");
+    try {
+      const ticks = execFileSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 30_000,
+        windowsHide: true,
+      }).trim();
+      return /^\d+$/.test(ticks) ? (BigInt(ticks) / 10n).toString() : undefined;
+    } catch (error) {
+      return error?.status === 3 ? null : undefined;
+    }
+  }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return /^\d+$/.test(fields[19] ?? "") ? fields[19] : undefined;
+    } catch (error) {
+      return error?.code === "ENOENT" ? null : undefined;
+    }
+  }
+  try {
+    const started = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 30_000,
+    }).trim().replace(/\s+/g, " ");
+    return started || null;
+  } catch (error) {
+    return error?.status === 1 ? null : undefined;
+  }
+}
+
+let selfStartTime;
+function currentProcessStartTime() {
+  if (selfStartTime === undefined) selfStartTime = processStartTime(process.pid) ?? null;
+  return selfStartTime ?? undefined;
+}
+
+function pidIsAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -47,82 +138,194 @@ function processIsAlive(pid) {
   }
 }
 
-export function acquireDesktopBuildLock(cacheDir, operation) {
-  const lockPath = `${resolve(cacheDir)}.build.lock`;
-  mkdirSync(dirname(lockPath), { recursive: true });
+/** "live" | "dead" for a lock or mutex record. */
+function ownerState(record) {
+  if (!pidIsAlive(record.pid)) return "dead";
+  // A record without a start time (written before identity was recorded)
+  // cannot be told apart from a recycled PID, so it is never displaced.
+  if (record.processStartTime === undefined) return "live";
+  const current = record.pid === process.pid ? currentProcessStartTime() : processStartTime(record.pid);
+  if (current === null) return "dead";
+  if (current === undefined) return "live";
+  return current === record.processStartTime ? "live" : "dead";
+}
 
-  for (;;) {
-    const nonce = randomBytes(16).toString("hex");
-    const lock = {
-      schemaVersion: 1,
-      pid: process.pid,
-      nonce,
-      startedAt: new Date().toISOString(),
-      operation,
-    };
-    let descriptor;
+function ownerRecord(operation) {
+  const startTime = currentProcessStartTime();
+  return {
+    schemaVersion: 1,
+    pid: process.pid,
+    nonce: randomBytes(16).toString("hex"),
+    startedAt: new Date().toISOString(),
+    operation,
+    ...(startTime === undefined ? {} : { processStartTime: startTime }),
+  };
+}
+
+/** Read a lock or mutex record; null when it vanished or changed under us. */
+function readRecord(path) {
+  let before;
+  try {
+    before = lstatSync(path);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!before.isFile() || before.isSymbolicLink()) throw new Error(`Desktop build lock is not a regular file: ${path}`);
+  if (before.size > RECORD_LIMIT) throw new Error(`Desktop build lock is invalid: ${path}`);
+  let text;
+  let after;
+  try {
+    text = readFileSync(path, "utf8");
+    after = lstatSync(path);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  if (!sameFile(before, after)) return null;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`Desktop build lock is invalid: ${path}`);
+  }
+  if (
+    value?.schemaVersion !== 1
+    || !Number.isInteger(value.pid)
+    || value.pid <= 0
+    || !/^[a-f0-9]{32}$/.test(value.nonce ?? "")
+    || Number.isNaN(Date.parse(value.startedAt ?? ""))
+    || (value.processStartTime !== undefined && typeof value.processStartTime !== "string")
+  ) {
+    throw new Error(`Desktop build lock is invalid: ${path}`);
+  }
+  return { value, stat: after };
+}
+
+function writeDurably(path, text, flags) {
+  const descriptor = openSync(path, flags, 0o600);
+  try {
+    writeFileSync(descriptor, text, "utf8");
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** Publish a complete record at `path`; throws EEXIST when the name is taken. */
+function publishRecord(path, record) {
+  const text = `${JSON.stringify(record)}\n`;
+  const exclusive = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+  const temporary = `${path}.${record.nonce}.tmp`;
+  writeDurably(temporary, text, exclusive);
+  try {
     try {
-      descriptor = openSync(
-        lockPath,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
-        0o600,
-      );
-      writeFileSync(descriptor, `${JSON.stringify(lock)}\n`, "utf8");
-      fsyncSync(descriptor);
-      closeSync(descriptor);
-      descriptor = undefined;
-      const ownedStat = lstatSync(lockPath);
-      return {
-        release() {
-          if (!existsSync(lockPath)) return;
-          try {
-            const current = readLock(lockPath);
-            if (current.value.nonce === nonce && sameFile(current.stat, ownedStat)) {
-              try { unlinkSync(lockPath); } catch (error) { if (error?.code !== "ENOENT") throw error; }
-            }
-          } catch (error) {
-            if (error?.code !== "ENOENT") throw error;
-          }
-        },
-      };
+      linkSync(temporary, path);
     } catch (error) {
-      if (descriptor !== undefined) closeSync(descriptor);
-      if (error?.code !== "EEXIST") {
-        if (existsSync(lockPath)) {
-          try {
-            const current = readLock(lockPath);
-            if (current.value.nonce === nonce) unlinkSync(lockPath);
-          } catch {}
-        }
-        throw error;
-      }
-
-      let existing;
-      try {
-        existing = readLock(lockPath);
-      } catch (readError) {
-        if (readError?.code === "ENOENT") continue;
-        throw readError;
-      }
-      if (processIsAlive(existing.value.pid)) {
-        throw new Error(`Desktop build is already running (PID ${existing.value.pid}).`);
-      }
-      let current;
-      try {
-        current = lstatSync(lockPath);
-      } catch (statError) {
-        if (statError?.code === "ENOENT") continue;
-        throw statError;
-      }
-      if (!sameFile(existing.stat, current)) {
-        throw new Error(`Desktop build lock changed while being recovered: ${lockPath}`);
-      }
-      try {
-        unlinkSync(lockPath);
-      } catch (unlinkError) {
-        if (unlinkError?.code === "ENOENT") continue;
-        throw unlinkError;
-      }
+      if (error?.code === "EEXIST" || !["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL"].includes(error?.code)) throw error;
+      // A filesystem without hard links: fall back to an exclusive create.
+      writeDurably(path, text, exclusive);
     }
+    return lstatSync(path);
+  } finally {
+    ignoreMissing(() => unlinkSync(temporary));
+  }
+}
+
+/** Remove `path` only while it is still exactly `expected` (nonce and dev/ino). */
+function removeExact(path, expected) {
+  const current = readRecord(path);
+  if (current && current.value.nonce === expected.value.nonce && sameFile(current.stat, expected.stat)) {
+    ignoreMissing(() => unlinkSync(path));
+  }
+}
+
+/** Remove a stale lock under the reclaim mutex. Returns "busy" when another live process holds the mutex. */
+function reclaimStale(lockPath, stale) {
+  const mutexPath = `${lockPath}.reclaim`;
+  const mine = ownerRecord("reclaim");
+  let mutex;
+  try {
+    mutex = { value: mine, stat: publishRecord(mutexPath, mine) };
+  } catch (error) {
+    if (error?.code !== "EEXIST") throw error;
+    const holder = readRecord(mutexPath);
+    if (!holder) return "retry";
+    if (ownerState(holder.value) === "live") return "busy";
+    removeExact(mutexPath, holder);
+    return "retry";
+  }
+  try {
+    removeExact(lockPath, stale);
+  } finally {
+    removeExact(mutexPath, mutex);
+  }
+  return "retry";
+}
+
+export function acquireDesktopBuildLock(cacheDir, operation) {
+  const lockPath = desktopBuildLockPath(cacheDir);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  let busy = null;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    const record = ownerRecord(operation);
+    let stat;
+    try {
+      stat = publishRecord(lockPath, record);
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      const existing = readRecord(lockPath);
+      if (!existing) continue;
+      if (ownerState(existing.value) === "live") {
+        const what = existing.value.operation ? ` ${existing.value.operation}` : "";
+        throw new Error(`Desktop build is already running (PID ${existing.value.pid}${what}); lock: ${lockPath}`);
+      }
+      if (reclaimStale(lockPath, existing) === "busy") {
+        busy = existing.value.pid;
+        pause(BUSY_WAIT_MS);
+      }
+      continue;
+    }
+    const owned = { value: record, stat };
+    let released = false;
+    return {
+      lockPath,
+      owns() {
+        if (released) return false;
+        const current = readRecord(lockPath);
+        return Boolean(current && current.value.nonce === record.nonce && sameFile(current.stat, stat));
+      },
+      release() {
+        if (released) return;
+        released = true;
+        removeExact(lockPath, owned);
+      },
+    };
+  }
+  throw new Error(
+    busy === null
+      ? `Desktop build lock could not be acquired after repeated contention: ${lockPath}`
+      : `Desktop build is already running (another process is recovering the stale lock of PID ${busy}); lock: ${lockPath}`,
+  );
+}
+
+/**
+ * Run `action(lock)` while owning the cache lock. A caller that already owns it
+ * (packaging calls install, install calls staging) passes its handle instead of
+ * acquiring a second time; the handle must be for this exact cache and still owned.
+ */
+export function withDesktopBuildLock(cacheDir, operation, heldLock, action) {
+  const lockPath = desktopBuildLockPath(cacheDir);
+  if (heldLock) {
+    if (heldLock.lockPath !== lockPath || !heldLock.owns()) {
+      throw new Error(`The supplied desktop build lock does not own ${lockPath}.`);
+    }
+    return action(heldLock);
+  }
+  const lock = acquireDesktopBuildLock(cacheDir, operation);
+  try {
+    return action(lock);
+  } finally {
+    lock.release();
   }
 }
