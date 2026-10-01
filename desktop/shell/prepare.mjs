@@ -27,10 +27,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { preparedSourceSha256, shellCacheDir } from "./integrity.mjs";
+import { acquireDesktopBuildLock } from "./build-lock.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -296,14 +297,7 @@ function productOverlayRemovals(overlay) {
   return removals;
 }
 
-function clearCache() {
-  // Windows scanners can briefly retain directory entries after a file closes.
-  rmSync(CACHE_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-}
-
-// TODO(ledger:P14): Windows-side cache replacement is kept pending PM ruling. Desktop side: candidate-directory atomic replacement with build lock.
-
-export async function prepare() {
+async function prepareUnlocked() {
   const pin = JSON.parse(readFileSync(PIN_PATH, "utf8"));
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
   const patchEntries = readSeries();
@@ -332,14 +326,15 @@ export async function prepare() {
     }
   }
 
-  clearCache();
-  mkdirSync(CACHE_DIR, { recursive: true });
-  const tarballPath = join(CACHE_DIR, "upstream.tar.gz");
+  mkdirSync(dirname(CACHE_DIR), { recursive: true });
+  const candidateDir = mkdtempSync(join(dirname(CACHE_DIR), `.${basename(CACHE_DIR)}.prepare-`));
+  let promoted = false;
+  try {
+  const tarballPath = join(candidateDir, "upstream.tar.gz");
   const source = await fetchTarball(pin, tarballPath);
   const computedHash = await sha256File(tarballPath);
 
   if (pin.tarballSha256 && pin.tarballSha256 !== computedHash) {
-    clearCache();
     throw new Error(
       `Upstream tarball hash mismatch.\n  expected: ${pin.tarballSha256}\n  actual:   ${computedHash}\nAborting — the cache was removed.`,
     );
@@ -355,7 +350,7 @@ export async function prepare() {
     }
   }
 
-  const extractDir = join(CACHE_DIR, `vscode-${pin.commit}`);
+  const extractDir = join(candidateDir, `vscode-${pin.commit}`);
   extractTarball(tarballPath, extractDir);
   const patchFileHashes = applyPatches(extractDir, patchEntries);
   const overlayKeys = overlayProduct(extractDir);
@@ -383,9 +378,32 @@ export async function prepare() {
     preparedAt: preserveStampIdentity ? previousStamp.preparedAt : new Date().toISOString(),
     stampId: preserveStampIdentity ? previousStamp.stampId : randomUUID(),
   };
-  writeFileSync(STAMP_PATH, `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
+  writeFileSync(join(candidateDir, "PREPARED.json"), `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
+  const previousDir = `${CACHE_DIR}.previous-${randomUUID()}`;
+  const hadPrevious = existsSync(CACHE_DIR);
+  if (hadPrevious) renameSync(CACHE_DIR, previousDir);
+  try {
+    renameSync(candidateDir, CACHE_DIR);
+    promoted = true;
+  } catch (error) {
+    if (hadPrevious && !existsSync(CACHE_DIR) && existsSync(previousDir)) renameSync(previousDir, CACHE_DIR);
+    throw error;
+  }
+  if (hadPrevious) rmSync(previousDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   console.log(`[prepare] ready at ${extractDir} (${patchEntries.length} patches, overlay keys: ${(overlayKeys ?? []).length})`);
   return { skipped: false, stamp };
+  } finally {
+    if (!promoted) rmSync(candidateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+export async function prepare() {
+  const buildLock = acquireDesktopBuildLock(CACHE_DIR, "prepare");
+  try {
+    return await prepareUnlocked();
+  } finally {
+    buildLock.release();
+  }
 }
 
 // Run as CLI (not when imported by tests).
