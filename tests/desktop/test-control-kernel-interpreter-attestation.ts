@@ -81,8 +81,10 @@ function sameRealFile(left: string, right: string): boolean {
 
 /**
  * A real interpreter other than `pythonPath` to prove the refusal with: the
- * base interpreter behind a venv. A Python that is not a venv (Conda, a plain
- * install) is its own base, so there is no second interpreter to use.
+ * base interpreter behind a venv. Where the base is the same executable file
+ * there is no second interpreter to use: a Python that is not a venv (Conda,
+ * a plain install), and a venv whose python is a symlink to its base (the
+ * usual POSIX layout).
  */
 function foreignInterpreter(pythonPath: string): { path: string } | { skip: string } {
   const base = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", "import sys; print(getattr(sys, '_base_executable', sys.executable))"], {
@@ -91,7 +93,11 @@ function foreignInterpreter(pythonPath: string): { path: string } | { skip: stri
   }).stdout.trim();
   if (!base || !existsSync(base)) return { skip: "the suite Python reports no existing base interpreter" };
   if (sameRealFile(base, pythonPath)) {
-    return { skip: "the suite Python is not a venv, so its base interpreter is the same interpreter" };
+    return {
+      skip: "the suite Python's base interpreter is the same executable file (a non-venv Python such as Conda, "
+        + "or a venv whose python is a symlink to its base), so there is no second interpreter here; "
+        + "refusal of a different interpreter or environment is not exercised in this configuration",
+    };
   }
   return { path: base };
 }
@@ -136,7 +142,7 @@ describe.skipIf(!existsSync(suite))("control kernel interpreter self-check (C-x.
     expect(tampered.stderr).toContain("Control kernel Python is not the interpreter the launcher chose");
   });
 
-  it("accepts the chosen interpreter spelled with 8.3 short names and still refuses a different one", (context) => {
+  it("accepts the chosen interpreter spelled with 8.3 short names, and refuses a different one when a second interpreter exists", (context) => {
     const short = shortPathSpelling(suite);
     if (!short) {
       context.skip("8.3 short names exist only on Windows volumes that generate them");
@@ -153,7 +159,7 @@ describe.skipIf(!existsSync(suite))("control kernel interpreter self-check (C-x.
     }
   });
 
-  it("accepts the chosen interpreter reached through a directory link and still refuses a different one", () => {
+  it("accepts the chosen interpreter reached through a directory link, and refuses a different one when a second interpreter exists", () => {
     const environmentRoot = resolveSelectedPythonLayout(suite).declaredRootRealPath;
     const link = join(mkdtempSync(join(tmpdir(), "qdevbot-cx1-link-")), "linked-environment");
     roots.push(join(link, ".."));
