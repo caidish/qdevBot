@@ -177,6 +177,26 @@ function installedPackageInspection(): DesktopInstalledPackageDriverCapabilityIn
   };
 }
 
+/** The same inspection with a different authority, re-signed the way the Station builder signs it. */
+function withInstalledPackageAuthority(
+  input: DesktopInstalledPackageDriverCapabilityInspection,
+  authority: DesktopInstalledPackageDriverAuthority,
+): DesktopInstalledPackageDriverCapabilityInspection {
+  const authoritySha256 = sha256(canonicalJson(authority));
+  const driverRevisionId = sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256, authority }));
+  const model: DesktopStructuredStationV1 = {
+    ...input.model,
+    instruments: input.model.instruments.map((instrument) => ({ ...instrument, driverRevisionId })),
+  };
+  return {
+    ...input,
+    driver: { driverRevisionId, authoritySha256, authority },
+    attachmentReview: { ...input.attachmentReview, driverRevisionId, authoritySha256 },
+    model,
+    structuredModelSha256: sha256(canonicalJson(model)),
+  };
+}
+
 describe.sequential("DesktopStationDriverCapabilityService", () => {
   it("defaults the sandbox executable to the platform's own attested helper", () => {
     const executable = defaultSandboxExecutable();
@@ -303,6 +323,60 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       capabilityReviewId: review.reviewId,
     })).toEqual({ inventory, review });
   }, 60_000);
+
+  it("accepts an authority recorded under a relocated, byte-identical managed release and still rejects changed package bytes", async () => {
+    const input = installedPackageInspection();
+    if (process.platform === "win32") {
+      // The Windows managed layout keeps the interpreter under Scripts, not bin.
+      expect(input.runtimeFingerprint.environment.pythonPath.toLowerCase().endsWith("\\scripts\\python.exe")).toBe(true);
+    }
+    // The current runtime is the same bytes served from a packaged managed
+    // release; the authority was recorded while that release lived at another
+    // path, so its fingerprint hash and interpreter path differ.
+    const { fingerprintHash: _fingerprintHash, ...oldIdentity } = input.runtimeFingerprint;
+    const currentIdentity = {
+      ...oldIdentity,
+      environment: { ...oldIdentity.environment, kind: "managed" as const },
+    };
+    const currentRuntime = {
+      ...currentIdentity,
+      fingerprintHash: sha256(canonicalJson(currentIdentity)),
+    };
+    const relocated = withInstalledPackageAuthority(input, {
+      ...input.driver.authority,
+      runtimeFingerprintHash: sha256("managed-release-before-relocation"),
+      pythonExecutableRealPath: process.platform === "win32"
+        ? "C:\\QDevBot\\runtime\\r\\2026.08\\venv\\Scripts\\python.exe"
+        : "/opt/qdevbot/runtime/releases/2026.08/bin/python",
+    });
+
+    const inventory = await service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage({
+      ...relocated,
+      runtimeFingerprint: currentRuntime,
+    });
+    expect(inventory.observationStatus).toBe("observed");
+    expect(inventory.authoritySha256).toBe(relocated.driver.authoritySha256);
+    expect(inventory.runtimeFingerprintHash).toBe(currentRuntime.fingerprintHash);
+
+    // Same relocation, but the reviewed distribution's bytes changed.
+    const changedBytes = withInstalledPackageAuthority(relocated, {
+      ...relocated.driver.authority,
+      packageArtifact: { ...relocated.driver.authority.packageArtifact, installedFilesSha256: "1".repeat(64) },
+    });
+    await expect(service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage({
+      ...changedBytes,
+      runtimeFingerprint: currentRuntime,
+    })).rejects.toThrow(/runtime fingerprint/i);
+
+    // A managed environment that is not the packaged release, or a
+    // user-managed venv, stays bound to the exact recorded fingerprint.
+    await expect(service({ isPackagedManagedRuntime: () => false }).inspectInstalledPackage({
+      ...relocated,
+      runtimeFingerprint: currentRuntime,
+    })).rejects.toThrow(/runtime fingerprint/i);
+    await expect(service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage(relocated))
+      .rejects.toThrow(/runtime fingerprint/i);
+  }, installedPackageInspectionTimeoutMs() + 60_000);
 
   it("rejects installed package authority, attachment review, and model drift before execution", async () => {
     const input = installedPackageInspection();
