@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;
+const originalQdevbotHome = process.env.QDEVBOT_HOME;
 const tempDirs: string[] = [];
 let realUserProfileState: { path: string; entries: Map<string, number> } | undefined;
 
@@ -26,6 +27,8 @@ afterEach(() => {
   else process.env.HOME = originalHome;
   if (originalUserProfile === undefined) delete process.env.USERPROFILE;
   else process.env.USERPROFILE = originalUserProfile;
+  if (originalQdevbotHome === undefined) delete process.env.QDEVBOT_HOME;
+  else process.env.QDEVBOT_HOME = originalQdevbotHome;
   vi.resetModules();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -38,6 +41,7 @@ async function fixture() {
   tempDirs.push(homeDir, cwd);
   process.env.HOME = homeDir;
   process.env.USERPROFILE = homeDir;
+  process.env.QDEVBOT_HOME = join(homeDir, ".qdevbot");
   vi.resetModules();
 
   const config = await import("../src/config.js");
@@ -167,6 +171,14 @@ describe("persistent Session resume by ID", () => {
       expect(writes[0]).toContain(otherCwd);
       expect(writes[0]).toMatch(/Warning:/);
       expect(resumed.sessionManager.buildSessionContext().messages.some((message) => JSON.stringify(message).includes("recorded history"))).toBe(true);
+      const writeTool = resumed.session.getToolDefinition("write")!;
+      await writeTool.execute("recorded-write", { path: "recorded-tool.txt", content: "recorded" }, undefined, undefined, undefined as never);
+      expect(existsSync(join(item.cwd, "recorded-tool.txt"))).toBe(true);
+      const readTool = resumed.session.getToolDefinition("read")!;
+      await readTool.execute("recorded-read", { path: "recorded-tool.txt" }, undefined, undefined, undefined as never);
+      const bashTool = resumed.session.getToolDefinition("bash")!;
+      await bashTool.execute("recorded-bash", { command: "node -e \"require('fs').writeFileSync('recorded-shell.txt','shell')\"" }, undefined, undefined, undefined as never);
+      expect(existsSync(join(item.cwd, "recorded-shell.txt"))).toBe(true);
     } finally {
       stderrWrite.mockRestore();
       await resumed.dispose();
@@ -182,13 +194,23 @@ describe("persistent Session resume by ID", () => {
     const prior = SessionManager.create(item.cwd, config.getSessionsDir());
     prior.appendMessage({ role: "assistant", content: [{ type: "text", text: "forms" }] } as never);
     const file = prior.getSessionFile()!;
-    const fileName = file.slice(file.lastIndexOf("\\") + 1);
+    const fileName = basename(file);
     const { createQdevBotSession } = await import("../src/agent.js");
+    const relativePath = `./${fileName}`;
+    writeFileSync(join(item.cwd, fileName), `${JSON.stringify({ type: "session", version: 3, id: prior.getSessionId(), timestamp: new Date(0).toISOString(), cwd: item.cwd })}\n`);
     for (const reference of [prior.getSessionId().slice(0, 12), fileName, file]) {
       const resumed = await createQdevBotSession({ cwd: item.cwd, sessionId: reference, instrumentAccess: "disabled" });
       expect(resumed.sessionManager.getSessionId()).toBe(prior.getSessionId());
       await resumed.dispose();
     }
+    const relativeResumed = await createQdevBotSession({ cwd: item.cwd, sessionId: relativePath, instrumentAccess: "disabled" });
+    expect(relativeResumed.sessionManager.getSessionId()).toBe(prior.getSessionId());
+    await relativeResumed.dispose();
+    const bareSessionName = "bare-session.jsonl";
+    writeFileSync(join(config.getSessionsDir(), bareSessionName), `${JSON.stringify({ type: "session", version: 3, id: "bare-session", timestamp: new Date(0).toISOString(), cwd: item.cwd })}\n`);
+    const bareResumed = await createQdevBotSession({ cwd: item.cwd, sessionId: bareSessionName, instrumentAccess: "disabled" });
+    expect(bareResumed.sessionManager.getSessionId()).toBe("bare-session");
+    await bareResumed.dispose();
     const writes: string[] = [];
     const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
       writes.push(String(chunk));
@@ -199,9 +221,47 @@ describe("persistent Session resume by ID", () => {
       expect(overridden.sessionManager.getCwd()).toBe(overrideCwd);
       expect(writes).toHaveLength(1);
       expect(writes[0]).toContain("--cwd override");
+      const writeTool = overridden.session.getToolDefinition("write")!;
+      await writeTool.execute("override-write", { path: "override-tool.txt", content: "override" }, undefined, undefined, undefined as never);
+      expect(existsSync(join(overrideCwd, "override-tool.txt"))).toBe(true);
     } finally {
       stderrWrite.mockRestore();
       await overridden.dispose();
+    }
+  });
+
+  it("prefers an exact ID over a longer ID that shares its prefix", async () => {
+    const item = await fixture();
+    const config = await import("../src/config.js");
+    for (const id of ["abc", "abcdef"]) {
+      writeFileSync(join(config.getSessionsDir(), `${id}.jsonl`), `${JSON.stringify({ type: "session", version: 3, id, timestamp: new Date(0).toISOString(), cwd: item.cwd })}\n`);
+    }
+    const { createQdevBotSession } = await import("../src/agent.js");
+    const exact = await createQdevBotSession({ cwd: item.cwd, sessionId: "abc", instrumentAccess: "disabled" });
+    expect(exact.sessionManager.getSessionId()).toBe("abc");
+    await exact.dispose();
+  });
+
+  it("does not warn when Windows folder spelling differs only by drive-letter case", async () => {
+    if (process.platform !== "win32") return;
+    const item = await fixture();
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+    const config = await import("../src/config.js");
+    const prior = SessionManager.create(item.cwd, config.getSessionsDir());
+    prior.appendMessage({ role: "assistant", content: [{ type: "text", text: "case" }] } as never);
+    const { createQdevBotSession } = await import("../src/agent.js");
+    const writes: string[] = [];
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    const resumed = await createQdevBotSession({ cwd: item.cwd.replace(/^([A-Z]):/, (_match, drive) => `${String(drive).toLowerCase()}:`), sessionId: prior.getSessionId(), instrumentAccess: "disabled" });
+    try {
+      expect(writes).toHaveLength(0);
+      expect(resumed.sessionManager.getCwd().toLowerCase()).toBe(item.cwd.toLowerCase());
+    } finally {
+      stderrWrite.mockRestore();
+      await resumed.dispose();
     }
   });
 

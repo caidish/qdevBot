@@ -63,7 +63,7 @@ import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
 import { persistSessionFileImmediately } from "./session-file-persistence.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 
 export interface CreateQdevBotSessionOptions {
   /** Working directory for the agent (default: process.cwd()) */
@@ -164,6 +164,20 @@ function readSessionHeader(path: string): { id: string; cwd: string } {
   return { id: header.id, cwd: resolve(header.cwd) };
 }
 
+function canonicalCwd(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function sameCwd(left: string, right: string): boolean {
+  const a = canonicalCwd(left);
+  const b = canonicalCwd(right);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 export async function resolveSessionFileById(sessionId: string, cwd = process.cwd()): Promise<string> {
   return (await resolveSessionReference(sessionId, cwd)).path;
 }
@@ -173,9 +187,12 @@ export async function resolveSessionReference(sessionId: string, _cwd = process.
   if (!normalizedId) throw new Error("Session ID must be non-empty.");
 
   const sessionsDir = getSessionsDir();
-  const pathLike = normalizedId.includes("/") || normalizedId.includes("\\");
+  const relativeCandidate = resolve(_cwd, normalizedId);
+  const pathLike = normalizedId.includes("/") || normalizedId.includes("\\") || (
+    normalizedId.endsWith(".jsonl") && existsSync(relativeCandidate)
+  );
   if (pathLike) {
-    const path = resolve(normalizedId);
+    const path = relativeCandidate;
     if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) {
       throw new Error(`Session '${normalizedId}' was not found. Use an existing session ID or file path.`);
     }
@@ -200,6 +217,11 @@ export async function resolveSessionReference(sessionId: string, _cwd = process.
       `Session '${normalizedId}' was not found in ${sessionsDir}. ` +
       "Use a session ID, unique ID prefix, session file name, or .jsonl path.",
     );
+  }
+  const exactMatches = matches.filter((match) => match.id === normalizedId);
+  if (exactMatches.length === 1) return exactMatches[0]!;
+  if (exactMatches.length > 1) {
+    throw new Error(`Session '${normalizedId}' is ambiguous: ${exactMatches.map((match) => `${match.id} (${match.recordedCwd})`).join(", ")}.`);
   }
   if (matches.length > 1) {
     throw new Error(`Session '${normalizedId}' is ambiguous: ${matches.map((match) => `${match.id} (${match.recordedCwd})`).join(", ")}.`);
@@ -239,7 +261,7 @@ export async function createQdevBotSession(
     if (opts.cwdOverride !== true && !existsSync(resolved.recordedCwd)) {
       throw new Error(`The recorded session folder '${resolved.recordedCwd}' no longer exists. Re-run with --cwd <path>.`);
     }
-    if (resolve(cwd) !== resolved.recordedCwd) {
+    if (!sameCwd(cwd, resolved.recordedCwd)) {
       process.stderr.write(opts.cwdOverride === true
         ? `Warning: session recorded folder '${resolved.recordedCwd}' differs from --cwd override '${cwd}'.\n`
         : `Warning: session recorded folder '${resolved.recordedCwd}' differs from current folder '${cwd}'; using the recorded folder.\n`);
@@ -395,6 +417,7 @@ export async function createQdevBotSession(
       modelRegistry,
       modelRuntime,
       getApiKey: configApiKeyResolver,
+      cwd: effectiveCwd,
     });
     const { DelegateOrchestrator } = await import("./subagent/orchestrator.js");
     delegateOrchestrator = new DelegateOrchestrator(subagentRunner, opts.trace);
