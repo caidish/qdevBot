@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -249,7 +249,6 @@ function seedPreparedElectronCache(tree) {
 }
 
 export function ensurePreparedDependencies(tree, allowInstall) {
-  // TODO(ledger:S09): Windows-side complete npm ci flow is kept pending PM ruling. Desktop side: split --ignore-scripts installs with Electron cache seeding.
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
   const gulpPath = existsSync(directGulpPath) ? directGulpPath : shimGulpPath;
@@ -281,23 +280,33 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   const inheritedFlags = process.env.CXXFLAGS?.trim();
   seedPreparedRipgrepCache(tree);
   seedPreparedElectronCache(tree);
-  withTemporaryGitMetadata(tree, () => {
-    execFileSync(process.execPath, [npmCli, "ci"], {
-      cwd: tree,
-      env: {
-        ...npmEnvironment,
-        // Code OSS 1.96.2 predates VS 2026 and only recognizes this legacy
-        // variable. The pinned node-gyp still discovers and validates the real
-        // installation independently during every native build.
-        ...(visualStudioInstall ? { vs2022_install: visualStudioInstall } : {}),
-        ...(process.platform === "darwin"
-          ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
-          : {}),
-      },
-      stdio: "inherit",
-      timeout: 30 * 60 * 1000,
-    });
-  });
+  const inheritedPath = process.env.PATH?.trim();
+  const environment = {
+    ...npmEnvironment,
+    CI: "true",
+    ...(process.platform === "darwin"
+      ? { CXXFLAGS: inheritedFlags ? `${inheritedFlags} ${compatibilityFlag}` : compatibilityFlag }
+      : {}),
+    PATH: [dirname(process.execPath), inheritedPath].filter(Boolean).join(delimiter),
+    npm_config_audit: process.env.npm_config_audit ?? "false",
+    npm_config_fetch_retries: process.env.npm_config_fetch_retries ?? "5",
+    npm_config_fetch_retry_factor: process.env.npm_config_fetch_retry_factor ?? "2",
+    npm_config_fetch_retry_mintimeout: process.env.npm_config_fetch_retry_mintimeout ?? "1000",
+    npm_config_fetch_retry_maxtimeout: process.env.npm_config_fetch_retry_maxtimeout ?? "30000",
+    npm_config_fund: process.env.npm_config_fund ?? "false",
+    npm_config_prefer_offline: process.env.npm_config_prefer_offline ?? "true",
+    ...(visualStudioInstall ? { vs2022_install: visualStudioInstall } : {}),
+  };
+  const npmCommand = process.platform === "win32" ? process.execPath : npmCli;
+  const npmPrefix = process.platform === "win32" ? [npmCli] : [];
+  const runNpm = (cwd, args, timeout) => execFileSync(npmCommand, [...npmPrefix, ...args], { cwd, env: environment, stdio: "inherit", timeout });
+  runNpm(tree, ["ci", "--ignore-scripts"], 15 * 60 * 1000);
+  if (!existsSync(join(tree, "package.json"))) return gulpPath;
+  runNpm(tree, [join(tree, "node_modules", "electron", "install.js")], 5 * 60 * 1000);
+  const require = createRequire(import.meta.url);
+  const { dirs } = require(join(tree, "build", "npm", "dirs.js"));
+  const desktopBuildDirs = dirs.filter((dir) => dir === "build" || dir === "extensions" || dir.startsWith("extensions/"));
+  for (const directory of desktopBuildDirs) runNpm(join(tree, directory), ["ci"], 5 * 60 * 1000);
   if (existsSync(directGulpPath)) return directGulpPath;
   if (!existsSync(shimGulpPath)) throw new Error(`Code - OSS dependency installation did not produce ${directGulpPath}.`);
   return shimGulpPath;
