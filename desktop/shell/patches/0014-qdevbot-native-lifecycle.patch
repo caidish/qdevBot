@@ -1,5 +1,5 @@
 diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
-index 44ae612..de1750b 100644
+index 44ae612..1bc731c 100644
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
 @@ -3,7 +3,7 @@
@@ -50,7 +50,7 @@ index 44ae612..de1750b 100644
  	private registerQdevbotSafetyAuthority(): void {
  		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
  			this.environmentMainService.appRoot,
-@@ -276,6 +294,102 @@ export class CodeApplication extends Disposable {
+@@ -276,6 +294,106 @@ export class CodeApplication extends Disposable {
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -118,6 +118,10 @@ index 44ae612..de1750b 100644
 +				}
 +				return;
 +			}
++			if (choice.response === 2) {
++				app.quit();
++				return;
++			}
 +			if (choice.response === 1) {
 +				const current = await this.refreshQdevbotSafety();
 +				if (!current.ownerId) {
@@ -153,7 +157,7 @@ index 44ae612..de1750b 100644
  	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
  		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
  		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -572,11 +686,17 @@ export class CodeApplication extends Disposable {
+@@ -572,11 +690,17 @@ export class CodeApplication extends Disposable {
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
  				contents.on('before-input-event', (event, input) => {
@@ -173,7 +177,7 @@ index 44ae612..de1750b 100644
  					owner.close();
  				});
  			}
-@@ -1190,6 +1310,13 @@ export class CodeApplication extends Disposable {
+@@ -1190,6 +1314,13 @@ export class CodeApplication extends Disposable {
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
@@ -229,7 +233,7 @@ index 42d9f84..717714b 100644
  		}
  
  		const navigate = new Menu();
-diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
 index 2ad3a42..c4d0c9f 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
@@ -241,7 +245,7 @@ index 2ad3a42..c4d0c9f 100644
  	const form = document.createElement('form');
  	form.method = 'dialog';
  	const heading = document.createElement('h3');
-diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 index 341f68c..ea71cfd 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
@@ -279,7 +283,7 @@ index 341f68c..ea71cfd 100644
  	startRendererStartupTimeout();
  	await safetyChrome.refresh();
  }
-diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 index 9d6408c..45824f4 100644
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
@@ -304,7 +308,7 @@ index 9d6408c..45824f4 100644
  			strictEnv: true,
  			useShellEnvironment: false,
  			ignoreConfigurationCwd: true,
-diff --git a/src/vs/workbench/contrib/webview/browser/webviewElement.ts b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+diff --git a/src/vs/workbench/contrib/src/vs/workbench/contrib/webview/browser/webviewElement.ts
 index 9757c52..dd7cebe 100644
 --- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
 +++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts

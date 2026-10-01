@@ -598,6 +598,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(application).toContain("desktop.supervisor.shutdown");
     expect(application).toContain("await this.shutdownQdevbotSupervisor()");
     expect(application).toContain("Leave Running");
+    expect(application).toContain("if (choice.response === 2)");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
