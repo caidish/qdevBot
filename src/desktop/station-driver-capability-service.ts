@@ -1424,7 +1424,9 @@ export class DesktopStationDriverCapabilityService {
   private readonly observedInventories = new Map<string, DesktopStationDriverCapabilityInventoryV1>();
   private readonly observedPackageInventories = new Map<string, DesktopInstalledPackageDriverCapabilityInventoryV1>();
 
-  // TODO(ledger:P08): Windows side kept pending PM ruling. Desktop side: stored `options` as a parameter property and defaulted to the fixed macOS DEFAULT_SANDBOX_EXECUTABLE. Carried for compilation only: `private readonly options` (auto-merged Desktop code reads `this.options.isPackagedManagedRuntime`).
+  // `options` stays reachable for the installed-package runtime comparison
+  // (`isPackagedManagedRuntime`); the sandbox default is the platform's own
+  // executable: macOS sandbox-exec or the Windows AppContainer host.
   constructor(private readonly options: DesktopStationDriverCapabilityServiceOptions = {}) {
     this.sandboxExecutablePath = resolve(options.sandboxExecutablePath ?? defaultSandboxExecutable());
     this.timeoutMs = options.timeoutMs ?? 30_000;

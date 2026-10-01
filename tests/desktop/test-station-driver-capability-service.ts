@@ -17,6 +17,8 @@ import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-envi
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
 import {
+  attestSandboxExecutable,
+  defaultSandboxExecutable,
   DesktopStationDriverCapabilityService,
   type DesktopInstalledPackageDriverCapabilityInspection,
   type DesktopStationDriverCapabilityInspection,
@@ -176,6 +178,18 @@ function installedPackageInspection(): DesktopInstalledPackageDriverCapabilityIn
 }
 
 describe.sequential("DesktopStationDriverCapabilityService", () => {
+  it("defaults the sandbox executable to the platform's own attested helper", () => {
+    const executable = defaultSandboxExecutable();
+    if (process.platform === "win32") {
+      expect(executable.toLowerCase().endsWith("qdevbot-windows-sandbox-host.exe")).toBe(true);
+      expect(existsSync(executable)).toBe(true);
+      expect(attestSandboxExecutable(executable).providerId).toBe("qdevbot.windows-appcontainer-job");
+    } else {
+      expect(executable).toBe("/usr/bin/sandbox-exec");
+      expect(attestSandboxExecutable(executable).providerId).toBe("qdevbot.macos-seatbelt");
+    }
+  });
+
   it("imports an exact installed package driver in the sandbox without copying source and requires a distinct review", async () => {
     const input = installedPackageInspection();
     const storagePath = tempRoot("qdevbot-package-capability-persistence-");
