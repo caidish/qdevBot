@@ -12,7 +12,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import {
   enforceBuiltInAllowlist,
   loadExtensionPolicy,
@@ -198,8 +200,55 @@ function withTemporaryGitMetadata(tree, action) {
   }
 }
 
+const PREPARED_RIPGREP = {
+  arm64: { target: "aarch64-apple-darwin", sha256: "de44338ca53677968bdd7403ddc1cf9c735e708f7b63e3b34367f9411010a7db" },
+  x64: { target: "x86_64-apple-darwin", sha256: "3b501c05ff9b1d24ae8897dd1c6b5bf842fd12a6f7114264407ac42bc222b25b" },
+};
+const PREPARED_ELECTRON = {
+  arm64: "fcb6bbb6aa3c1020b4045dbe9f2a5286173d5025248550f55631e70568e91775",
+  x64: "c0964ee5fdcefb1003ffd7ef574b07e5147856f3a94bb4335f78c409f8cf2eca",
+};
+
+function downloadPinnedCacheAsset(url, cachePath, expectedSha256) {
+  if (existsSync(cachePath) && sha256File(cachePath) === expectedSha256) return;
+  mkdirSync(dirname(cachePath), { recursive: true });
+  const temporary = `${cachePath}.tmp-${randomUUID()}`;
+  try {
+    execFileSync("/usr/bin/curl", ["--fail", "--silent", "--show-error", "--location", "--retry", "5", "--retry-all-errors", "--connect-timeout", "20", "--max-time", "900", "--output", temporary, url], { stdio: "inherit", timeout: 16 * 60 * 1000 });
+    if (sha256File(temporary) !== expectedSha256) throw new Error(`Downloaded build dependency failed its pinned checksum: ${url}`);
+    renameSync(temporary, cachePath);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+function seedPreparedRipgrepCache(tree) {
+  if (process.platform !== "darwin") return;
+  const release = PREPARED_RIPGREP[process.arch];
+  if (!release) return;
+  const lock = json(join(tree, "package-lock.json"), "Prepared Code OSS package lock");
+  const packageVersion = lock.packages?.["node_modules/@vscode/ripgrep"]?.version;
+  if (packageVersion !== "1.15.9") throw new Error(`Unsupported prepared Code OSS ripgrep package: ${packageVersion ?? "missing"}.`);
+  const tag = "v13.0.0-10";
+  const asset = `ripgrep-${tag}-${release.target}.tar.gz`;
+  const cachePath = join(tmpdir(), `vscode-ripgrep-cache-${packageVersion}`, asset);
+  downloadPinnedCacheAsset(`https://github.com/microsoft/ripgrep-prebuilt/releases/download/${tag}/${asset}`, cachePath, release.sha256);
+}
+
+function seedPreparedElectronCache(tree) {
+  if (process.platform !== "darwin") return;
+  const expectedSha256 = PREPARED_ELECTRON[process.arch];
+  if (!expectedSha256) return;
+  const lock = json(join(tree, "package-lock.json"), "Prepared Code OSS package lock");
+  const version = lock.packages?.["node_modules/electron"]?.version;
+  if (version !== "32.2.6") throw new Error(`Unsupported prepared Code OSS Electron package: ${version ?? "missing"}.`);
+  const asset = `electron-v${version}-darwin-${process.arch}.zip`;
+  const cacheDirectory = "0d24fd8359e267e80123906724347b2a149ae200d517a26bfa317070c42f8e39";
+  const cachePath = join(homedir(), "Library", "Caches", "electron", cacheDirectory, asset);
+  downloadPinnedCacheAsset(`https://github.com/electron/electron/releases/download/v${version}/${asset}`, cachePath, expectedSha256);
+}
+
 export function ensurePreparedDependencies(tree, allowInstall) {
-  // TODO(ledger:P11): Windows-side Visual Studio probing and temporary Git metadata are kept pending PM ruling. Desktop side: preseeded darwin ripgrep/Electron caches.
   // TODO(ledger:S09): Windows-side complete npm ci flow is kept pending PM ruling. Desktop side: split --ignore-scripts installs with Electron cache seeding.
   const directGulpPath = join(tree, "node_modules", "gulp", "bin", "gulp.js");
   const shimGulpPath = join(tree, "node_modules", ".bin", "gulp");
@@ -230,6 +279,8 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   }
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
+  seedPreparedRipgrepCache(tree);
+  seedPreparedElectronCache(tree);
   withTemporaryGitMetadata(tree, () => {
     execFileSync(process.execPath, [npmCli, "ci"], {
       cwd: tree,
