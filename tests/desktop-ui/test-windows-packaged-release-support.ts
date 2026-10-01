@@ -1,13 +1,14 @@
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sandbox-host.mjs";
 import { sha256File } from "../../desktop/shell/integrity.mjs";
 import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
-import { buildCodeOssTasks } from "../../desktop/shell/package-macos.mjs";
+import { __testUtils as __packagerTestUtils, buildCodeOssTasks } from "../../desktop/shell/package-macos.mjs";
 import {
   windowsAccessibilitySnapshot,
   windowsCurrentUserSid,
@@ -103,10 +104,101 @@ describe("Windows packaged release evidence helpers", () => {
     expect(tasks.some((task) => task.includes("darwin"))).toBe(false);
   });
 
-  it("does not let ambient npm_execpath override the pinned Windows npm CLI", () => {
-    const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
-    expect(packager).toContain("const npmCli = options.npmCli ?? (process.platform === \"win32\" ? pinnedWindowsNpmCli : process.env.npm_execpath);");
-    expect(packager).toContain("const pinnedWindowsNpmCli = join(REPO_ROOT, \"node_modules\", \"npm\", \"bin\", \"npm-cli.js\")");
+  describe("prepared Code OSS dependency dispatch with a conflicting ambient npm_execpath", () => {
+    const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
+    /** Intercept only the npm dispatches; everything else (Electron's install.js) really runs. */
+    function recordNpmDispatches(tree: string) {
+      const calls: Array<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
+      const realExecFileSync = childProcess.execFileSync;
+      vi.spyOn(childProcess, "execFileSync").mockImplementation(((command: string, args?: readonly string[], options?: childProcess.ExecFileSyncOptions) => {
+        if (Array.isArray(args) && args.includes("ci")) {
+          calls.push({ command, args: [...args], env: options?.env ?? {} });
+          if (options?.cwd === tree) write(join(tree, "node_modules", ".bin", "gulp"), "#!/bin/sh\n");
+          return Buffer.from("");
+        }
+        return realExecFileSync(command, args as string[], options as childProcess.ExecFileSyncOptions);
+      }) as typeof childProcess.execFileSync);
+      syncBuiltinESMExports();
+      return calls;
+    }
+
+    function withEnvironment<T>(overrides: Record<string, string | undefined>, action: () => T): T {
+      const saved = Object.fromEntries(Object.keys(overrides).map((key) => [key, process.env[key]]));
+      for (const [key, value] of Object.entries(overrides)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      try {
+        return action();
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+        vi.restoreAllMocks();
+        syncBuiltinESMExports();
+      }
+    }
+
+    function preparedTree() {
+      const root = mkdtempSync(join(tmpdir(), "qdevbot-npm-dispatch-"));
+      roots.push(root);
+      const tree = join(root, "prepared-code-oss");
+      write(join(tree, "package.json"), "{}\n");
+      write(join(tree, "package-lock.json"), JSON.stringify({ packages: {
+        "node_modules/@vscode/ripgrep": { version: "1.15.9" },
+        "node_modules/electron": { version: "32.2.6" },
+      } }));
+      write(join(tree, "node_modules", "electron", "install.js"), "\n");
+      write(join(tree, "build", "npm", "dirs.js"), "exports.dirs = [];\n");
+      const ambient = join(root, "ambient-npm-cli.cjs");
+      writeFileSync(ambient, "require('node:fs').writeFileSync(process.env.QDEVBOT_TEST_AMBIENT_NPM, 'ran');\n");
+      return { root, tree, ambient, ambientMarker: join(root, "ambient-npm-ran") };
+    }
+
+    it.runIf(process.platform === "win32")("dispatches through the pinned npm CLI with the discovered Visual Studio and no stale node-gyp", () => {
+      const { root, tree, ambient, ambientMarker } = preparedTree();
+      const visualStudio = join(root, "VisualStudio");
+      mkdirSync(visualStudio);
+      const calls = recordNpmDispatches(tree);
+      withEnvironment({
+        npm_execpath: ambient,
+        QDEVBOT_TEST_AMBIENT_NPM: ambientMarker,
+        vs2022_install: visualStudio,
+        VSINSTALLDIR: undefined,
+        npm_config_node_gyp: join(root, "stale-node-gyp.js"),
+      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true));
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].command).toBe(process.execPath);
+      expect(calls[0].args).toEqual([join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js"), "ci", "--ignore-scripts"]);
+      expect(calls[0].env.vs2022_install).toBe(visualStudio);
+      expect(Object.keys(calls[0].env).some((key) => key.toLowerCase() === "npm_config_node_gyp")).toBe(false);
+      expect(existsSync(ambientMarker), "the ambient npm must never run").toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("fails the Visual Studio preflight before any npm runs, whatever npm_execpath says", () => {
+      const { root, tree, ambient, ambientMarker } = preparedTree();
+      const calls = recordNpmDispatches(tree);
+      expect(() => withEnvironment({
+        npm_execpath: ambient,
+        QDEVBOT_TEST_AMBIENT_NPM: ambientMarker,
+        vs2022_install: undefined,
+        VSINSTALLDIR: undefined,
+        "ProgramFiles(x86)": root,
+      }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true))).toThrow(/discoverable Visual Studio/);
+      expect(calls).toEqual([]);
+      expect(existsSync(ambientMarker)).toBe(false);
+    });
+
+    it.runIf(process.platform === "darwin")("keeps macOS on the invoking npm (npm_execpath), executed directly", () => {
+      const { tree, ambient, ambientMarker } = preparedTree();
+      const calls = recordNpmDispatches(tree);
+      withEnvironment({ npm_execpath: ambient, QDEVBOT_TEST_AMBIENT_NPM: ambientMarker }, () => __packagerTestUtils.ensurePreparedDependencies(tree, true));
+      expect(calls[0]?.command).toBe(ambient);
+      expect(calls[0]?.args).toEqual(["ci", "--ignore-scripts"]);
+    });
   });
 
   it("routes registered Windows dispatches into reusable packaged gates without job-wide secrets", () => {
