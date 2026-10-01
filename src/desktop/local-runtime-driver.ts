@@ -417,6 +417,27 @@ async function waitForProcessTreeExit(child: ChildProcess, timeoutMs: number): P
   return !detachedProcessGroupIsAlive(child);
 }
 
+/**
+ * End a JupyterLab child within bounds and report whether it really ended.
+ * On macOS/Linux it runs as its own process group, so signals go to the whole
+ * group and a process that outlives the group leader is ended too. Windows has
+ * no process group, so the child itself is signalled. Ended means the child's
+ * stdio handles have closed (Windows refuses to remove runtime files that a
+ * live handle still holds) and, on macOS/Linux, that its group is empty.
+ */
+async function stopRuntimeProcessTree(child: ChildProcess, graceMs: number, signalMs: number): Promise<boolean> {
+  const ended = async (timeoutMs: number): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    if (!await waitForClose(child, timeoutMs)) return false;
+    return waitForProcessTreeExit(child, Math.max(0, deadline - Date.now()));
+  };
+  if (await ended(graceMs)) return true;
+  signalDetachedProcessGroup(child, "SIGTERM");
+  if (await ended(signalMs)) return true;
+  signalDetachedProcessGroup(child, "SIGKILL");
+  return ended(2_000);
+}
+
 function projectHash(projectPath: string): string {
   return createHash("sha256").update(projectPath).digest("hex").slice(0, 16);
 }
@@ -3556,10 +3577,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     let closeFailure: Error | null = null;
     if (child) {
       try { await this.jupyterFetch("/api/shutdown", { method: "POST" }); } catch {}
-      // TODO(ledger:P06): Windows side kept pending PM ruling. Desktop side: after waitForExit, SIGTERM then SIGKILL the whole detached POSIX process group (detachedProcessGroupIsAlive / signalDetachedProcessGroup / waitForProcessTreeExit) instead of bounded child-handle close.
-      if (!await waitForClose(child, 5_000)) child.kill("SIGTERM");
-      if (!await waitForClose(child, 5_000)) child.kill("SIGKILL");
-      if (!await waitForClose(child, 2_000)) {
+      if (!await stopRuntimeProcessTree(child, 5_000, 5_000)) {
         closeFailure = new Error("JupyterLab process handles did not close during bounded shutdown.");
       }
     }
