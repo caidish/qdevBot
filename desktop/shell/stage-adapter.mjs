@@ -153,12 +153,13 @@ function useLockedLocalRipgrepBinary(stageDir) {
   const targetRoot = join(stageDir, "node_modules", "@vscode", "ripgrep");
   const sourcePackage = JSON.parse(readFileSync(join(sourceRoot, "package.json"), "utf8"));
   const targetPackage = JSON.parse(readFileSync(join(targetRoot, "package.json"), "utf8"));
-  const sourceBinary = join(sourceRoot, "bin", "rg");
+  const binaryName = process.platform === "win32" ? "rg.exe" : "rg";
+  const sourceBinary = join(sourceRoot, "bin", binaryName);
   if (sourcePackage.version !== targetPackage.version || !existsSync(sourceBinary)) {
     throw new Error("The local ripgrep binary does not match the locked adapter dependency.");
   }
   mkdirSync(join(targetRoot, "bin"), { recursive: true });
-  cpSync(sourceBinary, join(targetRoot, "bin", "rg"));
+  cpSync(sourceBinary, join(targetRoot, "bin", binaryName));
 }
 
 export function applyPiNode20Compatibility(stageDir) {

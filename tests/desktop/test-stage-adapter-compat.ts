@@ -22,6 +22,12 @@ afterEach(() => {
 });
 
 describe("packaged Pi Node 20 compatibility", () => {
+  it("integrates the platform-correct ripgrep binary into the real staging entry point", () => {
+    const source = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
+    expect(source).toContain("useLockedLocalRipgrepBinary(staging)");
+    expect(source).toContain('process.platform === "win32" ? "rg.exe" : "rg"');
+  });
+
   const upstream = [
     'import { chmodSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from "node:fs";',
     "function expandPackageGlob(pattern, root) {",
