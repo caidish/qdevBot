@@ -21,18 +21,17 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, normalize, relative, resolve, sep } from "node:path";
+import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import { preparedSourceSha256, shellCacheDir } from "./integrity.mjs";
 import { acquireDesktopBuildLock } from "./build-lock.mjs";
+import { beginReplacement, recoverReplacement } from "./directory-transaction.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -298,28 +297,32 @@ function productOverlayRemovals(overlay) {
   return removals;
 }
 
-function recoverPrepareArtifacts() {
-  const parent = dirname(CACHE_DIR);
-  const base = basename(CACHE_DIR);
-  const entries = readdirSync(parent).filter((entry) => (
-    entry.startsWith(`.${base}.prepare-`) || entry.startsWith(`${base}.previous-`)
-  )).sort();
-  const candidates = entries.filter((entry) => entry.startsWith(`.${base}.prepare-`));
-  const previous = entries.filter((entry) => entry.startsWith(`${base}.previous-`));
-  if (!existsSync(CACHE_DIR)) {
-    const recoverable = [...previous.reverse(), ...candidates.reverse()].find((entry) => existsSync(join(parent, entry, "PREPARED.json")));
-    if (recoverable) renameSync(join(parent, recoverable), CACHE_DIR);
+/** The replacement journal for a shell cache sits beside the cache, like its lock. */
+export function preparedCacheJournalPath(cacheDir) {
+  return `${resolve(cacheDir)}.prepare-transaction.json`;
+}
+
+/** A usable prepared cache: a readable stamp whose tree still hashes to it. */
+export function validatePreparedCache(cacheDir) {
+  const stamp = JSON.parse(readFileSync(join(cacheDir, "PREPARED.json"), "utf8"));
+  if (typeof stamp?.commit !== "string" || !/^[A-Za-z0-9]+$/.test(stamp.commit)) {
+    throw new Error(`Prepared cache stamp is invalid: ${cacheDir}`);
   }
-  if (existsSync(CACHE_DIR) || entries.length > 0) {
-    for (const entry of [...previous, ...candidates]) {
-      const path = join(parent, entry);
-      if (existsSync(path)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
+  const tree = join(cacheDir, `vscode-${stamp.commit}`);
+  if (!existsSync(tree) || preparedSourceSha256(tree) !== stamp.preparedSourceSha256) {
+    throw new Error(`Prepared cache tree does not match its stamp: ${cacheDir}`);
   }
 }
 
+/**
+ * Finish or roll back an interrupted cache replacement. Every operation that
+ * touches the cache calls this right after taking the cache lock.
+ */
+export function recoverPreparedCache(cacheDir) {
+  return recoverReplacement(preparedCacheJournalPath(cacheDir), () => validatePreparedCache(cacheDir));
+}
+
 async function prepareUnlocked() {
-  recoverPrepareArtifacts();
   const pin = JSON.parse(readFileSync(PIN_PATH, "utf8"));
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
   const patchEntries = readSeries();
@@ -349,16 +352,21 @@ async function prepareUnlocked() {
   }
 
   mkdirSync(dirname(CACHE_DIR), { recursive: true });
-  const candidateDir = mkdtempSync(join(dirname(CACHE_DIR), `.${basename(CACHE_DIR)}.prepare-`));
+  // The previous cache is never deleted first: the candidate is built beside
+  // it and swapped in by the journaled replacement, which restores the previous
+  // cache on failure or after a crash.
+  const replacement = beginReplacement(preparedCacheJournalPath(CACHE_DIR), [CACHE_DIR]);
+  const candidateDir = replacement.entries[0].candidate;
   let promoted = false;
   try {
+  mkdirSync(candidateDir);
   const tarballPath = join(candidateDir, "upstream.tar.gz");
   const source = await fetchTarball(pin, tarballPath);
   const computedHash = await sha256File(tarballPath);
 
   if (pin.tarballSha256 && pin.tarballSha256 !== computedHash) {
     throw new Error(
-      `Upstream tarball hash mismatch.\n  expected: ${pin.tarballSha256}\n  actual:   ${computedHash}\nAborting — the cache was removed.`,
+      `Upstream tarball hash mismatch.\n  expected: ${pin.tarballSha256}\n  actual:   ${computedHash}\nAborting — the previous cache was preserved.`,
     );
   }
   if (!pin.tarballSha256) {
@@ -401,27 +409,19 @@ async function prepareUnlocked() {
     stampId: preserveStampIdentity ? previousStamp.stampId : randomUUID(),
   };
   writeFileSync(join(candidateDir, "PREPARED.json"), `${JSON.stringify(stamp, null, 2)}\n`, "utf8");
-  const previousDir = `${CACHE_DIR}.previous-${randomUUID()}`;
-  const hadPrevious = existsSync(CACHE_DIR);
-  if (hadPrevious) renameSync(CACHE_DIR, previousDir);
-  try {
-    renameSync(candidateDir, CACHE_DIR);
-    promoted = true;
-  } catch (error) {
-    if (hadPrevious && !existsSync(CACHE_DIR) && existsSync(previousDir)) renameSync(previousDir, CACHE_DIR);
-    throw error;
-  }
-  if (hadPrevious) rmSync(previousDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  console.log(`[prepare] ready at ${extractDir} (${patchEntries.length} patches, overlay keys: ${(overlayKeys ?? []).length})`);
+  replacement.commit(() => validatePreparedCache(CACHE_DIR));
+  promoted = true;
+  console.log(`[prepare] ready at ${join(CACHE_DIR, `vscode-${pin.commit}`)} (${patchEntries.length} patches, overlay keys: ${(overlayKeys ?? []).length})`);
   return { skipped: false, stamp };
   } finally {
-    if (!promoted) rmSync(candidateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (!promoted) replacement.abort();
   }
 }
 
 export async function prepare() {
   const buildLock = acquireDesktopBuildLock(CACHE_DIR, "prepare");
   try {
+    recoverPreparedCache(CACHE_DIR);
     return await prepareUnlocked();
   } finally {
     buildLock.release();

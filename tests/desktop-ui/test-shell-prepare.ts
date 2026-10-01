@@ -1,8 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
 import {
   PREPARED_COMPILED_OUTPUTS,
@@ -10,6 +10,8 @@ import {
   verifyPreparedCompiledOutputs,
 } from "../desktop-codeoss/support/prepared-integrity.js";
 import { fileURLToPath } from "node:url";
+import { beginReplacement } from "../../desktop/shell/directory-transaction.mjs";
+import { preparedCacheJournalPath, recoverPreparedCache } from "../../desktop/shell/prepare.mjs";
 
 const steppedTest = test as typeof test & {
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
@@ -61,6 +63,20 @@ const auditedAnchors = {
 
 function sha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** Every file under `root` as relative path -> sha256: "byte for byte" made checkable. */
+function treeSnapshot(rootPath: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  const walk = (current: string) => {
+    for (const name of readdirSync(current).sort()) {
+      const path = join(current, name);
+      if (lstatSync(path).isDirectory()) walk(path);
+      else result[relative(rootPath, path).split("\\").join("/")] = sha256(path);
+    }
+  };
+  walk(rootPath);
+  return result;
 }
 
 function seriesEntries(path = SERIES): string[] {
@@ -346,18 +362,60 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(existsSync(join(cacheDir, "PREPARED.json"))).toBe(true);
   });
 
-  it("recovers a prepared cache after a crash between the swap renames", () => {
+  it("restores the previous cache byte for byte after a crash mid-swap, even when an empty directory took its place", () => {
     writePin(sha256(tarballPath));
     expect(runPrepare().code).toBe(0);
-    const cachePath = cacheDir;
-    const previousPath = `${cacheDir}.previous-crash`;
-    renameSync(cachePath, previousPath);
+    const before = treeSnapshot(cacheDir);
+    // A replacement crashed right after moving the usable cache to its backup.
+    const replacement = beginReplacement(preparedCacheJournalPath(cacheDir), [cacheDir]);
+    mkdirSync(replacement.entries[0].candidate);
+    writeFileSync(join(replacement.entries[0].candidate, "partial.txt"), "interrupted\n");
+    replacement.commitSteps(() => {})[0].run();
+    // Something recreated an empty directory at the cache path afterwards.
+    mkdirSync(cacheDir);
 
     const recovered = runPrepare();
 
     expect(recovered.code, recovered.output).toBe(0);
-    expect(existsSync(join(cacheDir, "PREPARED.json"))).toBe(true);
-    expect(existsSync(previousPath)).toBe(false);
+    expect(recovered.output).toContain("up to date");
+    expect(treeSnapshot(cacheDir)).toEqual(before);
+    expect(readdirSync(root).filter((name) => name.startsWith(".cache.") || name.startsWith("cache."))).toEqual([]);
+  });
+
+  it("finishes a swap whose new cache was promoted before the crash, after validating it", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const overlay = join(root, "product-overlay.json");
+    writeFileSync(overlay, JSON.stringify({ nameShort: "QDevBot Next" }));
+    const nextCache = join(root, "next-cache");
+    expect(runPrepare({ QDEVBOT_SHELL_CACHE: nextCache, QDEVBOT_SHELL_PRODUCT_OVERLAY: overlay }).code).toBe(0);
+    const next = treeSnapshot(nextCache);
+
+    const replacement = beginReplacement(preparedCacheJournalPath(cacheDir), [cacheDir]);
+    cpSync(nextCache, replacement.entries[0].candidate, { recursive: true });
+    const steps = replacement.commitSteps(() => {});
+    for (const step of steps.slice(0, steps.findIndex((step) => step.name === "journal promoted") + 1)) step.run();
+
+    expect(recoverPreparedCache(cacheDir)).toBe("committed");
+    expect(treeSnapshot(cacheDir)).toEqual(next);
+    const resumed = runPrepare({ QDEVBOT_SHELL_PRODUCT_OVERLAY: overlay });
+    expect(resumed.code, resumed.output).toBe(0);
+    expect(resumed.output).toContain("up to date");
+    expect(readdirSync(root).filter((name) => name.startsWith(".cache.") || name.startsWith("cache."))).toEqual([]);
+  });
+
+  it("rolls a promoted cache back when it no longer matches its stamp", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const before = treeSnapshot(cacheDir);
+    const replacement = beginReplacement(preparedCacheJournalPath(cacheDir), [cacheDir]);
+    cpSync(cacheDir, replacement.entries[0].candidate, { recursive: true });
+    writeFileSync(join(replacement.entries[0].candidate, "vscode-fixturecommit0001", "src", "hello.txt"), "torn write\n");
+    const steps = replacement.commitSteps(() => {});
+    for (const step of steps.slice(0, steps.findIndex((step) => step.name === "journal promoted") + 1)) step.run();
+
+    expect(recoverPreparedCache(cacheDir)).toBe("rolled-back");
+    expect(treeSnapshot(cacheDir)).toEqual(before);
   });
 
   test("WB-PATCH-01 uses exactly the ordered twenty-one-patch queue", async () => {
