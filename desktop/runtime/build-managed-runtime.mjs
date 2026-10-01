@@ -249,7 +249,7 @@ function isolatedPath(pythonPath) {
   return [dirname(pythonPath), systemRoot, systemRoot && join(systemRoot, "System32")].filter(Boolean).join(delimiter);
 }
 
-function platformSystemEnvironment(home = process.env.USERPROFILE) {
+export function platformSystemEnvironment(home = process.env.USERPROFILE) {
   if (process.platform !== "win32") return {};
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
   return {
@@ -258,6 +258,8 @@ function platformSystemEnvironment(home = process.env.USERPROFILE) {
     ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
     ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
     ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
+    // Match the runtime launch environment so native driver logs stay off the drive root.
+    ...(process.env.ProgramData ? { ProgramData: process.env.ProgramData } : {}),
     ...(home ? { USERPROFILE: home } : {}),
   };
 }
