@@ -3257,7 +3257,6 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
         throw new Error("Project Jupyter workspace directory cannot use the HOME-global Jupyter workspace.");
       }
 
-      // TODO(ledger:P04): Windows side kept pending PM ruling. Desktop side: took an analysisRuntime from getKernelRuntime(this.pythonPath) and wrote only its importPaths into the analysis kernel spec (no Windows DLL directories / launch context).
       const analysisRuntime = this.getKernelRuntime(this.pythonPath);
       const kernelJsonExisted = rememberFile(requestedKernelJsonPath);
       writeKernelSpec(requestedJupyterPath, "qdevbot-analysis", this.pythonPath, "analysis", analysisRuntime);
