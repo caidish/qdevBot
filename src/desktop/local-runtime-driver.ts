@@ -1846,8 +1846,10 @@ export function writeKernelSpec(
     "__qdb_phase = 'database-load'",
     `__qdb_launch_interpreter = json.loads(${JSON.stringify(JSON.stringify(launchInterpreter))})`,
     "def __qdb_verify_launch_interpreter(expected, environment_root):",
+    // Python canonicalizes both sides: the recorded path comes from Node, whose
+    // spelling can differ from Python's on Windows (8.3 names, mapped drives).
     "    executable = os.path.realpath(sys.executable)",
-    "    if os.path.normcase(executable) != os.path.normcase(expected['executableRealPath']):",
+    "    if os.path.normcase(executable) != os.path.normcase(os.path.realpath(expected['executableRealPath'])):",
     "        raise RuntimeError('Control kernel Python is not the interpreter the launcher chose')",
     "    digest = hashlib.sha256()",
     "    with open(executable, 'rb') as source:",

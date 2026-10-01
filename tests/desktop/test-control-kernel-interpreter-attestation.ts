@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { captureFrozenStationExecutionPayload, writeKernelSpec } from "../../src/desktop/local-runtime-driver.js";
 import { resolveSelectedPythonLayout } from "../../src/desktop/runtime-environment-service.js";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
@@ -14,9 +14,9 @@ import { suitePython } from "./suite-python.js";
  * C-x.1: the control kernel proves for itself that it runs on the interpreter
  * the launcher chose — the executable the kernel spec names, and the
  * environment its launch context was probed from — and refuses otherwise.
- * The check is exercised with real interpreters: the chosen one passes, and
- * the same bootstrap run by a different interpreter (the venv's base Python)
- * or carrying a different expected hash is refused.
+ * The check is exercised with real interpreters: the chosen one passes, also
+ * when its path is spelled through 8.3 short names or a directory link, and
+ * a different interpreter or a different expected hash is refused.
  */
 
 const roots: string[] = [];
@@ -33,43 +33,88 @@ function runCheck(pythonPath: string, block: string): { status: number | null; s
   return { status: result.status, stderr: result.stderr };
 }
 
-describe.skipIf(!existsSync(suitePython()))("control kernel interpreter self-check (C-x.1)", () => {
+/** The interpreter-check block of a control bootstrap written for `pythonPath`. */
+function interpreterCheckBlock(pythonPath: string): string {
+  const root = mkdtempSync(join(tmpdir(), "qdevbot-cx1-interpreter-"));
+  roots.push(root);
+  const environmentRoot = resolveSelectedPythonLayout(pythonPath).prefixRealPath;
+  const projectPath = join(root, "project");
+  DesktopProjectStore.create(projectPath, "Interpreter self-check");
+  const registry = new DesktopStationRegistry(join(root, "stations"));
+  const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
+  const snapshot = registry.snapshot(projectPath, station.stationId, {
+    interpreter: pythonPath,
+    dependencies: [],
+    endpoint: { url: "managed://instrmcp", transport: "stdio", local: true },
+  });
+  writeKernelSpec(
+    join(root, "jupyter-path"),
+    "qdevbot-interpreter-check",
+    pythonPath,
+    "control",
+    [],
+    snapshot,
+    captureFrozenStationExecutionPayload(snapshot),
+    "a".repeat(32),
+    join(root, "status.json"),
+    join(root, "qcodes.db"),
+    join(root, "observability.json"),
+    join(root, "consent.json"),
+    {},
+    environmentRoot,
+  );
+  const startup = readFileSync(join(root, "jupyter-path", "kernels", "qdevbot-interpreter-check", "qdevbot_startup.py"), "utf8");
+  const start = startup.indexOf("__qdb_launch_interpreter = ");
+  const end = startup.indexOf("__qdb_environment_root = ");
+  expect(start, "the bootstrap carries the launcher's interpreter identity").toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  return startup.slice(start, end);
+}
+
+function sameRealFile(left: string, right: string): boolean {
+  const normalize = (path: string) => {
+    const real = realpathSync.native(path);
+    return process.platform === "win32" ? real.toLowerCase() : real;
+  };
+  return normalize(left) === normalize(right);
+}
+
+/**
+ * A real interpreter other than `pythonPath` to prove the refusal with: the
+ * base interpreter behind a venv. A Python that is not a venv (Conda, a plain
+ * install) is its own base, so there is no second interpreter to use.
+ */
+function foreignInterpreter(pythonPath: string): { path: string } | { skip: string } {
+  const base = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", "import sys; print(getattr(sys, '_base_executable', sys.executable))"], {
+    encoding: "utf8",
+    timeout: 30_000,
+  }).stdout.trim();
+  if (!base || !existsSync(base)) return { skip: "the suite Python reports no existing base interpreter" };
+  if (sameRealFile(base, pythonPath)) {
+    return { skip: "the suite Python is not a venv, so its base interpreter is the same interpreter" };
+  }
+  return { path: base };
+}
+
+/** The same file spelled with Windows 8.3 short names, or null where the volume keeps none. */
+function shortPathSpelling(pythonPath: string): string | null {
+  if (process.platform !== "win32") return null;
+  const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", [
+    "import ctypes, sys",
+    "buffer = ctypes.create_unicode_buffer(32768)",
+    "length = ctypes.windll.kernel32.GetShortPathNameW(sys.argv[1], buffer, 32768)",
+    "print(buffer.value if 0 < length < 32768 else '')",
+  ].join("\n"), pythonPath], { encoding: "utf8", timeout: 30_000 });
+  const spelled = result.stdout.trim();
+  return spelled && spelled.toLowerCase() !== pythonPath.toLowerCase() ? spelled : null;
+}
+
+const suite = suitePython();
+
+describe.skipIf(!existsSync(suite))("control kernel interpreter self-check (C-x.1)", () => {
   it("passes on the interpreter the launcher chose and refuses any other", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-cx1-interpreter-"));
-    roots.push(root);
-    const pythonPath = suitePython();
-    const environmentRoot = resolveSelectedPythonLayout(pythonPath).prefixRealPath;
-    const projectPath = join(root, "project");
-    DesktopProjectStore.create(projectPath, "Interpreter self-check");
-    const registry = new DesktopStationRegistry(join(root, "stations"));
-    const station = registry.createSimulated(simulatedStationControlDescriptor(), "ready");
-    const snapshot = registry.snapshot(projectPath, station.stationId, {
-      interpreter: pythonPath,
-      dependencies: [],
-      endpoint: { url: "managed://instrmcp", transport: "stdio", local: true },
-    });
-    writeKernelSpec(
-      join(root, "jupyter-path"),
-      "qdevbot-interpreter-check",
-      pythonPath,
-      "control",
-      [],
-      snapshot,
-      captureFrozenStationExecutionPayload(snapshot),
-      "a".repeat(32),
-      join(root, "status.json"),
-      join(root, "qcodes.db"),
-      join(root, "observability.json"),
-      join(root, "consent.json"),
-      {},
-      environmentRoot,
-    );
-    const startup = readFileSync(join(root, "jupyter-path", "kernels", "qdevbot-interpreter-check", "qdevbot_startup.py"), "utf8");
-    const start = startup.indexOf("__qdb_launch_interpreter = ");
-    const end = startup.indexOf("__qdb_environment_root = ");
-    expect(start, "the bootstrap carries the launcher's interpreter identity").toBeGreaterThan(0);
-    expect(end).toBeGreaterThan(start);
-    const block = startup.slice(start, end);
+    const pythonPath = suite;
+    const block = interpreterCheckBlock(pythonPath);
 
     expect(runCheck(pythonPath, block)).toEqual({ status: 0, stderr: "" });
 
@@ -87,5 +132,40 @@ describe.skipIf(!existsSync(suitePython()))("control kernel interpreter self-che
     const tampered = runCheck(pythonPath, tamperedBlock);
     expect(tampered.status).not.toBe(0);
     expect(tampered.stderr).toContain("Control kernel Python is not the interpreter the launcher chose");
+  });
+
+  it("accepts the chosen interpreter spelled with 8.3 short names and still refuses a different one", (context) => {
+    const short = shortPathSpelling(suite);
+    if (!short) {
+      context.skip("8.3 short names exist only on Windows volumes that generate them");
+      return;
+    }
+    const block = interpreterCheckBlock(short);
+    expect(runCheck(short, block)).toEqual({ status: 0, stderr: "" });
+    expect(runCheck(suite, block)).toEqual({ status: 0, stderr: "" });
+    const foreign = foreignInterpreter(suite);
+    if ("path" in foreign) {
+      const result = runCheck(foreign.path, block);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/Control kernel Python (?:is not the interpreter the launcher chose|does not run in the environment its launch context came from)/);
+    }
+  });
+
+  it("accepts the chosen interpreter reached through a directory link and still refuses a different one", () => {
+    const environmentRoot = resolveSelectedPythonLayout(suite).declaredRootRealPath;
+    const link = join(mkdtempSync(join(tmpdir(), "qdevbot-cx1-link-")), "linked-environment");
+    roots.push(join(link, ".."));
+    symlinkSync(environmentRoot, link, process.platform === "win32" ? "junction" : "dir");
+    const linked = join(link, relative(environmentRoot, realpathSync(suite)));
+    expect(existsSync(linked)).toBe(true);
+    const block = interpreterCheckBlock(linked);
+    expect(runCheck(linked, block)).toEqual({ status: 0, stderr: "" });
+    expect(runCheck(suite, block)).toEqual({ status: 0, stderr: "" });
+    const foreign = foreignInterpreter(suite);
+    if ("path" in foreign) {
+      const result = runCheck(foreign.path, block);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/Control kernel Python (?:is not the interpreter the launcher chose|does not run in the environment its launch context came from)/);
+    }
   });
 });
