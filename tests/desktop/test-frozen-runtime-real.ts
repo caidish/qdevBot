@@ -26,14 +26,19 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+// The native realpath expands Windows 8.3 short names, as Python's does; the
+// JS one keeps them, so paths spelled differently would not compare.
+function canonical(path: string): string {
+  return process.platform === "win32" ? realpathSync.native(path).toLowerCase() : realpathSync(path);
+}
+
 function within(root: string, candidate: string): boolean {
-  const relation = relative(realpathSync(root), realpathSync(candidate));
+  const relation = relative(canonical(root), canonical(candidate));
   return relation === "" || (!relation.startsWith("..") && !isAbsolute(relation));
 }
 
 function sameFile(left: string, right: string): boolean {
-  const normalize = (path: string) => process.platform === "win32" ? realpathSync(path).toLowerCase() : realpathSync(path);
-  return normalize(left) === normalize(right);
+  return canonical(left) === canonical(right);
 }
 
 const kernelIdentityProbe = [
