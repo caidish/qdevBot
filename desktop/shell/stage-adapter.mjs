@@ -10,6 +10,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, r
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Tree, shellCacheDir } from "./integrity.mjs";
+import { acquireDesktopBuildLock } from "./build-lock.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -202,7 +203,19 @@ export function verifyAdapterJavaScriptRuntime(stageDir, executable) {
   });
 }
 
-export function stageAdapterDeps({
+function recoverStageArtifacts(stageDir) {
+  const parent = dirname(stageDir);
+  const name = stageDir.split(/[\\/]/).pop();
+  const backups = readdirSync(parent).filter((entry) => entry.startsWith(`.${name}.backup-`)).sort();
+  if (!existsSync(stageDir) && backups.length > 0) {
+    renameSync(join(parent, backups[backups.length - 1]), stageDir);
+  }
+  if (existsSync(stageDir)) {
+    for (const backup of backups) rmSync(join(parent, backup), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
+function stageAdapterDepsUnlocked({
   force = false,
   cacheDir = shellCacheDir(REPO_ROOT),
   stageDir = STAGE_DIR,
@@ -230,7 +243,12 @@ export function stageAdapterDeps({
         && JSON.stringify(previous.runtime) === JSON.stringify(baseMarker.runtime)
         && previous.undici === baseMarker.undici
         && previous.piNode20Patch === baseMarker.piNode20Patch;
-      if (sameInputs && previous.schemaVersion === STAGE_SCHEMA_VERSION && typeof previous.adapterDependenciesSha256 === "string") {
+      if (
+        sameInputs
+        && previous.schemaVersion === STAGE_SCHEMA_VERSION
+        && typeof previous.adapterDependenciesSha256 === "string"
+        && previous.adapterDependenciesSha256 === adapterDependenciesSha256(stageDir)
+      ) {
         verifyAdapterNativeRuntime(stageDir, electronExecutable);
         verifyAdapterJavaScriptRuntime(stageDir, electronExecutable);
         console.log(`[stage-adapter] production dependencies verified for Electron ${runtime.electron} (ABI ${runtime.modules})`);
@@ -322,6 +340,17 @@ export function stageAdapterDeps({
   }
   console.log(`[stage-adapter] staged production dependencies for Electron ${runtime.electron} (ABI ${runtime.modules}) at ${stageDir}`);
   return stageDir;
+}
+
+export function stageAdapterDeps(options = {}) {
+  const stageDir = options.stageDir ?? STAGE_DIR;
+  const buildLock = acquireDesktopBuildLock(stageDir, "stage-adapter");
+  try {
+    recoverStageArtifacts(stageDir);
+    return stageAdapterDepsUnlocked(options);
+  } finally {
+    buildLock.release();
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

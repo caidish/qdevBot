@@ -28,6 +28,13 @@ describe("packaged Pi Node 20 compatibility", () => {
     expect(source).toContain('process.platform === "win32" ? "rg.exe" : "rg"');
   });
 
+  it("recomputes the cached dependency tree hash before accepting a marker", () => {
+    const source = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
+    const installer = readFileSync(new URL("../../desktop/shell/install-extension.mjs", import.meta.url), "utf8");
+    expect(source).toContain("previous.adapterDependenciesSha256 === adapterDependenciesSha256(stageDir)");
+    expect(installer).toContain("marker.adapterDependenciesSha256 === adapterDependenciesSha256(nodeModules, packageLockSha256)");
+  });
+
   const upstream = [
     'import { chmodSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from "node:fs";',
     "function expandPackageGlob(pattern, root) {",

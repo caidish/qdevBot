@@ -80,6 +80,7 @@ function adapterDependenciesSha256(nodeModules, packageLockSha256, cachedSha256)
         && marker.arch === process.arch
         && marker.packageLockSha256 === packageLockSha256
         && /^[a-f0-9]{64}$/.test(marker.adapterDependenciesSha256 ?? "")
+        && marker.adapterDependenciesSha256 === adapterDependenciesSha256(nodeModules, packageLockSha256)
       ) {
         return marker.adapterDependenciesSha256;
       }
