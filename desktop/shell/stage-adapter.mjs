@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256Tree, shellCacheDir } from "./integrity.mjs";
@@ -18,6 +18,8 @@ const MARKER_PATH = join(STAGE_DIR, ".stage-marker");
 const UPSTREAM = JSON.parse(readFileSync(join(HERE, "UPSTREAM.json"), "utf8"));
 const PINNED_ELECTRON = UPSTREAM.electron;
 const STAGE_SCHEMA_VERSION = 5;
+const PI_CODING_AGENT_VERSION = "0.84.4";
+const PI_NODE20_PATCH_VERSION = 1;
 
 function lockHash() {
   return createHash("sha256").update(readFileSync(join(REPO_ROOT, "package-lock.json"))).digest("hex");
@@ -127,6 +129,70 @@ export function verifyAdapterNativeRuntime(stageDir, executable) {
     "const row = db.prepare('select 1 as value').get();",
     "db.close();",
     "if (row.value !== 1) throw new Error('better-sqlite3 smoke query failed');",
+  ].join(" ")], {
+    cwd: stageDir,
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    stdio: "pipe",
+    timeout: 30_000,
+  });
+}
+
+// TODO(ledger:S11): Desktop helpers kept unused until S11 is ruled.
+function useElectronCompatibleUndici(stageDir) {
+  const compatiblePackage = join(stageDir, "node_modules", "undici", "package.json");
+  const nestedUndici = join(stageDir, "node_modules", "@earendil-works", "pi-coding-agent", "node_modules", "undici");
+  const compatible = JSON.parse(readFileSync(compatiblePackage, "utf8"));
+  if (compatible.version !== "7.29.0") {
+    throw new Error(`Adapter requires the reviewed Electron-compatible undici 7.29.0, received ${compatible.version ?? "unknown"}.`);
+  }
+  rmSync(nestedUndici, { recursive: true, force: true });
+}
+
+function useLockedLocalRipgrepBinary(stageDir) {
+  const sourceRoot = join(REPO_ROOT, "node_modules", "@vscode", "ripgrep");
+  const targetRoot = join(stageDir, "node_modules", "@vscode", "ripgrep");
+  const sourcePackage = JSON.parse(readFileSync(join(sourceRoot, "package.json"), "utf8"));
+  const targetPackage = JSON.parse(readFileSync(join(targetRoot, "package.json"), "utf8"));
+  const sourceBinary = join(sourceRoot, "bin", "rg");
+  if (sourcePackage.version !== targetPackage.version || !existsSync(sourceBinary)) {
+    throw new Error("The local ripgrep binary does not match the locked adapter dependency.");
+  }
+  mkdirSync(join(targetRoot, "bin"), { recursive: true });
+  cpSync(sourceBinary, join(targetRoot, "bin", "rg"));
+}
+
+export function applyPiNode20Compatibility(stageDir) {
+  const piRoot = join(stageDir, "node_modules", "@earendil-works", "pi-coding-agent");
+  const piPackage = JSON.parse(readFileSync(join(piRoot, "package.json"), "utf8"));
+  if (piPackage.version !== PI_CODING_AGENT_VERSION) {
+    throw new Error(
+      `Pi Node 20 compatibility patch supports ${PI_CODING_AGENT_VERSION}, received ${piPackage.version ?? "unknown"}.`,
+    );
+  }
+
+  const packageManagerPath = join(piRoot, "dist", "core", "package-manager.js");
+  const source = readFileSync(packageManagerPath, "utf8");
+  const fsImport = "import { chmodSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from \"node:fs\";";
+  const fsImportReplacement = "import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from \"node:fs\";\nimport fastGlob from \"fast-glob\";";
+  const globCall = "return globSync(pattern, { cwd: root })";
+  const globCallReplacement = "return fastGlob.sync(pattern, { cwd: root, onlyFiles: false })";
+
+  if (!source.includes(fsImport) || !source.includes(globCall)) {
+    throw new Error("Pi package-manager source changed; refusing to apply an unverified Node 20 compatibility patch.");
+  }
+  const patched = source.replace(fsImport, fsImportReplacement).replace(globCall, globCallReplacement);
+  if (patched.includes("globSync") || patched === source) {
+    throw new Error("Pi Node 20 compatibility patch did not produce the reviewed result.");
+  }
+  writeFileSync(packageManagerPath, patched, "utf8");
+}
+
+export function verifyAdapterJavaScriptRuntime(stageDir, executable) {
+  execFileSync(executable, ["--input-type=module", "-e", [
+    "const pi = await import('@earendil-works/pi-coding-agent');",
+    "const undici = await import('undici');",
+    "if (typeof pi.AgentSession !== 'function' || typeof pi.ModelRuntime !== 'function') throw new Error('Pi Agent failed to load');",
+    "if (typeof undici.fetch !== 'function') throw new Error('Electron-compatible undici failed to load');",
   ].join(" ")], {
     cwd: stageDir,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
