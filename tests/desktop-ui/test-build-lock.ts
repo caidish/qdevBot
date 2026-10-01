@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  __testUtils,
   acquireDesktopBuildLock,
   processStartTime,
   withDesktopBuildLock,
@@ -87,6 +88,56 @@ describe("desktop build lock ownership", () => {
     await once(owner, "exit");
     const lock = acquireDesktopBuildLock(cacheDir, "after-owner-exit");
     lock.release();
+  });
+
+  it("treats a live owner whose start time cannot be inspected as live and never reclaims it", async () => {
+    const { cacheDir, lockPath } = cacheFixture();
+    const owner = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    children.push(owner);
+    // The recorded start time would not match, so only "unknown means live" protects this owner.
+    writeLock(lockPath, { pid: owner.pid, processStartTime: "1" });
+    const before = readFileSync(lockPath, "utf8");
+    const inspected: number[] = [];
+
+    expect(() => acquireDesktopBuildLock(cacheDir, "contender", {
+      inspectStartTime: (pid: number) => { inspected.push(pid); return undefined; },
+    })).toThrow(/already running \(PID \d+/i);
+
+    expect(inspected).toEqual([owner.pid]);
+    expect(readFileSync(lockPath, "utf8")).toBe(before);
+    owner.kill();
+    await once(owner, "exit");
+  });
+
+  describe.runIf(process.platform === "win32")("Windows start-time probe", () => {
+    const shadowGetProcessWithInaccessibleStartTime = [
+      "function Get-Process { [CmdletBinding()] param([int]$Id)",
+      "$o = [pscustomobject]@{ Id = $Id }",
+      "$o | Add-Member -MemberType ScriptProperty -Name StartTime -Value { throw 'Access is denied' }",
+      "$o }",
+    ].join("\n");
+
+    it("reports a confirmed live start time and a confirmed absence", () => {
+      expect(__testUtils.probeWindowsStartTime(__testUtils.windowsStartTimeScript(process.pid))).toMatch(/^\d+$/);
+      expect(__testUtils.probeWindowsStartTime(__testUtils.windowsStartTimeScript(2_147_483_647))).toBeNull();
+    });
+
+    it.each([
+      ["StartTime is inaccessible and the CIM fallback reports an error and returns nothing", [
+        shadowGetProcessWithInaccessibleStartTime,
+        "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter) Write-Error 'simulated WMI failure' }",
+      ]],
+      ["StartTime is inaccessible and the CIM fallback throws", [
+        shadowGetProcessWithInaccessibleStartTime,
+        "function Get-CimInstance { [CmdletBinding()] param([Parameter(Position = 0)][string]$ClassName, [string]$Filter) throw 'simulated WMI outage' }",
+      ]],
+      ["the process lookup fails for a reason other than not-found", [
+        "function Get-Process { [CmdletBinding()] param([int]$Id) Write-Error -Message 'simulated access failure' -Category PermissionDenied }",
+      ]],
+    ])("answers unknown (never absent) when %s", (_label, preamble) => {
+      const script = `${preamble.join("\n")}\n${__testUtils.windowsStartTimeScript(process.pid)}`;
+      expect(__testUtils.probeWindowsStartTime(script)).toBeUndefined();
+    });
   });
 
   it("does not let a contender that judged the lock stale remove a lock acquired after that judgement", () => {

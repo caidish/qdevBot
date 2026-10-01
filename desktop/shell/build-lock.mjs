@@ -61,6 +61,50 @@ function ignoreMissing(action) {
 }
 
 /**
+ * The Windows probe prints exactly one of two answers: `absent` only when
+ * Get-Process reports the PID as not found (ObjectNotFound), or
+ * `ticks:<n>`. Every other outcome -- an inaccessible StartTime whose CIM
+ * fallback errors or returns nothing, any other lookup error -- exits 4 and
+ * means "unknown", which the lock treats as a live owner.
+ */
+function windowsStartTimeScript(pid) {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "try {",
+    `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue -ErrorVariable lookupErrors`,
+    "if ($null -eq $p) {",
+    "if (@($lookupErrors | Where-Object { $_.CategoryInfo.Category -eq 'ObjectNotFound' }).Count -gt 0) { [Console]::Out.Write('absent'); exit 0 }",
+    "exit 4",
+    "}",
+    "$t = $null",
+    "try { $t = $p.StartTime } catch { $t = $null }",
+    `if ($null -eq $t) { $t = (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate }`,
+    "if ($null -eq $t) { exit 4 }",
+    "[Console]::Out.Write('ticks:' + $t.ToUniversalTime().Ticks)",
+    "} catch { exit 4 }",
+  ].join("\n");
+}
+
+function probeWindowsStartTime(script) {
+  const systemRoot = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
+  const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  let output;
+  try {
+    output = execFileSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 30_000,
+      windowsHide: true,
+    }).trim();
+  } catch {
+    return undefined;
+  }
+  if (output === "absent") return null;
+  const ticks = /^ticks:(\d+)$/.exec(output);
+  return ticks ? (BigInt(ticks[1]) / 10n).toString() : undefined;
+}
+
+/**
  * Start time of a process, as an opaque string compared for equality only.
  * Returns null when no such process exists and undefined when it exists but
  * cannot be inspected (the caller then never displaces it).
@@ -74,30 +118,7 @@ function ignoreMissing(action) {
  */
 export function processStartTime(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  if (process.platform === "win32") {
-    const systemRoot = process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
-    const powershell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const script = [
-      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
-      "if (-not $p) { exit 3 }",
-      "$t = $null",
-      "try { $t = $p.StartTime } catch { $t = $null }",
-      `if ($null -eq $t) { $c = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if (-not $c) { exit 3 }; $t = $c.CreationDate }`,
-      "if ($null -eq $t) { exit 4 }",
-      "[Console]::Out.Write($t.ToUniversalTime().Ticks)",
-    ].join("; ");
-    try {
-      const ticks = execFileSync(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 30_000,
-        windowsHide: true,
-      }).trim();
-      return /^\d+$/.test(ticks) ? (BigInt(ticks) / 10n).toString() : undefined;
-    } catch (error) {
-      return error?.status === 3 ? null : undefined;
-    }
-  }
+  if (process.platform === "win32") return probeWindowsStartTime(windowsStartTimeScript(pid));
   if (process.platform === "linux") {
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -135,13 +156,13 @@ function pidIsAlive(pid) {
   }
 }
 
-/** "live" | "dead" for a lock or mutex record. */
-function ownerState(record) {
+/** "live" | "dead" for a lock or mutex record. Unknown identity counts as live. */
+function ownerState(record, inspectStartTime = processStartTime) {
   if (!pidIsAlive(record.pid)) return "dead";
   // A record without a start time (written before identity was recorded)
   // cannot be told apart from a recycled PID, so it is never displaced.
   if (record.processStartTime === undefined) return "live";
-  const current = record.pid === process.pid ? currentProcessStartTime() : processStartTime(record.pid);
+  const current = record.pid === process.pid ? currentProcessStartTime() : inspectStartTime(record.pid);
   if (current === null) return "dead";
   if (current === undefined) return "live";
   return current === record.processStartTime ? "live" : "dead";
@@ -238,7 +259,7 @@ function removeExact(path, expected) {
 }
 
 /** Remove a stale lock under the reclaim mutex. Returns "busy" when another live process holds the mutex. */
-function reclaimStale(lockPath, stale) {
+function reclaimStale(lockPath, stale, inspectStartTime) {
   const mutexPath = `${lockPath}.reclaim`;
   const mine = ownerRecord("reclaim");
   let mutex;
@@ -248,7 +269,7 @@ function reclaimStale(lockPath, stale) {
     if (error?.code !== "EEXIST") throw error;
     const holder = readRecord(mutexPath);
     if (!holder) return "retry";
-    if (ownerState(holder.value) === "live") return "busy";
+    if (ownerState(holder.value, inspectStartTime) === "live") return "busy";
     // A holder that released and exited between the two reads is not abandonment.
     const still = readRecord(mutexPath);
     if (!still || still.value.nonce !== holder.value.nonce || !sameFile(still.stat, holder.stat)) return "retry";
@@ -268,7 +289,12 @@ function reclaimStale(lockPath, stale) {
   return "retry";
 }
 
-export function acquireDesktopBuildLock(cacheDir, operation) {
+/**
+ * `options.inspectStartTime` is an explicit test injection replacing the start-time
+ * lookup for other processes; production never passes it.
+ */
+export function acquireDesktopBuildLock(cacheDir, operation, options = {}) {
+  const inspectStartTime = options.inspectStartTime ?? processStartTime;
   const lockPath = desktopBuildLockPath(cacheDir);
   mkdirSync(dirname(lockPath), { recursive: true });
   let busy = null;
@@ -281,11 +307,11 @@ export function acquireDesktopBuildLock(cacheDir, operation) {
       if (error?.code !== "EEXIST") throw error;
       const existing = readRecord(lockPath);
       if (!existing) continue;
-      if (ownerState(existing.value) === "live") {
+      if (ownerState(existing.value, inspectStartTime) === "live") {
         const what = existing.value.operation ? ` ${existing.value.operation}` : "";
         throw new Error(`Desktop build is already running (PID ${existing.value.pid}${what}); lock: ${lockPath}`);
       }
-      if (reclaimStale(lockPath, existing) === "busy") {
+      if (reclaimStale(lockPath, existing, inspectStartTime) === "busy") {
         busy = existing.value.pid;
         pause(BUSY_WAIT_MS);
       }
@@ -334,3 +360,5 @@ export function withDesktopBuildLock(cacheDir, operation, heldLock, action) {
     lock.release();
   }
 }
+
+export const __testUtils = { probeWindowsStartTime, windowsStartTimeScript };
