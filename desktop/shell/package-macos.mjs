@@ -26,6 +26,7 @@ import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
 import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
+import { acquireDesktopBuildLock } from "./build-lock.mjs";
 import {
   authenticodeIsConfigured,
   preflightWindowsAuthenticode,
@@ -316,8 +317,7 @@ function manifestRelativePath(from, to) {
   return relative(from, to).split(sep).join("/");
 }
 
-function packageDesktop(options, targetPlatform) {
-  // TODO(ledger:P12): Windows-side generalized packageDesktop flow is kept pending PM ruling. Desktop side: packageDesktopUnlocked plus a build lock; hazard 1 is intentionally not refactored here.
+function packageDesktopUnlocked(options, targetPlatform) {
   const platform = options.platform ?? process.platform;
   const hostArch = options.hostArch ?? process.arch;
   const requestedArch = options.arch ?? hostArch;
@@ -564,11 +564,25 @@ function packageDesktop(options, targetPlatform) {
 }
 
 export function packageMacOS(options = {}) {
-  return packageDesktop(options, "darwin");
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
+  const buildLock = acquireDesktopBuildLock(cacheDir, "package-macos");
+  try {
+    return packageDesktopUnlocked(options, "darwin");
+  } finally {
+    buildLock.release();
+  }
 }
 
 export function packageWindows(options = {}) {
-  return packageDesktop(options, "win32");
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const cacheDir = shellCacheDir(repoRoot, options.cacheDir);
+  const buildLock = acquireDesktopBuildLock(cacheDir, "package-windows");
+  try {
+    return packageDesktopUnlocked(options, "win32");
+  } finally {
+    buildLock.release();
+  }
 }
 
 export const __testUtils = { ensurePreparedDependencies };
