@@ -1725,6 +1725,7 @@ export class DesktopAdapter {
           if (experiment.archivedAt || experiment.deletedAt) {
             throw new Error("Restore this Experiment before starting a Session.");
           }
+          if (payload.kernelMode === "control") lifecycle.assertControlNotRetired(payload.experimentId);
           const tutorial = this.tutorialJourney?.statusOrNull();
           if (
             payload.kernelMode === "control" &&
@@ -3538,6 +3539,7 @@ export class DesktopAdapter {
     if (sourceSessionRef !== payload.sessionRef) {
       throw new Error("The source Desktop Session does not match the persistent Agent Session reference.");
     }
+    if (sourceSession.kernelMode === "control") lifecycle.assertControlNotRetired(payload.experimentId);
     const tutorial = this.tutorialJourney?.statusOrNull();
     const tutorialActive = Boolean(
       tutorial && tutorial.phase !== "completed" && tutorial.phase !== "failed",

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import {
+  controlRetirement,
+  RETIRED_CONTROL_REASON,
+  useDesktopState,
+  useDesktopStore,
+} from "../../state/desktop-store";
 
 function DetailRow({ label, value, testId }: { label: string; value?: string; testId: string }) {
   if (!value) return null;
@@ -21,7 +26,7 @@ function DetailRow({ label, value, testId }: { label: string; value?: string; te
  */
 export function TutorialGuide() {
   const store = useDesktopStore();
-  const { tutorial, project, selection, runtime, tutorialAction, measurements, windows, viewBySession } = useDesktopState();
+  const { tutorial, project, selection, runtime, tutorialAction, measurements, windows, viewBySession, safety } = useDesktopState();
   if (
     !tutorial ||
     !project ||
@@ -46,6 +51,9 @@ export function TutorialGuide() {
       tutorial.phase !== "completed" &&
       tutorial.phase !== "failed",
   );
+  // S12 applies to the Tutorial too: after a corrected-Station recovery its old
+  // control Session is never resumed or recovered.
+  const controlRetired = Boolean(controlRetirement(safety, tutorial.experimentId));
   const progress = tutorial.measurementId ? measurements[tutorial.measurementId]?.progress : undefined;
   const tutorialTurnActive = tutorial.sessionId
     ? viewBySession[tutorial.sessionId]?.turnActive === true
@@ -66,6 +74,11 @@ export function TutorialGuide() {
       {tutorialAction.error && (
         <p className="qdb-error-text" role="alert" data-testid="tutorial-error">
           {tutorialAction.error}
+        </p>
+      )}
+      {controlRetired && (
+        <p className="qdb-panel-note" role="status" data-testid="tutorial-control-retired">
+          The Tutorial Session cannot be resumed. {RETIRED_CONTROL_REASON}
         </p>
       )}
 
@@ -100,7 +113,7 @@ export function TutorialGuide() {
             {tutorialAction.busy ? "Continuing…" : "Continue guided run"}
           </button>
         )}
-        {sessionStopped && experiment && journeySession && (
+        {sessionStopped && !controlRetired && experiment && journeySession && (
           <button
             className="qdb-button qdb-button--primary"
             onClick={() => void store.resumeSession(experiment, journeySession)}
@@ -140,7 +153,7 @@ export function TutorialGuide() {
             </button>
           </>
         )}
-        {tutorial.phase === "recovery-required" && (
+        {tutorial.phase === "recovery-required" && !controlRetired && (
           <button
             className="qdb-button qdb-button--primary"
             onClick={() => void store.recoverRuntime()}

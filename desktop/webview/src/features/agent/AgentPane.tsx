@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
+  controlRetirement,
   isMissingPersistentSessionHistoryMessage,
+  RETIRED_CONTROL_REASON,
   useDesktopState,
   useDesktopStore,
   type StreamItem,
@@ -336,7 +338,7 @@ function Composer() {
 /** Agent-first conversation pane: session strip, stream, error banner, composer. */
 export function AgentPane() {
   const store = useDesktopStore();
-  const { stream, agentError, harness, selection, project, agentUnavailable, sessionViewUnavailable, runtime, viewBySession, analysisKernel } = useDesktopState();
+  const { stream, agentError, harness, selection, project, agentUnavailable, sessionViewUnavailable, runtime, viewBySession, analysisKernel, safety } = useDesktopState();
   const [confirmResume, setConfirmResume] = useState(false);
   const [confirmControlResume, setConfirmControlResume] = useState(false);
   const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
@@ -348,7 +350,12 @@ export function AgentPane() {
     : analysisKernel?.sessionId === session.sessionId));
   const stalePersistedRunning = Boolean(session?.status === "running" && !sessionAttached);
   const historicalConversationMissing = isMissingPersistentSessionHistoryMessage(view?.hydrateError);
-  const canResume = Boolean(session?.qdevbotSessionRef && !sessionAttached && !sessionViewUnavailable);
+  // S12: a control Session of an Experiment retired by a corrected-Station
+  // recovery stays readable but is never continued with instrument control.
+  const controlRetired = Boolean(
+    session?.kernelMode === "control" && !sessionAttached && controlRetirement(safety, experiment?.experimentId),
+  );
+  const canResume = Boolean(session?.qdevbotSessionRef && !sessionAttached && !sessionViewUnavailable && !controlRetired);
   const resume = async () => {
     if (!experiment || !session) return;
     if (session.kernelMode === "analysis" && runtime?.controlExperimentId) {
@@ -396,6 +403,11 @@ export function AgentPane() {
         <div className="qdb-agent-notice" role="status" data-testid="session-history-unavailable">
           An Agent conversation is not available for this Session. This is expected when no prompt was sent; older
           local history may also be unavailable. Its Notebook, files, data, and audit remain available.
+        </div>
+      )}
+      {controlRetired && (
+        <div className="qdb-agent-notice" role="status" data-testid="session-control-retired">
+          This control Session cannot be continued. {RETIRED_CONTROL_REASON}
         </div>
       )}
       {sessionViewUnavailable && !historicalConversationMissing && session && (

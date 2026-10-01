@@ -94,6 +94,10 @@ export interface MockTransportOptions {
   stations?: DesktopStationSummary[];
 }
 
+/** Same text as the backend's RETIRED_CONTROL_EXPERIMENT_MESSAGE (lifecycle-supervisor.ts). */
+const MOCK_RETIRED_CONTROL_MESSAGE =
+  "This Experiment's safety lock was resolved with a corrected Station, so its old frozen Station no longer controls instruments. Start a new Experiment with the corrected Station. This Experiment's history, Notebook, data, and analysis Sessions remain available.";
+
 // ---------- Station Assistant fixtures (drafts / drivers / reviews / previews) ----------
 
 const MOCK_SCAN_POLICY = "qdevbot.driver-static-scan/2" as const;
@@ -468,6 +472,11 @@ export class MockTransport implements DesktopTransport {
     this.emit(eventType, payload, context);
   }
 
+  /** Mirrors the backend's S12 guard (lifecycle assertControlNotRetired). */
+  private controlRetired(experimentId: string): boolean {
+    return Boolean(this.safety.retiredControlExperiments?.some((entry) => entry.experimentId === experimentId));
+  }
+
   /** Mirrors the adapter's assertRuntimeInactive refusal semantics. */
   private refuseWhenActive(action: string): DesktopResponse | null {
     if (!this.projectActive) return null;
@@ -675,6 +684,9 @@ export class MockTransport implements DesktopTransport {
         }
         if (session.qdevbotSessionRef !== payload.sessionRef) {
           return this.failure(request, "SESSION_REFERENCE_MISMATCH", "The source Session does not match that persistent reference.", false);
+        }
+        if (session.kernelMode === "control" && this.controlRetired(payload.experimentId)) {
+          return this.failure(request, "CONTROL_RETIRED", MOCK_RETIRED_CONTROL_MESSAGE, true);
         }
         if (this.tutorialJourney && this.tutorialJourney.experimentId === payload.experimentId) {
           // Tutorial lineage transfer: only the CURRENT Tutorial Session can be
@@ -1875,6 +1887,9 @@ export class MockTransport implements DesktopTransport {
         const payload = request.payload as { experimentId: string; kernelMode: "control" | "analysis"; model: string; confirmConcurrentAnalysis?: boolean };
         const experiment = this.project.experiments.find((e) => e.experimentId === payload.experimentId);
         if (!experiment) return this.failure(request, "UNKNOWN_EXPERIMENT", "Unknown Experiment.", true);
+        if (payload.kernelMode === "control" && this.controlRetired(payload.experimentId)) {
+          return this.failure(request, "CONTROL_RETIRED", MOCK_RETIRED_CONTROL_MESSAGE, true);
+        }
         // Tutorial lineage guard: a second unrelated control segment for the
         // Tutorial Experiment is refused — resume the current Session.
         if (
@@ -1981,6 +1996,9 @@ export class MockTransport implements DesktopTransport {
           return this.failure(request, "NO_SESSION", "No Session exists for this Experiment.", true);
         }
         this.safety = {
+          ...(this.safety.retiredControlExperiments
+            ? { retiredControlExperiments: this.safety.retiredControlExperiments }
+            : {}),
           safetyLock: true,
           lastFailure: {
             occurredAt: new Date().toISOString(),
@@ -2030,7 +2048,23 @@ export class MockTransport implements DesktopTransport {
         if (!this.safety.safetyLock) {
           return this.failure(request, "NO_LOCK", "No safety lock is active.", true);
         }
-        this.safety = { safetyLock: false };
+        const resolvePayload = request.payload as DesktopRequestPayloads["safety.resolve"];
+        // Mirror the backend (S12): a corrected recovery Station retires the old
+        // Experiment from instrument control, persisted with the safety state.
+        const retired = (this.safety.retiredControlExperiments ?? [])
+          .filter((entry) => entry.experimentId !== resolvePayload.experimentId);
+        if (resolvePayload.recoveryStationId) {
+          retired.push({
+            experimentId: resolvePayload.experimentId,
+            reason: "corrected-station-recovery",
+            recoveryStationId: resolvePayload.recoveryStationId,
+            recoveryStationSnapshotId: `snapshot-${resolvePayload.recoveryStationId}`,
+            retiredAt: new Date().toISOString(),
+          });
+        }
+        this.safety = retired.length > 0
+          ? { safetyLock: false, retiredControlExperiments: retired }
+          : { safetyLock: false };
         this.runtime = {
           ...this.runtime,
           controlExperimentId: undefined,

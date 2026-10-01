@@ -24,6 +24,7 @@ import type {
   DesktopEventType,
   DesktopKernelMode,
   DesktopMcpEndpoint,
+  DesktopRetiredControlExperiment,
   DesktopRuntimeStatus,
   DesktopSafetyState,
   DesktopSessionSummary,
@@ -38,6 +39,9 @@ import { fsyncDirectory, fsyncFile, O_NOFOLLOW, openNoFollowSync, renameReplaceS
 
 const EMERGENCY_RUNTIME_CLEANUP_TIMEOUT_MS = 30_000;
 const SAFETY_VERIFICATION_TIMEOUT_MS = 5_000;
+/** S12: shown whenever control of an Experiment retired by a corrected-Station recovery is requested. */
+export const RETIRED_CONTROL_EXPERIMENT_MESSAGE =
+  "This Experiment's safety lock was resolved with a corrected Station, so its old frozen Station no longer controls instruments. Start a new Experiment with the corrected Station. This Experiment's history, Notebook, data, and analysis Sessions remain available.";
 
 export interface DesktopSafetyExecutionEvidence {
   operationId?: string;
@@ -251,6 +255,11 @@ interface PersistedDesktopSafetyState extends DesktopSafetyState {
   schemaVersion: 1;
 }
 
+interface PersistedControlRetirements {
+  schemaVersion: 1;
+  experiments: DesktopRetiredControlExperiment[];
+}
+
 interface DesktopSafetyOperationClaim {
   schemaVersion: 1;
   token: string;
@@ -302,6 +311,7 @@ export class DesktopLifecycleSupervisor {
   private pendingControl: ActiveKernel | null = null;
   private readonly emergencyKernelQuarantines = new Map<string, Promise<void>>();
   private readonly safetyStatePath: string;
+  private readonly controlRetirementsPath: string;
   private readonly safetyOperationClaimPath: string;
   private readonly safetyRecoveryClaimPath: string;
   private heldSafetyOperationClaim: DesktopSafetyOperationClaim | null = null;
@@ -331,6 +341,7 @@ export class DesktopLifecycleSupervisor {
       throw new Error("Observability poll interval must be a positive number of milliseconds.");
     }
     this.safetyStatePath = join(store.projectPath, ".qdevbot", "safety-state.json");
+    this.controlRetirementsPath = join(store.projectPath, ".qdevbot", "control-retirements.json");
     this.safetyOperationClaimPath = join(store.projectPath, ".qdevbot", "safety-operation.claim");
     this.safetyRecoveryClaimPath = join(store.projectPath, ".qdevbot", "safety-recovery.claim");
     this.operationLedger = new DesktopOperationLedger(join(store.projectPath, ".qdevbot", "operations.jsonl"));
@@ -374,7 +385,24 @@ export class DesktopLifecycleSupervisor {
 
   getSafetyState(): DesktopSafetyState {
     const { schemaVersion: _schemaVersion, ...state } = this.readSafetyState();
-    return structuredClone(state);
+    let retired: DesktopRetiredControlExperiment[] = [];
+    try {
+      retired = this.readControlRetirements();
+    } catch {
+      // Reported by assertControlNotRetired, which refuses every control start.
+    }
+    return structuredClone(retired.length > 0 ? { ...state, retiredControlExperiments: retired } : state);
+  }
+
+  /**
+   * S12: after a safety lock resolved with a corrected recovery Station, the
+   * old Experiment never gets instrument control again (no control start, no
+   * control resume). Read-only use stays allowed.
+   */
+  assertControlNotRetired(experimentId: string): void {
+    if (this.readControlRetirements().some((entry) => entry.experimentId === experimentId)) {
+      throw new Error(RETIRED_CONTROL_EXPERIMENT_MESSAGE);
+    }
   }
 
   getLastRecoveryEvidence(): Record<string, unknown> | null {
@@ -500,7 +528,9 @@ export class DesktopLifecycleSupervisor {
         recoverySemantics: recoveryAuthority
           ? "explicit-compatible-station-revision-verification"
           : "explicit-provider-verification",
-        ...(recoveryAuthority ? { recoveryAuthority: structuredClone(recoveryAuthority) } : {}),
+        ...(recoveryAuthority
+          ? { recoveryAuthority: structuredClone(recoveryAuthority), oldExperimentControlRetired: true }
+          : {}),
         ...(previous.lastFailure?.safetyRuleId ? { safetyRuleId: previous.lastFailure.safetyRuleId } : {}),
         ...(verification.provider ? {
           provider: {
@@ -525,6 +555,17 @@ export class DesktopLifecycleSupervisor {
           kind: previous.lastFailure.kind,
           phase: "reconciled",
           details: recoveryEvidence,
+        });
+      }
+      // Persist the corrected-Station outcome before the lock clears, so a crash
+      // in between leaves the lock set rather than an unretired old Experiment.
+      if (recoveryAuthority) {
+        this.retireExperimentControl({
+          experimentId,
+          reason: "corrected-station-recovery",
+          recoveryStationId: recoveryAuthority.stationId,
+          recoveryStationSnapshotId: recoveryAuthority.stationSnapshotId,
+          retiredAt: new Date().toISOString(),
         });
       }
       this.runtime.safetyLock = false;
@@ -602,6 +643,7 @@ export class DesktopLifecycleSupervisor {
       (candidate) => candidate.experimentId === input.experimentId,
     );
     if (!experiment) throw new Error(`Unknown Desktop Experiment: ${input.experimentId}`);
+    if (input.kernelMode === "control") this.assertControlNotRetired(input.experimentId);
     if (input.kernelMode === "control" && this.runtime.safetyLock) {
       throw new Error("Hardware writes are blocked by the safety lock because cleanup or Station state remains unverified.");
     }
@@ -1904,6 +1946,38 @@ export class DesktopLifecycleSupervisor {
         },
       };
     }
+  }
+
+  private readControlRetirements(): DesktopRetiredControlExperiment[] {
+    if (!existsSync(this.controlRetirementsPath)) return [];
+    let record: Partial<PersistedControlRetirements>;
+    try {
+      record = JSON.parse(readFileSync(this.controlRetirementsPath, "utf8")) as Partial<PersistedControlRetirements>;
+    } catch (error) {
+      throw new Error(`The Project's control-retirement record could not be read; instrument control stays blocked: ${
+        error instanceof Error ? error.message : String(error)
+      }`);
+    }
+    if (
+      record.schemaVersion !== 1 || !Array.isArray(record.experiments)
+      || !record.experiments.every((entry) => (
+        entry && typeof entry.experimentId === "string" && entry.reason === "corrected-station-recovery"
+        && typeof entry.recoveryStationId === "string" && typeof entry.recoveryStationSnapshotId === "string"
+        && typeof entry.retiredAt === "string"
+      ))
+    ) {
+      throw new Error("The Project's control-retirement record is invalid; instrument control stays blocked.");
+    }
+    return record.experiments;
+  }
+
+  private retireExperimentControl(entry: DesktopRetiredControlExperiment): void {
+    const experiments = this.readControlRetirements().filter((existing) => existing.experimentId !== entry.experimentId);
+    experiments.push(entry);
+    writeJsonAtomic(this.controlRetirementsPath, {
+      schemaVersion: 1,
+      experiments,
+    } satisfies PersistedControlRetirements);
   }
 
   private readSafetyOperationClaim(): DesktopSafetyOperationClaim | null {

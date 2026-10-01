@@ -1282,6 +1282,22 @@ export interface DesktopSafetyState {
     };
     verificationEvidence?: unknown;
   };
+  /**
+   * Experiments whose safety lock was resolved with a corrected recovery
+   * Station. Their old frozen Station is retired from instrument control: the
+   * backend refuses every control start or control resume for them, while
+   * history, Notebook, data, and analysis Sessions stay available.
+   */
+  retiredControlExperiments?: DesktopRetiredControlExperiment[];
+}
+
+/** Persisted outcome of a corrected-Station safety recovery for one Experiment. */
+export interface DesktopRetiredControlExperiment {
+  experimentId: string;
+  reason: "corrected-station-recovery";
+  recoveryStationId: string;
+  recoveryStationSnapshotId: string;
+  retiredAt: string;
 }
 
 export interface DesktopRuntimeEnvironmentSummary {

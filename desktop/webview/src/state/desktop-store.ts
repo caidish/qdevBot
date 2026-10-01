@@ -19,6 +19,7 @@ import type {
   DesktopProjectSummary,
   DesktopRawLogSource,
   DesktopResponsePayloads,
+  DesktopRetiredControlExperiment,
   DesktopRuntimeStatus,
   DesktopSafetyState,
   DesktopSessionSummary,
@@ -45,6 +46,28 @@ import { sha256HexUtf8 } from "./sha256";
 export const LIVE_MEASUREMENT_LIMIT = 256;
 const LIVE_SERIES_CHANNEL_LIMIT = 512;
 const LIVE_SERIES_POINT_LIMIT = 10_000;
+
+/** S12: why an Experiment retired by a corrected-Station recovery offers no control start or control resume. */
+export const RETIRED_CONTROL_REASON =
+  "This Experiment's safety lock was resolved with a corrected Station, so it no longer controls instruments. Start a new Experiment with the corrected Station; its history, Notebook, data, and analysis stay available.";
+
+/** The persisted corrected-Station recovery outcome of an Experiment, if any. */
+export function controlRetirement(
+  safety: DesktopSafetyState | null,
+  experimentId: string | null | undefined,
+): DesktopRetiredControlExperiment | null {
+  if (!experimentId) return null;
+  return safety?.retiredControlExperiments?.find((entry) => entry.experimentId === experimentId) ?? null;
+}
+
+/** Safety events carry no retirement list; keep the last authoritative one. */
+function retainedControlRetirements(
+  safety: DesktopSafetyState | null,
+): Pick<DesktopSafetyState, "retiredControlExperiments"> {
+  return safety?.retiredControlExperiments?.length
+    ? { retiredControlExperiments: safety.retiredControlExperiments }
+    : {};
+}
 
 export type Screen = "welcome" | "settings" | "workspace";
 export type WelcomeSection = "open" | "new" | "tutorial" | "stations" | null;
@@ -1184,6 +1207,7 @@ export class DesktopStore {
     client.on("safety.locked", (payload, event) => {
       this.set({
         safety: {
+          ...retainedControlRetirements(this.state.safety),
           safetyLock: true,
           lastFailure: {
             occurredAt: event.occurredAt,
@@ -1200,7 +1224,7 @@ export class DesktopStore {
     });
     client.on("safety.resolved", () => {
       this.set({
-        safety: { safetyLock: false },
+        safety: { ...retainedControlRetirements(this.state.safety), safetyLock: false },
         recoveryNotice: null,
         controlFrontend: null,
         ...(this.state.runtime
@@ -2575,6 +2599,11 @@ export class DesktopStore {
     }
     if (this.state.experimentStart) {
       if (throwOnError) throw new Error("Another Experiment start is already in progress.");
+      return false;
+    }
+    if (kernelMode === "control" && controlRetirement(this.state.safety, experiment.experimentId)) {
+      this.pushToast("warning", "Start a new Experiment for control", RETIRED_CONTROL_REASON);
+      if (throwOnError) throw new Error(RETIRED_CONTROL_REASON);
       return false;
     }
     if (kernelMode === "control" && this.state.runtime?.controlExperimentId) {
@@ -5980,6 +6009,10 @@ export class DesktopStore {
       : this.state.analysisKernel?.sessionId === session.sessionId;
     if (!project || !session.qdevbotSessionRef || sessionAttached) return false;
     const resumesControl = session.kernelMode === "control";
+    if (resumesControl && controlRetirement(this.state.safety, experiment.experimentId)) {
+      if (reportError) this.pushToast("warning", "Start a new Experiment for control", RETIRED_CONTROL_REASON);
+      return false;
+    }
     if (resumesControl) {
       this.pendingControlExperimentId = experiment.experimentId;
       this.pendingControlSessionId = null;

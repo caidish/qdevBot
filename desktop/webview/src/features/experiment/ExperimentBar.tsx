@@ -4,7 +4,12 @@ import type {
   DesktopStationHealth,
   DesktopStationSummary,
 } from "../../../../../src/desktop/contract";
-import { useDesktopState, useDesktopStore } from "../../state/desktop-store";
+import {
+  controlRetirement,
+  RETIRED_CONTROL_REASON,
+  useDesktopState,
+  useDesktopStore,
+} from "../../state/desktop-store";
 import { useModalFocusTrap } from "../../accessibility/useModalFocusTrap";
 import {
   partitionStationRevisions,
@@ -21,7 +26,7 @@ import {
  */
 export function ExperimentBar() {
   const store = useDesktopStore();
-  const { project, selection, runtime, settings, stations, experimentStart } = useDesktopState();
+  const { project, selection, runtime, settings, stations, experimentStart, safety } = useDesktopState();
   const [creating, setCreating] = useState(false);
   const [confirmStartControl, setConfirmStartControl] = useState(false);
   const [confirmIdentityQueries, setConfirmIdentityQueries] = useState(false);
@@ -62,7 +67,10 @@ export function ExperimentBar() {
   const selectedStation = experiment?.stationId
     ? stations.find((station) => station.stationId === experiment.stationId) ?? null
     : null;
-  const controlBlockedReason = experiment && !experiment.stationSnapshotId
+  const retirement = controlRetirement(safety, experiment?.experimentId);
+  const controlBlockedReason = retirement
+    ? RETIRED_CONTROL_REASON
+    : experiment && !experiment.stationSnapshotId
     ? !experiment.stationId
       ? "This Experiment has no Station."
       : !selectedStation
