@@ -4762,7 +4762,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     writeKernelSpec(
       join(root, "jupyter-path"),
       "qdevbot-instrmcp-start-signature",
-      "/usr/bin/python3",
+      // A control kernel spec now binds the real interpreter it names (C-x.1).
+      process.platform === "win32" ? suitePython() : "/usr/bin/python3",
       "control",
       [],
       snapshot,
