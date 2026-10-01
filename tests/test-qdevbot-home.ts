@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { qdevbotHome, qdevbotUserHome } from "../src/qdevbot-home.js";
+import { defaultDesktopEnvironment, pythonForEnvironment } from "../src/desktop/runtime-environment-service.js";
 
 const originalQdevbotHome = process.env.QDEVBOT_HOME;
 
@@ -15,5 +18,58 @@ describe("qdevBot product home", () => {
 
     expect(qdevbotHome()).toBe(resolve(".tmp", "isolated-qdevbot"));
     expect(qdevbotUserHome()).toBe(dirname(resolve(".tmp", "isolated-qdevbot")));
+  });
+
+  it("does not split product state back into a homedir-based .qdevbot path", () => {
+    const sourceRoot = resolve(import.meta.dirname, "../src");
+    const violations: string[] = [];
+    const visit = (directory: string): void => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) visit(path);
+        else if (entry.isFile() && path.endsWith(".ts")) {
+          const source = readFileSync(path, "utf8");
+          for (const [index, line] of source.split(/\r?\n/).entries()) {
+            if (!/join\(homedir\(\),\s*["']\.qdevbot["']/.test(line)) continue;
+            const allowed = path.endsWith("qdevbot-home.ts") || (
+              path.endsWith("local-runtime-driver.ts") && source.split(/\r?\n/).slice(Math.max(0, index - 3), index + 1).some((candidate) => candidate.includes("TODO(ledger:P02)"))
+            );
+            if (!allowed) violations.push(`${path}:${index + 1}`);
+          }
+        }
+      }
+    };
+    visit(sourceRoot);
+    expect(violations).toEqual([]);
+  });
+
+  it("uses QDEVBOT_HOME for the default managed runtime instead of the OS home", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-home-routing-"));
+    const fakeUserHome = join(root, "fake-user");
+    const stateRoot = join(root, "state");
+    const managedRoot = join(stateRoot, "runtime", "managed");
+    const pythonPath = pythonForEnvironment(managedRoot, "managed");
+    mkdirSync(dirname(pythonPath), { recursive: true });
+    const previous = {
+      QDEVBOT_HOME: process.env.QDEVBOT_HOME,
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+    };
+    try {
+      process.env.QDEVBOT_HOME = stateRoot;
+      process.env.HOME = fakeUserHome;
+      process.env.USERPROFILE = fakeUserHome;
+      expect(defaultDesktopEnvironment()).toEqual({ kind: "managed", path: managedRoot });
+      expect(existsSync(join(fakeUserHome, ".qdevbot"))).toBe(false);
+      expect(existsSync(join(homedir(), ".qdevbot"))).toBe(false);
+    } finally {
+      if (previous.QDEVBOT_HOME === undefined) delete process.env.QDEVBOT_HOME;
+      else process.env.QDEVBOT_HOME = previous.QDEVBOT_HOME;
+      if (previous.HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = previous.HOME;
+      if (previous.USERPROFILE === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previous.USERPROFILE;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

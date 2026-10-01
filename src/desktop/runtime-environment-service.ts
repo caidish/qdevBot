@@ -162,7 +162,7 @@ export function pythonForEnvironment(
  * is reported there rather than in someone else's home directory.
  */
 export function defaultDesktopEnvironment(): { kind: DesktopEnvironmentKind; path: string } {
-  const managed = join(homedir(), ".qdevbot", "runtime", "managed");
+  const managed = join(qdevbotHome(), "runtime", "managed");
   if (existsSync(pythonForEnvironment(managed, "managed"))) return { kind: "managed", path: managed };
   const conda = join(homedir(), "anaconda3", "envs", "instrMCPdev");
   if (existsSync(pythonForEnvironment(conda, "conda"))) return { kind: "conda", path: conda };
