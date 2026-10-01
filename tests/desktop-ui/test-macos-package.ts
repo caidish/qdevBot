@@ -406,11 +406,6 @@ describe("SHELL: controlled macOS package pipeline", () => {
     ].join("\n"));
     chmodSync(npmCli, 0o755);
     write(join(tree, "package.json"), "{}\n");
-    // macOS seeds the pinned ripgrep and Electron download caches from this lock first.
-    write(join(tree, "package-lock.json"), JSON.stringify({ packages: {
-      "node_modules/@vscode/ripgrep": { version: "1.15.9" },
-      "node_modules/electron": { version: "32.2.6" },
-    } }));
     write(join(tree, "node_modules", "electron", "install.js"), [
       "require('node:fs').writeFileSync(process.env.QDEVBOT_TEST_ELECTRON_LOG, JSON.stringify({",
       "  script: __filename, node: process.execPath, args: process.argv.slice(2), ci: process.env.CI,",
@@ -429,8 +424,13 @@ describe("SHELL: controlled macOS package pipeline", () => {
     process.env.QDEVBOT_TEST_ELECTRON_LOG = electronLog;
     process.env.CI = "false";
     let gulp: string;
+    const seeded: Array<[string, string]> = [];
     try {
-      gulp = __testUtils.ensurePreparedDependencies(tree, true, { npmCli });
+      // The download-cache seeding (network, persistent caches on a Mac) is injected.
+      gulp = __testUtils.ensurePreparedDependencies(tree, true, {
+        npmCli,
+        seedDownloadCaches: (seededTree: string, platform: string) => { seeded.push([seededTree, platform]); },
+      });
     } finally {
       for (const [key, value] of [["npm_execpath", saved.npm_execpath], ["CI", saved.CI], ["QDEVBOT_TEST_NPM_LOG", saved.npmLog], ["QDEVBOT_TEST_ELECTRON_LOG", saved.electronLog]] as const) {
         if (value === undefined) delete process.env[key];
@@ -450,6 +450,7 @@ describe("SHELL: controlled macOS package pipeline", () => {
     expect(electron.args).toEqual([]);
     expect(electron.ci).toBe("true");
     expect(gulp).toBe(join(tree, "node_modules", ".bin", "gulp"));
+    expect(seeded).toEqual([[tree, process.platform]]);
   });
 
   it("keeps prepared-source attestation stable across repeat Code OSS builds", () => {

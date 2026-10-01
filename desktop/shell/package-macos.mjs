@@ -227,8 +227,8 @@ function downloadPinnedCacheAsset(url, cachePath, expectedSha256) {
   }
 }
 
-function seedPreparedRipgrepCache(tree) {
-  if (process.platform !== "darwin") return;
+function seedPreparedRipgrepCache(tree, platform) {
+  if (platform !== "darwin") return;
   const release = PREPARED_RIPGREP[process.arch];
   if (!release) return;
   const lock = json(join(tree, "package-lock.json"), "Prepared Code OSS package lock");
@@ -240,8 +240,8 @@ function seedPreparedRipgrepCache(tree) {
   downloadPinnedCacheAsset(`https://github.com/microsoft/ripgrep-prebuilt/releases/download/${tag}/${asset}`, cachePath, release.sha256);
 }
 
-function seedPreparedElectronCache(tree) {
-  if (process.platform !== "darwin") return;
+function seedPreparedElectronCache(tree, platform) {
+  if (platform !== "darwin") return;
   const expectedSha256 = PREPARED_ELECTRON[process.arch];
   if (!expectedSha256) return;
   const lock = json(join(tree, "package-lock.json"), "Prepared Code OSS package lock");
@@ -251,6 +251,12 @@ function seedPreparedElectronCache(tree) {
   const cacheDirectory = "0d24fd8359e267e80123906724347b2a149ae200d517a26bfa317070c42f8e39";
   const cachePath = join(homedir(), "Library", "Caches", "electron", cacheDirectory, asset);
   downloadPinnedCacheAsset(`https://github.com/electron/electron/releases/download/v${version}/${asset}`, cachePath, expectedSha256);
+}
+
+/** macOS: pre-fill the pinned ripgrep and Electron download caches (network, persistent caches). */
+function seedPreparedDownloadCaches(tree, platform) {
+  seedPreparedRipgrepCache(tree, platform);
+  seedPreparedElectronCache(tree, platform);
 }
 
 export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
@@ -282,8 +288,8 @@ export function ensurePreparedDependencies(tree, allowInstall, options = {}) {
   }
   const compatibilityFlag = "-DFMT_CONSTEVAL=";
   const inheritedFlags = process.env.CXXFLAGS?.trim();
-  seedPreparedRipgrepCache(tree);
-  seedPreparedElectronCache(tree);
+  // Explicit test injection: unit fixtures must not download or write persistent caches.
+  (options.seedDownloadCaches ?? seedPreparedDownloadCaches)(tree, process.platform);
   const inheritedPath = process.env.PATH?.trim();
   const environment = {
     ...npmEnvironment,
