@@ -481,7 +481,13 @@ function packageDesktopUnlocked(options, targetPlatform) {
 
   const outputDirectory = join(prepared.cacheDir, `VSCode-${targetPlatform}-${requestedArch}`);
   if (!within(prepared.cacheDir, outputDirectory)) throw new Error("Refusing to clean an uncontrolled package output path.");
+  const workingOutputDirectory = options.reuseBuiltHost
+    ? `${outputDirectory}.refresh-${randomUUID()}`
+    : outputDirectory;
   const appPath = targetPlatform === "darwin"
+    ? join(workingOutputDirectory, `${prepared.product.nameLong}.app`)
+    : workingOutputDirectory;
+  const finalAppPath = targetPlatform === "darwin"
     ? join(outputDirectory, `${prepared.product.nameLong}.app`)
     : outputDirectory;
   const manifestPath = join(prepared.cacheDir, `PACKAGE-${targetSlug}-${requestedArch}.json`);
@@ -491,8 +497,9 @@ function packageDesktopUnlocked(options, targetPlatform) {
   let packageCompleted = false;
   try {
   if (options.reuseBuiltHost) {
-    if (!existsSync(appPath)) throw new Error(`Reusable packaged host is missing: ${appPath}`);
-    verifyReusableBuiltHost({ appPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
+    if (!existsSync(finalAppPath)) throw new Error(`Reusable packaged host is missing: ${finalAppPath}`);
+    verifyReusableBuiltHost({ appPath: finalAppPath, cacheDir: prepared.cacheDir, manifestPath, prepared });
+    cpSync(outputDirectory, workingOutputDirectory, { recursive: true, verbatimSymlinks: true });
   } else {
     rmSync(outputDirectory, { recursive: true, force: true });
     // A previous package leaves the staged extension behind in the prepared
@@ -589,7 +596,7 @@ function packageDesktopUnlocked(options, targetPlatform) {
     qdevbotTree: sourceEvidence.tree,
     releaseRegistrySha256: sourceEvidence.releaseRegistrySha256,
     releaseOraclePlanSha256: sourceEvidence.releaseOraclePlanSha256,
-    appDirectory: manifestRelativePath(prepared.cacheDir, appPath),
+    appDirectory: manifestRelativePath(prepared.cacheDir, finalAppPath),
     appSha256: sha256Tree(appPath),
     patches: prepared.stamp.patches,
     preparedSourceSha256: prepared.preparedSourceSha256,
@@ -634,11 +641,16 @@ function packageDesktopUnlocked(options, targetPlatform) {
       "Clean-machine launch has not been attested by this build step.",
     ],
   };
+  if (options.reuseBuiltHost) {
+    rmSync(outputDirectory, { recursive: true, force: true });
+    renameSync(workingOutputDirectory, outputDirectory);
+    manifest.appSha256 = sha256Tree(finalAppPath);
+  }
   atomicJson(manifestPath, manifest);
   packageCompleted = true;
-  return { appPath, manifestPath, manifest };
+  return { appPath: finalAppPath, manifestPath, manifest };
   } catch (error) {
-    rmSync(outputDirectory, { recursive: true, force: true });
+    rmSync(options.reuseBuiltHost ? workingOutputDirectory : outputDirectory, { recursive: true, force: true });
     if (hadPreviousOutput && existsSync(previousOutputDirectory)) renameSync(previousOutputDirectory, outputDirectory);
     throw error;
   } finally {
