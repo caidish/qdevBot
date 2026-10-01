@@ -280,8 +280,8 @@ describe("persistent Session resume by ID", () => {
     await exact.dispose();
   });
 
-  it("does not warn when Windows folder spelling differs only by drive-letter case", async () => {
-    if (process.platform !== "win32") return;
+  // Drive-letter casing is Windows-specific; report a skip on other platforms.
+  it.skipIf(process.platform !== "win32")("does not warn when Windows folder spelling differs only by drive-letter case", async () => {
     const item = await fixture();
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
     const config = await import("../src/config.js");
