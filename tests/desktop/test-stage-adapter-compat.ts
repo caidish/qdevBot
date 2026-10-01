@@ -35,6 +35,13 @@ describe("packaged Pi Node 20 compatibility", () => {
     expect(installer).toContain("marker.adapterDependenciesSha256 === adapterDependenciesSha256(nodeModules, packageLockSha256)");
   });
 
+  it("serializes staging and recovers an interrupted backup promotion", () => {
+    const source = readFileSync(new URL("../../desktop/shell/stage-adapter.mjs", import.meta.url), "utf8");
+    expect(source).toContain('acquireDesktopBuildLock(stageDir, "stage-adapter")');
+    expect(source).toContain("recoverStageArtifacts(stageDir)");
+    expect(source).toContain("renameSync(join(parent, backups[backups.length - 1]), stageDir)");
+  });
+
   const upstream = [
     'import { chmodSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, } from "node:fs";',
     "function expandPackageGlob(pattern, root) {",
