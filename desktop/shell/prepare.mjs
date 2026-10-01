@@ -21,6 +21,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -297,7 +298,28 @@ function productOverlayRemovals(overlay) {
   return removals;
 }
 
+function recoverPrepareArtifacts() {
+  const parent = dirname(CACHE_DIR);
+  const base = basename(CACHE_DIR);
+  const entries = readdirSync(parent).filter((entry) => (
+    entry.startsWith(`.${base}.prepare-`) || entry.startsWith(`${base}.previous-`)
+  )).sort();
+  const candidates = entries.filter((entry) => entry.startsWith(`.${base}.prepare-`));
+  const previous = entries.filter((entry) => entry.startsWith(`${base}.previous-`));
+  if (!existsSync(CACHE_DIR)) {
+    const recoverable = [...previous.reverse(), ...candidates.reverse()].find((entry) => existsSync(join(parent, entry, "PREPARED.json")));
+    if (recoverable) renameSync(join(parent, recoverable), CACHE_DIR);
+  }
+  if (existsSync(CACHE_DIR) || entries.length > 0) {
+    for (const entry of [...previous, ...candidates]) {
+      const path = join(parent, entry);
+      if (existsSync(path)) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+}
+
 async function prepareUnlocked() {
+  recoverPrepareArtifacts();
   const pin = JSON.parse(readFileSync(PIN_PATH, "utf8"));
   if (!pin.commit || !pin.tarballUrl) throw new Error("UPSTREAM.json must record repository, commit and tarballUrl.");
   const patchEntries = readSeries();

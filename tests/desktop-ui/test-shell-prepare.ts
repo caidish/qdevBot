@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, test } from "vitest";
@@ -344,6 +344,20 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(recovered.code, recovered.output).toBe(0);
     expect(existsSync(`${cacheDir}.build.lock`)).toBe(false);
     expect(existsSync(join(cacheDir, "PREPARED.json"))).toBe(true);
+  });
+
+  it("recovers a prepared cache after a crash between the swap renames", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const cachePath = cacheDir;
+    const previousPath = `${cacheDir}.previous-crash`;
+    renameSync(cachePath, previousPath);
+
+    const recovered = runPrepare();
+
+    expect(recovered.code, recovered.output).toBe(0);
+    expect(existsSync(join(cacheDir, "PREPARED.json"))).toBe(true);
+    expect(existsSync(previousPath)).toBe(false);
   });
 
   test("WB-PATCH-01 uses exactly the ordered twenty-one-patch queue", async () => {
