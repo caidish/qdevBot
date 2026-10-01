@@ -83,6 +83,7 @@ export const MACOS_DRIVER_PROBE_PROFILE = `(version 1)
 (deny system-privilege)
 `;
 
+// TODO(ledger:S06): Windows side kept pending PM ruling. Desktop side: raised the probe CPU rlimit from 5 s to 15 s and applied it unconditionally (no guard for a missing resource module).
 export const MACOS_DRIVER_PROBE_WORKER = String.raw`import ast, contextlib, ctypes, hashlib, importlib.util, json, os, pathlib, socket, stat, subprocess, sys
 
 try:
@@ -145,7 +146,6 @@ def private_request(path):
     return json.loads(raw.decode('utf-8', errors='strict'))
 
 def apply_limits():
-    # TODO(ledger:S06): Windows side kept pending PM ruling. Desktop side: raised the probe CPU rlimit from 5 s to 15 s and applied it unconditionally (no guard for a missing resource module).
     if resource is not None:
         resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
