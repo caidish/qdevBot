@@ -33,11 +33,11 @@ type MainClientModule = {
     pidPath: string;
     start(): Promise<void>;
     request(method: string, payload: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>;
+    shutdown(timeoutMs: number): Promise<void>;
     dispose(): void;
   };
   readQdevbotSupervisorPid(pidPath: string): number | undefined;
   qdevbotSupervisorResidue(endpoint: { runtimeDirectory: string; socketPath: string; pidPath: string }, pid: number | undefined): string[];
-  waitForQdevbotSupervisorExit(endpoint: { runtimeDirectory: string; socketPath: string; pidPath: string }, pid: number | undefined, timeoutMs: number): Promise<void>;
 };
 
 const roots: string[] = [];
@@ -66,10 +66,18 @@ function processesMentioning(fragment: string): number[] {
   const result = process.platform === "win32"
     ? spawnSync("powershell.exe", [
       "-NoProfile", "-NonInteractive", "-Command",
-      `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne ${process.pid} -and $_.CommandLine -and $_.CommandLine.Contains('${fragment.replace(/'/g, "''")}') } | ForEach-Object { $_.ProcessId }`,
+      // $PID is this query's own powershell, whose command line also carries the fragment.
+      `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne ${process.pid} -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${fragment.replace(/'/g, "''")}') } | ForEach-Object { $_.ProcessId }`,
     ], { encoding: "utf8", timeout: 30_000, windowsHide: true })
     : spawnSync("pgrep", ["-f", fragment], { encoding: "utf8", timeout: 30_000 });
   return (result.stdout ?? "").split(/\r?\n/).map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 0 && pid !== process.pid);
+}
+
+/** Only the supervisor hosts under `root` (command line names the
+ * `adapter/cli.js` entrypoint); on Windows the client's named-pipe proxy
+ * helpers also carry the root in their command line and are excluded here. */
+function supervisorsMentioning(root: string): number[] {
+  return processesMentioning(join(root, "adapter", "cli.js"));
 }
 
 /** Stop everything this test started under `root`, whatever state it reached. */
@@ -157,7 +165,11 @@ async function startWithinBudget(client: { start(): Promise<void>; pidPath: stri
 }
 
 describe.skipIf(!existsSync(clientSourcePath))("Electron main supervisor client (patch 0014 Quit path)", () => {
-  it("has to wait after the shutdown response: the supervisor and its endpoint files outlive it, then go away together", async () => {
+  const ownedFiles = process.platform === "win32"
+    ? ["PID attestation", "build identity", "pipe key"]
+    : ["PID attestation", "build identity"];
+
+  it("shutdown() returns only once the supervisor has closed the authenticated connection after its cleanup", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "qds-main-client-")));
     roots.push(root);
     const home = join(root, "home");
@@ -172,51 +184,45 @@ describe.skipIf(!existsSync(clientSourcePath))("Electron main supervisor client 
       await startWithinBudget(client, 3);
       const pid = module.readQdevbotSupervisorPid(client.pidPath);
       expect(pid).toBeDefined();
-      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual(
-        process.platform === "win32"
-          ? [`process ${pid}`, "PID attestation", "build identity", "pipe key"]
-          : [`process ${pid}`, "PID attestation", "build identity", "socket"],
-      );
+      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual(ownedFiles);
 
-      // Exactly what patch 0014's shutdownQdevbotSupervisor() does before the wait.
-      const responded = Date.now();
-      const response = await client.request("desktop.supervisor.shutdown", {}, 30_000);
-      expect(response).toMatchObject({ ok: true, payload: { shutdown: true } });
-      client.dispose();
-      // The blocker: the response only means the request was accepted. The
-      // supervisor is still disposing (held here for DISPOSE_DELAY_MS) and
-      // has not removed its files yet. Quitting now would leave all of this.
-      expect(module.qdevbotSupervisorResidue(client, pid)).toEqual(
-        process.platform === "win32"
-          ? [`process ${pid}`, "PID attestation", "build identity", "pipe key"]
-          : [`process ${pid}`, "PID attestation", "build identity", "socket"],
-      );
-
-      await module.waitForQdevbotSupervisorExit(client, pid, 30_000);
-      expect(Date.now() - responded).toBeGreaterThanOrEqual(DISPOSE_DELAY_MS);
+      // Exactly what patch 0014's shutdownQdevbotSupervisor() does. The
+      // response arrives at once; the supervisor then disposes (held here for
+      // DISPOSE_DELAY_MS), removes its files, and only then closes this
+      // connection, which is what shutdown() waits for.
+      const started = Date.now();
+      await client.shutdown(30_000);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(DISPOSE_DELAY_MS);
       expect(module.qdevbotSupervisorResidue(client, pid)).toEqual([]);
-      expect(() => process.kill(pid!, 0)).toThrow();
+      client.dispose();
+      // The process itself ends right after it released the endpoint.
+      expect(await waitForExit(pid!, 10_000)).toBe(true);
     } finally {
       client.dispose();
       await stopSupervisorsUnder(root);
     }
   }, 120_000);
 
-  it("reports what is still there when the supervisor does not finish in time", async () => {
+  it("counts endpoint files only for the supervisor that was asked, so a reused PID or another process's files cannot block Quit", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "qds-main-client-stale-")));
     roots.push(root);
     const module = await import(pathToFileURL(clientSourcePath).href) as MainClientModule;
     const runtimeDirectory = join(root, "runtime");
     mkdirSync(runtimeDirectory, { recursive: true });
     const pidPath = join(runtimeDirectory, "qdevbot-desktop.pid");
-    writeFileSync(pidPath, `${process.pid}\n`);
-    writeFileSync(join(runtimeDirectory, "qdevbot-desktop-build.json"), "{}");
     const endpoint = { runtimeDirectory, socketPath: join(runtimeDirectory, "qdevbot-desktop.sock"), pidPath };
+    // Files left by some other supervisor, whose PID (this test process) is
+    // alive: the PID-reuse case.
+    writeFileSync(pidPath, `${process.pid}\n`);
+    writeFileSync(join(runtimeDirectory, "qdevbot-desktop-build.json"), JSON.stringify({ schemaVersion: 1, buildId: "1".repeat(64), pid: process.pid }));
+    if (process.platform === "win32") writeFileSync(join(runtimeDirectory, "qdevbot-desktop-pipe.key"), `qdevbot.named-pipe-key/1\n${process.pid}\n${"a".repeat(64)}\n`);
+    writeFileSync(endpoint.socketPath, "");
 
-    expect(module.readQdevbotSupervisorPid(pidPath)).toBe(process.pid);
-    await expect(module.waitForQdevbotSupervisorExit(endpoint, process.pid, 200)).rejects.toThrow(
-      new RegExp(`did not finish closing within 0 s \\(still present: process ${process.pid}, PID attestation, build identity\\)`),
-    );
+    const askedPid = process.pid + 1;
+    expect(module.qdevbotSupervisorResidue(endpoint, askedPid)).toEqual([]);
+    expect(module.qdevbotSupervisorResidue(endpoint, undefined)).toEqual([]);
+    // The same files do count for the process that wrote them.
+    expect(module.qdevbotSupervisorResidue(endpoint, process.pid)).toEqual(ownedFiles);
     expect(module.readQdevbotSupervisorPid(join(runtimeDirectory, "missing.pid"))).toBeUndefined();
   });
 });

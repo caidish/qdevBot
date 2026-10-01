@@ -1,5 +1,5 @@
 diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
-index 44ae612..51f1123 100644
+index 44ae612..f9ca113 100644
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
 @@ -3,7 +3,7 @@
@@ -11,15 +11,6 @@ index 44ae612..51f1123 100644
  import { lstatSync, realpathSync } from 'node:fs';
  import { isAbsolute } from 'node:path';
  import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
-@@ -120,7 +120,7 @@ import { IAuxiliaryWindowsMainService } from '../../platform/auxiliaryWindow/ele
- import { AuxiliaryWindowsMainService } from '../../platform/auxiliaryWindow/electron-main/auxiliaryWindowsMainService.js';
- import { normalizeNFC } from '../../base/common/normalization.js';
- import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
--import { QdevbotMainSupervisorClient } from './qdevbotMainSupervisorClient.js';
-+import { QdevbotMainSupervisorClient, readQdevbotSupervisorPid, waitForQdevbotSupervisorExit } from './qdevbotMainSupervisorClient.js';
- import { QdevbotSafetyAuthority } from './qdevbotSafetyMain.js';
- import { QdevbotBackgroundNotifications, qdevbotWindowsToastXml } from './qdevbotBackgroundNotifications.js';
- 
 @@ -156,6 +156,7 @@ export class CodeApplication extends Disposable {
  	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
  	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
@@ -59,7 +50,7 @@ index 44ae612..51f1123 100644
  	private registerQdevbotSafetyAuthority(): void {
  		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
  			this.environmentMainService.appRoot,
-@@ -276,6 +294,115 @@ export class CodeApplication extends Disposable {
+@@ -276,6 +294,111 @@ export class CodeApplication extends Disposable {
  		return await this.refreshQdevbotSafety();
  	}
  
@@ -73,17 +64,13 @@ index 44ae612..51f1123 100644
 +	private async shutdownQdevbotSupervisor(): Promise<void> {
 +		const client = this.qdevbotSupervisorClient;
 +		if (!client) throw new Error('QDevBot supervisor client is unavailable.');
-+		// The PID attestation is removed by the supervisor's own cleanup, so it
-+		// is read before the request. The response only means the shutdown was
-+		// accepted; the supervisor still disposes the Project server and removes
-+		// its endpoint files afterwards. Quitting before that leaves a stale
-+		// pipe key / PID / build identity for the next launch to trip over.
-+		const supervisorPid = readQdevbotSupervisorPid(client.pidPath);
-+		this.unwrapQdevbotResponse(await client.request('desktop.supervisor.shutdown', {}, 30_000));
-+		// Disposing first stops the client's reconnect loop, which would
-+		// otherwise launch a fresh supervisor the moment this one disconnects.
++		// The shutdown response only means the request was accepted; the
++		// supervisor still disposes the Project server and removes its endpoint
++		// files, and closes this connection only when that is done. shutdown()
++		// waits for that acknowledgement (bounded). The client is disposed only
++		// once the close is confirmed, right before quitting.
++		await client.shutdown(30_000);
 +		client.dispose();
-+		await waitForQdevbotSupervisorExit(client, supervisorPid, 30_000);
 +	}
 +
 +	private async requestQdevbotQuit(): Promise<void> {
@@ -175,7 +162,7 @@ index 44ae612..51f1123 100644
  	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
  		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
  		if (!target) throw new Error('STALE_SAFETY_OWNER');
-@@ -572,11 +699,17 @@ export class CodeApplication extends Disposable {
+@@ -572,11 +695,17 @@ export class CodeApplication extends Disposable {
  
  			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
  				contents.on('before-input-event', (event, input) => {
@@ -195,7 +182,7 @@ index 44ae612..51f1123 100644
  					owner.close();
  				});
  			}
-@@ -1190,6 +1323,13 @@ export class CodeApplication extends Disposable {
+@@ -1190,6 +1319,13 @@ export class CodeApplication extends Disposable {
  
  	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
  		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
@@ -210,13 +197,77 @@ index 44ae612..51f1123 100644
  			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
  			if (windowsMainService.getWindowCount() === 0) {
 diff --git a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
-index b4963a1..d0bcca7 100644
+index b4963a1..f2d1c18 100644
 --- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
 +++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
-@@ -273,3 +273,61 @@ export class QdevbotMainSupervisorClient {
+@@ -196,6 +196,7 @@ export class QdevbotMainSupervisorClient {
+ 	private ensureSupervisorLaunched(): Promise<void> {
+ 		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
+ 		if (this.supervisorLaunch) return this.supervisorLaunch;
++		if (this.shutdownInProgress) return Promise.reject(new Error('QDevBot supervisor is shutting down; no new supervisor is launched.'));
+ 		if (Date.now() - this.lastSupervisorLaunch < 15_000) return Promise.resolve();
+ 		this.lastSupervisorLaunch = Date.now();
+ 		this.supervisorLaunch = new Promise<void>((resolvePromise, rejectPromise) => {
+@@ -261,7 +262,9 @@ export class QdevbotMainSupervisorClient {
+ 			pending.reject(error);
+ 		}
+ 		this.pending.clear();
+-		this.scheduleReconnect(250);
++		// A connection the supervisor closes because it is shutting down on our
++		// request is the acknowledgement shutdown() waits for, not a loss.
++		if (!this.shutdownInProgress) this.scheduleReconnect(250);
+ 	}
+ 
+ 	private scheduleReconnect(delay: number): void {
+@@ -272,4 +275,97 @@ export class QdevbotMainSupervisorClient {
+ 		}, delay);
  		this.reconnectTimer.unref();
  	}
- }
++
++	/**
++	 * Ask the supervisor to shut down and wait until it has. The supervisor
++	 * answers as soon as it accepts, then disposes its Project server and
++	 * removes its endpoint files, and only then closes the peer connections.
++	 * This connection closing is therefore the acknowledgement; no process
++	 * liveness probe is involved, so a reused PID cannot block Quit. The files
++	 * are checked afterwards only for the supervisor that was asked (the PID it
++	 * attested before the request); another process's stale files are not
++	 * waited for. While the wait runs no new supervisor is launched.
++	 */
++	async shutdown(timeoutMs: number): Promise<void> {
++		const deadline = Date.now() + timeoutMs;
++		const pid = readQdevbotSupervisorPid(this.pidPath);
++		const response = await this.request('desktop.supervisor.shutdown', {}, timeoutMs);
++		if (response.ok !== true) {
++			const error = response.error as { message?: unknown } | undefined;
++			throw new Error(typeof error?.message === 'string' ? error.message : 'QDevBot supervisor rejected the shutdown request.');
++		}
++		// Set before any further event can run: the response resumed this
++		// function on a microtask, the connection close is a later macrotask.
++		this.shutdownInProgress = true;
++		try {
++			const socket = this.socket;
++			if (socket && !socket.destroyed) {
++				const closed = await new Promise<boolean>(resolvePromise => {
++					const timer = setTimeout(() => { socket.removeListener('close', onClose); resolvePromise(false); }, Math.max(0, deadline - Date.now()));
++					const onClose = (): void => { clearTimeout(timer); resolvePromise(true); };
++					socket.once('close', onClose);
++				});
++				if (!closed) throw new Error(`QDevBot supervisor accepted the shutdown request but has not closed its connection within ${Math.round(timeoutMs / 1000)} s.`);
++			}
++			for (;;) {
++				const left = qdevbotSupervisorResidue(this, pid);
++				if (left.length === 0) return;
++				if (Date.now() >= deadline) throw new Error(`QDevBot supervisor closed its connection but left: ${left.join(', ')}.`);
++				await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 50));
++			}
++		} finally {
++			this.shutdownInProgress = false;
++		}
++	}
++
++	private shutdownInProgress = false;
++}
 +
 +export function readQdevbotSupervisorPid(pidPath: string): number | undefined {
 +	try {
@@ -229,53 +280,43 @@ index b4963a1..d0bcca7 100644
 +	}
 +}
 +
-+function qdevbotProcessIsAlive(pid: number): boolean {
-+	try { process.kill(pid, 0); return true; } catch { return false; }
-+}
-+
 +/**
-+ * Everything a supervisor leaves in its runtime directory until its own
-+ * cleanup has run: the process itself, the PID attestation, the build
-+ * identity, and the Unix socket or Windows pipe key.
++ * The endpoint files the supervisor with PID `pid` has written and not yet
++ * removed: the PID attestation, the build identity and, on Windows, the pipe
++ * key, each naming its writer. Files that name another process are not this
++ * supervisor's and are never waited for. A Unix socket names no writer; the
++ * closed connection already proved that listener gone. With no PID known,
++ * nothing can be attributed, so nothing is listed.
 + */
 +export function qdevbotSupervisorResidue(
 +	endpoint: Pick<QdevbotMainSupervisorClient, 'runtimeDirectory' | 'socketPath' | 'pidPath'>,
 +	pid: number | undefined,
 +): string[] {
 +	const left: string[] = [];
-+	if (pid !== undefined && qdevbotProcessIsAlive(pid)) left.push(`process ${pid}`);
-+	if (existsSync(endpoint.pidPath)) left.push('PID attestation');
-+	if (existsSync(join(endpoint.runtimeDirectory, 'qdevbot-desktop-build.json'))) left.push('build identity');
++	if (pid === undefined) return left;
++	const regularFile = (path: string): boolean => {
++		try {
++			const info = lstatSync(path);
++			return info.isFile() && !info.isSymbolicLink() && info.size <= 4096;
++		} catch {
++			return false;
++		}
++	};
++	if (readQdevbotSupervisorPid(endpoint.pidPath) === pid) left.push('PID attestation');
++	const buildPath = join(endpoint.runtimeDirectory, 'qdevbot-desktop-build.json');
++	if (regularFile(buildPath)) {
++		try {
++			if ((JSON.parse(readFileSync(buildPath, 'utf8')) as { pid?: unknown }).pid === pid) left.push('build identity');
++		} catch {
++			// Unreadable: not evidence that this supervisor wrote it.
++		}
++	}
 +	if (process.platform === 'win32') {
-+		if (existsSync(join(endpoint.runtimeDirectory, 'qdevbot-desktop-pipe.key'))) left.push('pipe key');
-+	} else if (existsSync(endpoint.socketPath)) {
-+		left.push('socket');
++		const keyPath = join(endpoint.runtimeDirectory, 'qdevbot-desktop-pipe.key');
++		if (regularFile(keyPath) && readFileSync(keyPath, 'utf8').split('\n', 3)[1] === String(pid)) left.push('pipe key');
 +	}
 +	return left;
-+}
-+
-+/**
-+ * Settles once a supervisor that accepted a shutdown request has exited and
-+ * removed its endpoint files. The shutdown response only means the request
-+ * was accepted; the supervisor still disposes the Project server and cleans
-+ * up afterwards. Rejects at the deadline, naming what is still there.
-+ */
-+export async function waitForQdevbotSupervisorExit(
-+	endpoint: Pick<QdevbotMainSupervisorClient, 'runtimeDirectory' | 'socketPath' | 'pidPath'>,
-+	pid: number | undefined,
-+	timeoutMs: number,
-+): Promise<void> {
-+	const deadline = Date.now() + timeoutMs;
-+	for (;;) {
-+		const left = qdevbotSupervisorResidue(endpoint, pid);
-+		if (left.length === 0) return;
-+		if (Date.now() >= deadline) {
-+			throw new Error(`QDevBot supervisor accepted shutdown but did not finish closing within ${Math.round(timeoutMs / 1000)} s (still present: ${left.join(', ')}).`);
-+		}
-+		await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 50));
-+	}
-+}
-\ No newline at end of file
+ }
 diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/menubar/electron-main/menubar.ts
 index 42d9f84..717714b 100644
 --- a/src/vs/platform/menubar/electron-main/menubar.ts

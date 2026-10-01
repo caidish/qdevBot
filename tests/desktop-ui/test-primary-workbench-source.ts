@@ -595,28 +595,28 @@ describe("primary Workbench executable source architecture", () => {
     expect(quitItems[0].getText(menubar)).toContain("CommandOrControl+Q");
     expect(menubar.getText()).toContain("fileMenu.append(quitItem)");
     const application = sourceFile(applicationPath).getText();
-    expect(application).toContain("desktop.supervisor.shutdown");
     expect(application).toContain("await this.shutdownQdevbotSupervisor()");
     expect(application).toContain("Leave Running");
     expect(application).toContain("if (choice.response === 2)");
-    // Quit waits for the supervisor to finish closing (process gone, endpoint
-    // files removed) after the shutdown response, with the reconnect loop
-    // already stopped, before app.quit() runs.
+    // Quit waits for the supervisor's acknowledgement (its authenticated
+    // connection closing after cleanup) through client.shutdown() and
+    // disposes the client only once that is confirmed.
     const shutdownStart = application.indexOf("private async shutdownQdevbotSupervisor()");
     const shutdownEnd = application.indexOf("private async requestQdevbotQuit()");
     expect(shutdownStart).toBeGreaterThan(-1);
     const shutdown = application.slice(shutdownStart, shutdownEnd);
-    const pidRead = shutdown.indexOf("readQdevbotSupervisorPid(client.pidPath)");
-    const request = shutdown.indexOf("client.request('desktop.supervisor.shutdown'");
+    const wait = shutdown.indexOf("await client.shutdown(30_000)");
     const dispose = shutdown.indexOf("client.dispose()");
-    const wait = shutdown.indexOf("await waitForQdevbotSupervisorExit(client, supervisorPid, 30_000)");
-    expect(pidRead).toBeGreaterThan(-1);
-    expect(request).toBeGreaterThan(pidRead);
-    expect(dispose).toBeGreaterThan(request);
-    expect(wait).toBeGreaterThan(dispose);
+    expect(wait).toBeGreaterThan(-1);
+    expect(dispose).toBeGreaterThan(wait);
+    expect(shutdown).not.toContain("client.request(");
     const client = sourceFile(mainSupervisorClientPath).getText();
-    expect(client).toContain("export async function waitForQdevbotSupervisorExit(");
+    expect(client).toContain("async shutdown(timeoutMs: number): Promise<void> {");
+    expect(client).toContain("this.request('desktop.supervisor.shutdown', {}, timeoutMs)");
     expect(client).toContain("export function readQdevbotSupervisorPid(");
+    expect(client).toContain("export function qdevbotSupervisorResidue(");
+    expect(client).not.toContain("qdevbotProcessIsAlive");
+    expect(client).toContain("if (!this.shutdownInProgress) this.scheduleReconnect(250);");
   });
 
   it("WB-SAFE-SRC-01 constructs the outer typed safety client before any WebApp or extension-host work", () => {
@@ -688,11 +688,15 @@ describe("primary Workbench executable source architecture", () => {
     expect(requestMethods.sort()).toEqual([
       "desktop.state.get",
       "desktop.state.get",
-      "desktop.supervisor.shutdown",
       "experiment.emergencyStop",
       "experiment.stop",
       "experiment.stop.preview",
     ]);
+    // The shutdown request lives in the client (client.shutdown()), which is
+    // the only place that may send it.
+    expect(calls(client, "request").flatMap((call) => (
+      ts.isStringLiteral(call.arguments[0]) ? [call.arguments[0].text] : []
+    ))).toEqual(["desktop.supervisor.shutdown"]);
     const clientImports = client.statements.filter(ts.isImportDeclaration).map((node) => (
       ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : ""
     ));
@@ -719,10 +723,11 @@ describe("primary Workbench executable source architecture", () => {
       "spawnSupervisorIfMissing: context.extensionMode !== vscode.ExtensionMode.Production",
     );
     const processKills = calls(client, "kill").filter((call) => call.expression.getText(client) === "process.kill");
-    // Two liveness probes (signal 0): the attested PID on connect, and the
-    // exiting supervisor during Quit. Electron main never signals a supervisor.
-    expect(processKills, "Electron main must require the attested supervisor PID to be live").toHaveLength(2);
-    expect(processKills.map((call) => call.arguments[1]?.getText(client))).toEqual(["0", "0"]);
+    // One liveness probe (signal 0), the attested PID on connect. Quit does
+    // not probe a PID (a reused PID must not block it) and Electron main never
+    // signals a supervisor.
+    expect(processKills, "Electron main must require the attested supervisor PID to be live").toHaveLength(1);
+    expect(processKills.map((call) => call.arguments[1]?.getText(client))).toEqual(["0"]);
     expect(calls(client, "write")).toHaveLength(1);
     const safetyClient = sourceFile(safetyClientPath).getFullText();
     expect(safetyClient).toContain("if (!current.projectId || !current.experimentId) await refresh();");
