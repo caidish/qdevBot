@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { Duplex } from "node:stream";
+import { Duplex, Writable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DESKTOP_SCHEMA_VERSION,
@@ -183,7 +183,7 @@ describe("Desktop supervisor socket server", () => {
       }),
     });
 
-    const socket = await connect(supervisor.socketPath);
+    const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
     expect(await exchangeResponse(socket, {
       schemaVersion: DESKTOP_SCHEMA_VERSION,
       requestId: "shutdown",
@@ -197,6 +197,11 @@ describe("Desktop supervisor socket server", () => {
     expect(disposals).toBe(1);
     expect(existsSync(supervisor.socketPath)).toBe(false);
     expect(existsSync(supervisor.pidPath)).toBe(false);
+    if (process.platform === "win32") {
+      expect(supervisor.pipeKeyPath).toBeTruthy();
+      expect(existsSync(supervisor.pipeKeyPath!)).toBe(false);
+    }
+    socket.destroy();
   });
 
   it("keeps the supervisor running when an active control owner blocks full quit", async () => {
@@ -220,7 +225,7 @@ describe("Desktop supervisor socket server", () => {
       }),
     });
     try {
-      const socket = await connect(supervisor.socketPath);
+      const socket = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
       expect(await exchangeResponse(socket, {
         schemaVersion: DESKTOP_SCHEMA_VERSION,
         requestId: "shutdown-busy",
@@ -235,10 +240,104 @@ describe("Desktop supervisor socket server", () => {
         requestId: "still-running",
         ok: true,
       });
+      socket.destroy();
     } finally {
       await supervisor.close();
     }
   });
+
+  it.skipIf(process.platform !== "win32")(
+    "refuses an unauthenticated Windows pipe peer before any handler, including shutdown, and never broadcasts to it",
+    async () => {
+      const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-unauth-"));
+      roots.push(runtimeDirectory);
+      let handled = 0;
+      let shutdownChecks = 0;
+      let emit!: (event: DesktopEvent) => void;
+      const errors: string[] = [];
+      const supervisor = await startDesktopSupervisorServer({
+        runtimeDirectory,
+        errorOutput: new Writable({
+          write(chunk: Buffer, _encoding, callback) {
+            errors.push(chunk.toString("utf8"));
+            callback();
+          },
+        }),
+        createAdapter: (sink) => {
+          emit = sink;
+          return {
+            async handle(value) {
+              handled += 1;
+              return {
+                schemaVersion: DESKTOP_SCHEMA_VERSION,
+                requestId: value.requestId,
+                sessionId: value.sessionId,
+                ok: true,
+                payload: { projects: [] },
+              } as unknown as DesktopResponse;
+            },
+            async shutdownIfIdle() {
+              shutdownChecks += 1;
+            },
+          };
+        },
+      });
+      try {
+        const authenticated = await connect(supervisor.socketPath, supervisor.pipeKeyPath);
+        const authenticatedLines = createInterface({ input: authenticated, crlfDelay: Infinity, terminal: false });
+        const firstBroadcast = new Promise<DesktopEvent>((resolvePromise) => {
+          authenticatedLines.once("line", (line) => resolvePromise(JSON.parse(line) as DesktopEvent));
+        });
+
+        // A raw peer that knows only the pipe name: no proxy, no key.
+        const raw = createConnection(supervisor.socketPath);
+        await new Promise<void>((resolvePromise, rejectPromise) => {
+          raw.once("connect", () => resolvePromise());
+          raw.once("error", rejectPromise);
+        });
+        const rawReceived: Buffer[] = [];
+        raw.on("data", (chunk: Buffer) => rawReceived.push(chunk));
+        const rawClosed = new Promise<void>((resolvePromise) => raw.once("close", () => resolvePromise()));
+        raw.on("error", () => {});
+
+        emit({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          eventId: "event-unauth-1",
+          requestId: null,
+          sessionId: null,
+          projectId: null,
+          experimentId: null,
+          eventType: "agent.turn.started",
+          occurredAt: new Date().toISOString(),
+          payload: {},
+        } as DesktopEvent);
+        expect(await firstBroadcast).toMatchObject({ eventType: "agent.turn.started" });
+        authenticatedLines.close();
+
+        // Protocol bytes instead of key evidence: the peer is dropped without
+        // any handler running and without a response line.
+        raw.write(`${JSON.stringify({
+          schemaVersion: DESKTOP_SCHEMA_VERSION,
+          requestId: "unauth-shutdown",
+          sessionId: null,
+          method: "desktop.supervisor.shutdown",
+          payload: {},
+        })}\n`);
+        await rawClosed;
+
+        expect(Buffer.concat(rawReceived).length).toBe(0);
+        expect(handled).toBe(0);
+        expect(shutdownChecks).toBe(0);
+        expect(errors.join("")).toMatch(/authentication identity is invalid/i);
+        expect(existsSync(supervisor.pipeKeyPath!)).toBe(true);
+        expect(await exchange(authenticated, request("still-serving"))).toMatchObject({ requestId: "still-serving", ok: true });
+        expect(handled).toBe(1);
+        authenticated.destroy();
+      } finally {
+        await supervisor.close();
+      }
+    },
+  );
 
   it("keeps recent Projects inside an explicitly isolated config boundary", async () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-isolated-"));

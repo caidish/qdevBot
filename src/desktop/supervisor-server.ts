@@ -281,12 +281,25 @@ export async function startDesktopSupervisorServer(
   };
   let closeSupervisor!: () => Promise<void>;
   const server = createServer((socket) => {
-    // TODO(ledger:S08): Windows side kept pending PM ruling. Desktop side: served each connection through the close-aware `handler` above (supervisor shutdown RPC via additionalMethods, active-request tracking, afterResponseWritten -> closeSupervisor) with no named-pipe peer authentication; until the ruling that `handler` is unused and the shutdown RPC is not accepted.
+    // On Windows the named pipe lives in a machine-wide namespace, so a peer
+    // must prove possession of this process's private key before it joins the
+    // broadcast set or reaches any protocol method, including shutdown.
     void (async () => {
       if (windowsPipeKey) await authenticateWindowsNamedPipeClient(socket, windowsPipeKey.value);
       clients.add(socket);
       socket.on("close", () => clients.delete(socket));
-      await runDesktopProtocolConnection({ input: socket, output: socket, errorOutput, handler: adapter });
+      await runDesktopProtocolConnection({
+        input: socket,
+        output: socket,
+        errorOutput,
+        handler,
+        additionalMethods: new Set([DESKTOP_SUPERVISOR_SHUTDOWN_METHOD]),
+        afterResponseWritten: async (request, writtenResponse) => {
+          if (String(request.method) === DESKTOP_SUPERVISOR_SHUTDOWN_METHOD && writtenResponse.ok) {
+            await closeSupervisor();
+          }
+        },
+      });
     })().catch((error: unknown) => {
       errorOutput.write(`[qdevbot-desktop-supervisor] ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
       socket.destroy();
@@ -315,7 +328,6 @@ export async function startDesktopSupervisorServer(
   }
 
   let closed = false;
-  // TODO(ledger:S08): Windows side kept pending PM ruling (pipe key cleanup, pipeKeyPath). Desktop side: replaced the inline idempotent close() with closeSupervisor plus an awaitable `closed` promise. Carried for compilation only: resolveClosed/rejectClosed/closedPromise/closeSupervisor (the auto-merged close body settles them and auto-merged src/cli.ts awaits `supervisor.closed`).
   let resolveClosed!: () => void;
   let rejectClosed!: (error: unknown) => void;
   const closedPromise = new Promise<void>((resolvePromise, rejectPromise) => {
