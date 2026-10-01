@@ -39,6 +39,8 @@ import { dirname, join, resolve } from "node:path";
 const RECORD_LIMIT = 4096;
 const MAX_ATTEMPTS = 200;
 const BUSY_WAIT_MS = 20;
+const RELEASE_ATTEMPTS = 12;
+const RETRYABLE_RELEASE = new Set(["EPERM", "EACCES", "EBUSY"]);
 
 export function desktopBuildLockPath(cacheDir) {
   return `${resolve(cacheDir)}.build.lock`;
@@ -247,11 +249,14 @@ function discardPrivateRecord(temporary) {
  * Publish a complete record at `path`; throws EEXIST when the name is taken.
  * Publication is link() only: a filesystem without hard links is refused
  * rather than exposing a half-written record through a non-atomic write.
+ * The identity (dev/ino) is read from the private record BEFORE the link, so
+ * nothing fallible runs once the lock is published.
  */
 function publishRecord(path, record) {
   const temporary = privateRecordPath(path, record);
   try {
     writeDurably(temporary, `${JSON.stringify(record)}\n`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
+    const identity = lstatSync(temporary);
     try {
       linkSync(temporary, path);
     } catch (error) {
@@ -263,7 +268,8 @@ function publishRecord(path, record) {
       }
       throw error;
     }
-    return lstatSync(path);
+    // A hard link shares the private record's dev/ino.
+    return identity;
   } finally {
     discardPrivateRecord(temporary);
   }
@@ -274,6 +280,29 @@ function removeExact(path, expected) {
   const current = readRecord(path);
   if (current && current.value.nonce === expected.value.nonce && sameFile(current.stat, expected.stat)) {
     ignoreMissing(() => unlinkSync(path));
+  }
+}
+
+/**
+ * Remove our own lock, retrying transient errors (a scanner holding the file).
+ * Returns only once the lock is gone or no longer ours; throws otherwise so the
+ * caller can retry the release.
+ */
+function removeOwned(path, owned) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      removeExact(path, owned);
+      return;
+    } catch (error) {
+      if (!RETRYABLE_RELEASE.has(error?.code) || attempt >= RELEASE_ATTEMPTS) {
+        throw new Error(
+          `Desktop build lock could not be released (${error?.code ?? error?.message}) after ${attempt} attempt(s): ${path}.`
+          + " Retry the release; if this build has finished and the file remains, delete it by hand.",
+          { cause: error },
+        );
+      }
+      pause(Math.min(25 * attempt, 200));
+    }
   }
 }
 
@@ -303,7 +332,7 @@ function reclaimStale(lockPath, stale, inspectStartTime) {
   try {
     removeExact(lockPath, stale);
   } finally {
-    removeExact(mutexPath, mutex);
+    removeOwned(mutexPath, mutex);
   }
   return "retry";
 }
@@ -345,10 +374,11 @@ export function acquireDesktopBuildLock(cacheDir, operation, options = {}) {
         const current = readRecord(lockPath);
         return Boolean(current && current.value.nonce === record.nonce && sameFile(current.stat, stat));
       },
+      /** Idempotent once it succeeded; a failed release leaves the handle owning the lock so it can be retried. */
       release() {
         if (released) return;
+        removeOwned(lockPath, owned);
         released = true;
-        removeExact(lockPath, owned);
         discardPrivateRecord(privateRecordPath(lockPath, record));
       },
     };

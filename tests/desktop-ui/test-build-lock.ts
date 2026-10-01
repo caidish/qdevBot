@@ -238,6 +238,81 @@ describe("desktop build lock ownership", () => {
     expect(readdirSync(root).filter((name) => name.endsWith(".tmp")).length).toBeLessThanOrEqual(1);
   });
 
+  it("returns a working handle when the published lock's metadata cannot be read right after the link", () => {
+    const { cacheDir, lockPath } = cacheFixture();
+    const realLstat = fs.lstatSync;
+    let armed = true;
+    let refused = 0;
+    vi.spyOn(fs, "lstatSync").mockImplementation(((path: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (armed && String(path) === lockPath) {
+        refused += 1;
+        throw Object.assign(new Error(`EIO: simulated metadata failure, lstat '${String(path)}'`), { code: "EIO" });
+      }
+      return realLstat(path, options as never);
+    }) as typeof fs.lstatSync);
+    syncBuiltinESMExports();
+    let lock: ReturnType<typeof acquireDesktopBuildLock> | undefined;
+    let failure: unknown = null;
+    try {
+      lock = acquireDesktopBuildLock(cacheDir, "published");
+    } catch (error) {
+      failure = error;
+    } finally {
+      armed = false;
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+    expect(failure, "publication must not report failure for a lock it now owns").toBeNull();
+    expect(refused, "no metadata read of the published lock is needed").toBe(0);
+    expect(lock!.owns()).toBe(true);
+    lock!.release();
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("keeps ownership when a release fails, retries transient errors, and lets a later release succeed", () => {
+    const { cacheDir, lockPath } = cacheFixture();
+    const realUnlink = fs.unlinkSync;
+    let failures = Number.POSITIVE_INFINITY;
+    let attempts = 0;
+    vi.spyOn(fs, "unlinkSync").mockImplementation((path: fs.PathLike) => {
+      if (String(path) === lockPath && failures > 0) {
+        attempts += 1;
+        failures -= 1;
+        throw Object.assign(new Error(`EBUSY: simulated scanner hold, unlink '${String(path)}'`), { code: "EBUSY" });
+      }
+      return realUnlink(path);
+    });
+    syncBuiltinESMExports();
+    try {
+      const lock = acquireDesktopBuildLock(cacheDir, "first");
+      // A hold that outlasts the bounded retries: the release fails and says so.
+      expect(() => lock.release()).toThrow(/could not be released \(EBUSY\) after \d+ attempt/);
+      expect(attempts).toBeGreaterThan(1);
+      expect(existsSync(lockPath)).toBe(true);
+      expect(lock.owns(), "a failed release must not give up ownership").toBe(true);
+
+      // The hold clears: the same handle's release now succeeds.
+      failures = 0;
+      lock.release();
+      expect(existsSync(lockPath)).toBe(false);
+      expect(lock.owns()).toBe(false);
+
+      // A transient hold shorter than the bound is absorbed by one release.
+      const second = acquireDesktopBuildLock(cacheDir, "second");
+      failures = 2;
+      attempts = 0;
+      second.release();
+      expect(attempts).toBe(2);
+      expect(existsSync(lockPath)).toBe(false);
+
+      // The surviving process can build again; it is not "already running".
+      acquireDesktopBuildLock(cacheDir, "third").release();
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+  });
+
   it("refuses a filesystem without hard links instead of publishing a record non-atomically", () => {
     const { root, cacheDir, lockPath } = cacheFixture();
     const realLink = fs.linkSync;
