@@ -103,6 +103,12 @@ describe("Windows packaged release evidence helpers", () => {
     expect(packager).toContain("vscode-${targetPlatform}-${requestedArch}-min-ci");
   });
 
+  it("does not let ambient npm_execpath override the pinned Windows npm CLI", () => {
+    const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
+    expect(packager).toContain("const npmCli = options.npmCli ?? (process.platform === \"win32\" ? pinnedWindowsNpmCli : process.env.npm_execpath);");
+    expect(packager).toContain("const pinnedWindowsNpmCli = join(REPO_ROOT, \"node_modules\", \"npm\", \"bin\", \"npm-cli.js\")");
+  });
+
   it("routes registered Windows dispatches into reusable packaged gates without job-wide secrets", () => {
     const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const registered = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");
