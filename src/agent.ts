@@ -187,7 +187,8 @@ export async function resolveSessionReference(sessionId: string, _cwd = process.
   if (!normalizedId) throw new Error("Session ID must be non-empty.");
 
   const sessionsDir = getSessionsDir();
-  const relativeCandidate = resolve(_cwd, normalizedId);
+  // --cwd selects where the resumed session runs, not where its file is found.
+  const relativeCandidate = resolve(process.cwd(), normalizedId);
   const pathLike = normalizedId.includes("/") || normalizedId.includes("\\") || (
     normalizedId.endsWith(".jsonl") && existsSync(relativeCandidate)
   );

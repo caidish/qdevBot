@@ -203,9 +203,17 @@ describe("persistent Session resume by ID", () => {
       expect(resumed.sessionManager.getSessionId()).toBe(prior.getSessionId());
       await resumed.dispose();
     }
-    const relativeResumed = await createQdevBotSession({ cwd: item.cwd, sessionId: relativePath, instrumentAccess: "disabled" });
-    expect(relativeResumed.sessionManager.getSessionId()).toBe(prior.getSessionId());
-    await relativeResumed.dispose();
+    const shellCwd = vi.spyOn(process, "cwd").mockReturnValue(item.cwd);
+    try {
+      const relativeResumed = await createQdevBotSession({ cwd: item.cwd, sessionId: relativePath, instrumentAccess: "disabled" });
+      try {
+        expect(relativeResumed.sessionManager.getSessionId()).toBe(prior.getSessionId());
+      } finally {
+        await relativeResumed.dispose();
+      }
+    } finally {
+      shellCwd.mockRestore();
+    }
     const bareSessionName = "bare-session.jsonl";
     writeFileSync(join(config.getSessionsDir(), bareSessionName), `${JSON.stringify({ type: "session", version: 3, id: "bare-session", timestamp: new Date(0).toISOString(), cwd: item.cwd })}\n`);
     const bareResumed = await createQdevBotSession({ cwd: item.cwd, sessionId: bareSessionName, instrumentAccess: "disabled" });
@@ -227,6 +235,36 @@ describe("persistent Session resume by ID", () => {
     } finally {
       stderrWrite.mockRestore();
       await overridden.dispose();
+    }
+  });
+
+  it("resolves relative session paths from the shell folder independently of --cwd", async () => {
+    const item = await fixture();
+    const overrideCwd = mkdtempSync(join(tmpdir(), "qdevbot-session-path-override-"));
+    tempDirs.push(overrideCwd);
+    const name = "shell-session.jsonl";
+    for (const [folder, id] of [[item.cwd, "shell-history"], [overrideCwd, "override-decoy"]]) {
+      writeFileSync(join(folder, name), `${JSON.stringify({
+        type: "session", version: 3, id, timestamp: new Date(0).toISOString(), cwd: folder,
+      })}\n`);
+    }
+    const { createQdevBotSession } = await import("../src/agent.js");
+    const shellCwd = vi.spyOn(process, "cwd").mockReturnValue(item.cwd);
+    try {
+      for (const reference of [`./${name}`, name]) {
+        const resumed = await createQdevBotSession({
+          cwd: overrideCwd, cwdOverride: true, sessionId: reference, instrumentAccess: "disabled",
+        });
+        try {
+          expect(resumed.sessionManager.getSessionId()).toBe("shell-history");
+          expect(resumed.sessionManager.getSessionFile()).toBe(join(item.cwd, name));
+          expect(resumed.sessionManager.getCwd()).toBe(overrideCwd);
+        } finally {
+          await resumed.dispose();
+        }
+      }
+    } finally {
+      shellCwd.mockRestore();
     }
   });
 
