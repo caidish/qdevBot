@@ -259,8 +259,9 @@ export function ensurePreparedDependencies(tree, allowInstall) {
   // npm 10 bundles node-gyp 10, which cannot discover Visual Studio 2026.
   // Run the upstream install through our pinned npm 11 toolchain so every
   // lifecycle build receives its bundled VS-2026-aware node-gyp 12.
+  const pinnedWindowsNpmCli = join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js");
   const npmCli = process.platform === "win32"
-    ? join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js")
+    ? (process.env.npm_execpath ?? pinnedWindowsNpmCli)
     : process.env.npm_execpath;
   if (!npmCli || !existsSync(npmCli)) {
     throw new Error("Prepared Code - OSS dependencies are missing and the invoking npm CLI is unavailable.");
@@ -272,7 +273,7 @@ export function ensurePreparedDependencies(tree, allowInstall) {
       if (key.toLowerCase() === "npm_config_node_gyp") delete npmEnvironment[key];
     }
     visualStudioInstall = windowsVisualStudioInstallPath(npmEnvironment);
-    if (!visualStudioInstall) {
+    if (!visualStudioInstall && npmCli === pinnedWindowsNpmCli) {
       throw new Error("Windows Code OSS dependency builds require a discoverable Visual Studio C++ installation.");
     }
   }
