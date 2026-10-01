@@ -41,6 +41,8 @@ import { DesktopStationPromotionService } from "../../src/desktop/station-promot
 import { DesktopStationDriverProbeService } from "../../src/desktop/station-driver-probe-service.js";
 import { DesktopStationConnectivityService } from "../../src/desktop/station-connectivity-service.js";
 import { DesktopStationDriverAssistantService } from "../../src/desktop/station-driver-assistant-service.js";
+import { DesktopAuditStore } from "../../src/desktop/audit-store.js";
+import * as productConfig from "../../src/config.js";
 import { DesktopInstalledPackageDriverService } from "../../src/desktop/installed-package-driver-service.js";
 import { DesktopStationDraftService } from "../../src/desktop/station-draft-service.js";
 import { testIdentityQueryConsentReceipt } from "./identity-consent-test-support.mjs";
@@ -2104,17 +2106,21 @@ describe("DesktopAdapter", () => {
 
   it("resumes a control Session whose Agent file was not materialized before Stop", async () => {
     const unmaterializedName = "2026-07-29T00-00-00-000Z_unmaterialized-agent.jsonl";
+    const sessionsDirectory = mkdtempSync(join(tmpdir(), "qdevbot-zero-turn-sessions-"));
+    roots.push(sessionsDirectory);
+    vi.spyOn(productConfig, "getSessionsDir").mockReturnValue(sessionsDirectory);
     const {
       adapter,
       createAgentBridge,
       experiment,
       projectPath,
       runtimeDriver,
+      events,
     } = setup({
       bridgeSessionRef: (_bridgeIndex, agentOptions) =>
-        agentOptions.resumeSession ?? join(agentOptions.cwd, unmaterializedName),
+        agentOptions.resumeSession ?? join(sessionsDirectory, unmaterializedName),
     });
-    const sessionRef = join(projectPath, unmaterializedName);
+    const sessionRef = join(sessionsDirectory, unmaterializedName);
     const initialized = await adapter.handle(request("initialize", { projectPath }));
     const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
     const first = await adapter.handle(typedRequest("experiment.start", {
@@ -2158,6 +2164,44 @@ describe("DesktopAdapter", () => {
       ok: true,
       payload: { items: [], harness: { execution: { agentTurnRunning: false, modeRunning: false } } },
     });
+    expect(events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Missing zero-turn Agent history repaired before resume"
+    ))).toBeDefined();
+  });
+
+  it("rejects a missing Agent history file after recorded Agent activity", async () => {
+    const { adapter, experiment, fakeSessionRef, projectPath, runtimeDriver } = setup();
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const first = await adapter.handle(typedRequest("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+      confirmIdentityQueries: true,
+    }));
+    const sourceSessionId = (first.payload as { session: { sessionId: string } }).session.sessionId;
+    await adapter.handle(request("experiment.stop", { projectId, experimentId: experiment.experimentId }, sourceSessionId));
+    rmSync(fakeSessionRef, { force: true });
+    new DesktopAuditStore(projectPath, experiment.experimentId).append({
+      category: "agent",
+      summary: "Agent activity recorded before history loss",
+      sessionId: sourceSessionId,
+    });
+
+    const response = await adapter.handle(typedRequest("session.resume", {
+      sessionRef: fakeSessionRef,
+      sourceSessionId,
+      projectPath,
+      experimentId: experiment.experimentId,
+      confirmIdentityQueries: true,
+    }));
+
+    expect(response).toMatchObject({ ok: false, error: { message: expect.stringMatching(/conversation history.*missing.*new conversation/i) } });
+    expect(existsSync(fakeSessionRef)).toBe(false);
+    expect(runtimeDriver.checkStation).toHaveBeenCalledTimes(1);
   });
 
   it("does not carry identity consent into a new control Session resumed without renewed confirmation", async () => {

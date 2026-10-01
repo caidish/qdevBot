@@ -531,48 +531,12 @@ function sessionViewItems(entries: SessionEntry[], historyLeafId?: string): { it
   };
 }
 
-function pathWithinOrEqual(candidate: string, root: string): boolean {
-  const rel = relative(root, candidate);
-  return rel === "" || (!!rel && !rel.startsWith("..") && !isAbsolute(rel));
-}
-
-function inferAgentSessionIdFromRef(sessionRef: string): string | null {
-  const match = basename(sessionRef).match(/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(.+)\.jsonl$/);
-  return match?.[1] ?? null;
-}
-
-function realpathOrNull(path: string): string | null {
-  try {
-    return realpathSync(path);
-  } catch {
-    return null;
-  }
-}
-
-function isTrustedUnmaterializedSessionRef(sessionRef: string, projectPath: string): boolean {
-  if (extname(sessionRef) !== ".jsonl" || !inferAgentSessionIdFromRef(sessionRef)) return false;
-  const parent = realpathOrNull(dirname(sessionRef));
-  if (!parent) return false;
-  const trustedRoots = [realpathOrNull(getSessionsDir()), realpathOrNull(projectPath)]
-    .filter((item): item is string => Boolean(item));
-  return trustedRoots.some((root) => pathWithinOrEqual(parent, root));
-}
-
-function readPersistentSessionHistory(sessionRef: string, projectPath: string, options: {
-  allowUnmaterialized?: boolean;
-  fallbackAgentSessionId?: string;
-} = {}): {
+function readPersistentSessionHistory(sessionRef: string, projectPath: string): {
   agentSessionId: string;
   entries: SessionEntry[];
 } {
   const path = resolve(sessionRef);
   if (!existsSync(path)) {
-    if (options.allowUnmaterialized && isTrustedUnmaterializedSessionRef(path, projectPath)) {
-      return {
-        agentSessionId: inferAgentSessionIdFromRef(path) ?? options.fallbackAgentSessionId ?? randomUUID(),
-        entries: [],
-      };
-    }
     throw new Error("The persistent Agent history file is unavailable.");
   }
   const stats = lstatSync(path);
@@ -584,7 +548,7 @@ function readPersistentSessionHistory(sessionRef: string, projectPath: string, o
   }
   const parsed = parseSessionEntries(readFileSync(path, "utf8"));
   const header = parsed.find((entry) => entry.type === "session");
-  if (!header || resolve(header.cwd) !== resolve(projectPath)) {
+  if (!header || realpathSync(header.cwd) !== realpathSync(projectPath)) {
     throw new Error("The persistent Agent history does not belong to this Desktop Project.");
   }
   return {
@@ -3602,13 +3566,21 @@ export class DesktopAdapter {
     } else if (!sourceSession.endedAt) {
       sourceSession = project.updateSession(sourceSession.sessionId, { endedAt: new Date().toISOString() });
     }
-    // TODO(ledger:S01): Windows side kept pending PM ruling. Desktop side: when the history file is missing, fail if the audit holds prior Agent activity, otherwise repair a header-only zero-turn history file (repairMissingZeroTurnSessionFile) and audit "Missing zero-turn Agent history repaired before resume".
     if (!sourceSessionRef) throw new Error("The source Session lost its persistent Agent history reference.");
-    const sourceHistory = readPersistentSessionHistory(sourceSessionRef, project.projectPath, {
-      allowUnmaterialized: true,
-      fallbackAgentSessionId: sourceSession.sessionId,
-    });
     const archiveStore = new DesktopSessionArchiveStore(project.projectPath);
+    const auditStore = new DesktopAuditStore(project.projectPath, payload.experimentId);
+    if (!existsSync(resolve(sourceSessionRef))) {
+      const agentActivity = auditStore.list({ sessionId: sourceSession.sessionId, categories: ["agent"] });
+      if (agentActivity.length > 0) {
+        throw new Error("The conversation history of this Session is missing. Start a new conversation.");
+      }
+      repairMissingZeroTurnSessionFile(sourceSessionRef, project.projectPath, getSessionsDir());
+      this.appendAudit("recovery", "Missing zero-turn Agent history repaired before resume", {
+        sourceSessionId: sourceSession.sessionId,
+        priorAgentEvidenceFound: false,
+      }, payload.experimentId, sourceSession.sessionId);
+    }
+    const sourceHistory = readPersistentSessionHistory(sourceSessionRef, project.projectPath);
     if (!archiveStore.read(sourceSession.sessionId)) {
       const sourceView = sessionViewItems(sourceHistory.entries);
       archiveStore.write({

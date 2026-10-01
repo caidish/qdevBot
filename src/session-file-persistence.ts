@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 
@@ -41,7 +41,7 @@ export function repairMissingZeroTurnSessionFile(
 ): void {
   const resolvedFile = resolve(sessionFile);
   const resolvedDirectory = resolve(sessionsDirectory);
-  if (dirname(resolvedFile) !== resolvedDirectory) {
+  if (realpathSync(dirname(resolvedFile)) !== realpathSync(resolvedDirectory)) {
     throw new Error("The missing Agent history path is outside the QDevBot Session directory.");
   }
   if (existsSync(resolvedFile)) return;
