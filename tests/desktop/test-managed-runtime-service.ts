@@ -13,14 +13,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   DesktopManagedRuntimeService,
+  managedRuntimeReleasesDirectory,
   managedRuntimeReleaseDirectoryName,
   type DesktopManagedRuntimeManifest,
   type DesktopManagedRuntimeProgress,
 } from "../../src/desktop/managed-runtime-service.js";
+import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 
 const roots: string[] = [];
 
@@ -58,11 +60,12 @@ function makeFixture(options: {
   const source = join(root, "source");
   const bundle = join(root, "bundle");
   const managedPath = join(root, "state", "managed");
-  mkdirSync(join(source, "bin"), { recursive: true });
   mkdirSync(join(source, "share"), { recursive: true });
   mkdirSync(join(source, "lib", "python3.13", "site-packages"), { recursive: true });
   mkdirSync(bundle);
-  const pythonPath = join(source, "bin", "python");
+  const pythonPath = pythonForEnvironment(source, "managed");
+  const pythonRelativePath = relative(source, pythonPath).split(sep).join("/");
+  mkdirSync(dirname(pythonPath), { recursive: true });
   const markerPath = join(source, "share", "marker.txt");
   const modulePath = join(source, "lib", "python3.13", "site-packages", "demo_runtime.py");
   writeFileSync(pythonPath, "#!/bin/sh\nexit 0\n", "utf8");
@@ -71,7 +74,7 @@ function makeFixture(options: {
   writeFileSync(modulePath, "RUNTIME_MARKER = True\n", "utf8");
 
   const files: DesktopManagedRuntimeManifest["files"] = {
-    "bin/python": { sha256: sha256(pythonPath) },
+    [pythonRelativePath]: { sha256: sha256(pythonPath) },
     "lib/python3.13/site-packages/demo_runtime.py": { sha256: sha256(modulePath) },
   };
   if (!options.omitMarkerAttestation) files["share/marker.txt"] = { sha256: sha256(markerPath) };
@@ -114,7 +117,7 @@ function makeFixture(options: {
     arch: arch(),
     archive: "runtime.tar.gz",
     archiveSha256: sha256(archivePath),
-    pythonRelativePath: "bin/python",
+    pythonRelativePath,
     versions: compatibleProbe().packages as Record<string, string>,
     files,
   };
@@ -133,6 +136,12 @@ function makeFixture(options: {
 }
 
 describe("DesktopManagedRuntimeService", () => {
+  it("uses the platform-specific managed runtime release directory", () => {
+    const runtimeRoot = join("/controlled", "qdevbot", "runtime");
+    expect(managedRuntimeReleasesDirectory(runtimeRoot, "win32")).toBe(join(runtimeRoot, "r"));
+    expect(managedRuntimeReleasesDirectory(runtimeRoot, "darwin")).toBe(join(runtimeRoot, "releases"));
+  });
+
   it("keeps Windows release names below the legacy interpreter path budget", () => {
     const runtimeId = "qdevbot-runtime-win32-x64-py3.12.12-" + "a".repeat(64);
     const hash = "b".repeat(64);
@@ -220,7 +229,7 @@ describe("DesktopManagedRuntimeService", () => {
     const fixture = makeFixture();
     const installed = await fixture.service.install();
     const oldRelease = installed.releasePath!;
-    const oldPython = join(oldRelease, "bin", "python");
+    const oldPython = pythonForEnvironment(oldRelease, "managed");
     const oldPythonSha256 = sha256(oldPython);
 
     const markerPath = join(fixture.source, "share", "marker.txt");

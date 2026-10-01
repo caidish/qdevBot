@@ -26,8 +26,10 @@ import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { desktopRuntimeDistributions } from "./runtime-packages.js";
 import { applyPrivateMode, fsyncDirectory, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment, renameReplaceSync, toPosixRelativePath } from "./platform-filesystem.js";
-import { resolveSelectedPythonLayout } from "./runtime-environment-service.js";
+import { managedRuntimeReleasesDirectory, pythonForEnvironment, resolveSelectedPythonLayout } from "./runtime-environment-service.js";
 import { qdevbotHome } from "../qdevbot-home.js";
+
+export { managedRuntimeReleasesDirectory } from "./runtime-environment-service.js";
 
 export interface DesktopManagedRuntimeManifest {
   schemaVersion: 1;
@@ -288,7 +290,7 @@ export class DesktopManagedRuntimeService {
   constructor(options: ManagedRuntimeOptions = {}) {
     this.managedPath = resolve(options.managedPath ?? join(qdevbotHome(), "runtime", "managed"));
     this.runtimeRoot = dirname(this.managedPath);
-    this.releasesPath = join(this.runtimeRoot, process.platform === "win32" ? "r" : "releases");
+    this.releasesPath = managedRuntimeReleasesDirectory(this.runtimeRoot);
     this.lockPath = join(this.runtimeRoot, "managed-runtime.lock");
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? dirname(process.execPath);
     this.manifestPath = resolve(
@@ -331,19 +333,24 @@ export class DesktopManagedRuntimeService {
       const releasePath = join(releasesPath, releaseName);
       const releaseInfo = lstatSync(releasePath);
       if (releaseInfo.isSymbolicLink() || !releaseInfo.isDirectory()) return null;
-      const managedLauncher = join(releasePath, "bin", "python");
-      if (pathExists(managedLauncher)) {
-        const layout = resolveSelectedPythonLayout(managedLauncher);
-        if (layout.managedRelocatable && layout.executableRealPath === executableRealPath) {
-          return { releasePath, pythonPath: managedLauncher };
+      if (process.platform !== "win32") {
+        const managedLauncher = join(releasePath, "bin", "python");
+        if (pathExists(managedLauncher)) {
+          const layout = resolveSelectedPythonLayout(managedLauncher);
+          if (layout.managedRelocatable && layout.executableRealPath === executableRealPath) {
+            return { releasePath, pythonPath: managedLauncher };
+          }
         }
       }
-      const candidates = [join(releasePath, "venv", "bin", "python"), join(releasePath, "bin", "python")];
+      const candidates = process.platform === "win32"
+        ? [pythonForEnvironment(releasePath, "managed")]
+        : [join(releasePath, "bin", "python"), join(releasePath, "venv", "bin", "python")];
       for (const pythonPath of candidates) {
         if (!pathExists(pythonPath)) continue;
         const info = lstatSync(pythonPath);
-        if ((!info.isFile() && !info.isSymbolicLink()) || (info.mode & 0o111) === 0) continue;
-        if (realpathSync(pythonPath) === executableRealPath) return { releasePath, pythonPath };
+        if ((!info.isFile() && !info.isSymbolicLink()) || (process.platform !== "win32" && (info.mode & 0o111) === 0)) continue;
+        if (realpathSync(pythonPath) !== executableRealPath) continue;
+        return { releasePath, pythonPath };
       }
       return null;
     } catch {

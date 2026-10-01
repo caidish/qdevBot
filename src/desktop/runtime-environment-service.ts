@@ -142,6 +142,13 @@ export function pythonForEnvironment(
   return kind === "conda" ? win32.join(path, "python.exe") : win32.join(path, "Scripts", "python.exe");
 }
 
+export function managedRuntimeReleasesDirectory(
+  runtimeRoot: string,
+  targetPlatform: NodeJS.Platform = process.platform,
+): string {
+  return join(runtimeRoot, targetPlatform === "win32" ? "r" : "releases");
+}
+
 /**
  * The interpreter to use when no caller supplies one.
  *
@@ -766,7 +773,7 @@ export class DesktopRuntimeEnvironmentService {
       if (
         fingerprint.environment.kind !== "managed" ||
         resolve(fingerprint.environment.path) !== this.managedEnvironmentPath ||
-        resolve(fingerprint.environment.pythonPath) !== join(this.managedEnvironmentPath, "bin", "python")
+        resolve(fingerprint.environment.pythonPath) !== pythonForEnvironment(this.managedEnvironmentPath, "managed")
       ) return false;
       const layout = resolveSelectedPythonLayout(fingerprint.environment.pythonPath);
       return layout.managedRelocatable &&
@@ -793,7 +800,7 @@ export class DesktopRuntimeEnvironmentService {
     recordedEnvironment: DesktopRuntimeFingerprint["environment"],
   ): DesktopRuntimeFingerprint {
     try {
-      const releasesPath = realpathSync(join(dirname(this.managedEnvironmentPath), "releases"));
+      const releasesPath = realpathSync(managedRuntimeReleasesDirectory(dirname(this.managedEnvironmentPath)));
       const canonicalReleasePath = realpathSync(releasePath);
       const relation = relative(releasesPath, canonicalReleasePath);
       if (
@@ -802,7 +809,7 @@ export class DesktopRuntimeEnvironmentService {
         || !lstatSync(canonicalReleasePath).isDirectory()
         || recordedEnvironment.kind !== "managed"
         || resolve(recordedEnvironment.path) !== this.managedEnvironmentPath
-        || resolve(recordedEnvironment.pythonPath) !== join(this.managedEnvironmentPath, "bin", "python")
+        || resolve(recordedEnvironment.pythonPath) !== pythonForEnvironment(this.managedEnvironmentPath, "managed")
       ) throw new Error("invalid retained release");
       const environment = this.probe("managed", canonicalReleasePath, false);
       if (environment.status !== "ready") throw new Error("retained release is not compatible");
@@ -821,7 +828,7 @@ export class DesktopRuntimeEnvironmentService {
       if (
         recordedEnvironment.kind === "managed"
         || !isAbsolute(recordedEnvironment.path)
-        || resolve(recordedEnvironment.pythonPath) !== join(resolve(recordedEnvironment.path), "bin", "python")
+        || resolve(recordedEnvironment.pythonPath) !== pythonForEnvironment(recordedEnvironment.path, recordedEnvironment.kind)
       ) throw new Error("invalid recorded environment");
       const environment = this.probe(recordedEnvironment.kind, recordedEnvironment.path, false);
       if (environment.status !== "ready" || environment.pythonPath !== resolve(recordedEnvironment.pythonPath)) {

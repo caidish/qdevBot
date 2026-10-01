@@ -9,6 +9,7 @@ import type { DesktopInstalledPackageDriverAuthority, DesktopRuntimeFingerprint 
 import {
   DesktopRuntimeEnvironmentService,
   installedPackageAuthorityMatchesRuntime,
+  managedRuntimeReleasesDirectory,
   pythonForEnvironment,
   resolveSelectedPythonLayout,
   runtimeFingerprintEvidenceMatches,
@@ -30,9 +31,14 @@ function makeEnvironment(root: string, name: string, kind: DesktopEnvironmentKin
   const path = join(root, name);
   const python = pythonForEnvironment(path, kind);
   mkdirSync(dirname(python), { recursive: true });
-  mkdirSync(join(path, "qcodes", "dist", "schemas"), { recursive: true });
+  if (process.platform === "win32" && kind === "managed") {
+    mkdirSync(join(path, "python"), { recursive: true });
+    writeFileSync(join(path, "venv", "pyvenv.cfg"), `home = ${join(path, "python")}\nversion = 3.13.5\nrelocatable = true\n`, "utf8");
+  }
+  const qcodesRoot = process.platform === "win32" && kind === "managed" ? join(path, "venv") : path;
+  mkdirSync(join(qcodesRoot, "qcodes", "dist", "schemas"), { recursive: true });
   writeFileSync(python, "#!/bin/sh\n", "utf8");
-  writeFileSync(join(path, "qcodes", "dist", "schemas", "station-template.schema.json"), "{}\n", "utf8");
+  writeFileSync(join(qcodesRoot, "qcodes", "dist", "schemas", "station-template.schema.json"), "{}\n", "utf8");
   if (process.platform !== "win32") chmodSync(python, 0o700);
   return path;
 }
@@ -240,6 +246,7 @@ function normalizedDependencies(dependencies: string[]) {
  */
 function environmentRootOf(pythonPath: string): string {
   if (process.platform !== "win32") return dirname(dirname(pythonPath));
+  if (basename(dirname(dirname(pythonPath))).toLowerCase() === "venv") return dirname(dirname(dirname(pythonPath)));
   return basename(dirname(pythonPath)).toLowerCase() === "scripts"
     ? dirname(dirname(pythonPath))
     : dirname(pythonPath);
@@ -267,13 +274,18 @@ function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) 
     editable: false,
   }] as const);
   const artifactByName = Object.fromEntries(artifactEntries);
+  const managedWindows = process.platform === "win32" && basename(dirname(dirname(pythonPath))).toLowerCase() === "venv";
   const environmentPath = environmentRootOf(pythonPath);
+  const qcodesRoot = managedWindows ? join(environmentPath, "venv") : environmentPath;
+  const prefixPath = managedWindows ? join(environmentPath, "venv") : environmentPath;
+  const basePrefixPath = managedWindows ? join(environmentPath, "python") : environmentPath;
   return {
     python: {
       executableRealPath: realpathSync(pythonPath),
       executableSha256: fileHash(realpathSync(pythonPath)),
-      prefixRealPath: realpathSync(environmentPath),
-      basePrefixRealPath: realpathSync(environmentPath),
+      prefixRealPath: realpathSync(prefixPath),
+      basePrefixRealPath: realpathSync(basePrefixPath),
+      environmentMarkerSha256: managedWindows ? fileHash(join(environmentPath, "venv", "pyvenv.cfg")) : undefined,
       basePackagesIncluded: false,
       sitePackagesRealPaths: [],
       siteStartup: {
@@ -291,8 +303,8 @@ function compatibleFingerprint(pythonPath: string, dependencies: string[] = []) 
     packages: versions,
     packageArtifacts: artifactByName,
     qcodesSchema: {
-      path: realpathSync(join(environmentPath, "qcodes", "dist", "schemas", "station-template.schema.json")),
-      sha256: fileHash(join(environmentPath, "qcodes", "dist", "schemas", "station-template.schema.json")),
+      path: realpathSync(join(qcodesRoot, "qcodes", "dist", "schemas", "station-template.schema.json")),
+      sha256: fileHash(join(qcodesRoot, "qcodes", "dist", "schemas", "station-template.schema.json")),
     },
     dependencies: dependencies.map((requirement) => ({
       requirement,
@@ -676,8 +688,9 @@ describe("DesktopRuntimeEnvironmentService", () => {
   it("re-attests a retained managed release while preserving the frozen logical runtime identity", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-retained-runtime-fingerprint-"));
     const runtimeRoot = join(root, "runtime");
-    const oldRelease = makeEnvironment(join(runtimeRoot, "releases"), "old-release");
-    const currentRelease = makeEnvironment(join(runtimeRoot, "releases"), "current-release");
+    const releasesRoot = managedRuntimeReleasesDirectory(runtimeRoot);
+    const oldRelease = makeEnvironment(releasesRoot, "old-release", "managed");
+    const currentRelease = makeEnvironment(releasesRoot, "current-release", "managed");
     const managed = join(runtimeRoot, "managed");
     symlinkSync(currentRelease, managed, "dir");
     const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
@@ -693,7 +706,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
     const recordedEnvironment = {
       kind: "managed" as const,
       path: managed,
-      pythonPath: join(managed, "bin", "python"),
+      pythonPath: pythonForEnvironment(managed, "managed"),
     };
 
     const fingerprint = service.fingerprintRetainedManagedRelease(
@@ -702,9 +715,9 @@ describe("DesktopRuntimeEnvironmentService", () => {
       recordedEnvironment,
     );
 
-    expect(runner).toHaveBeenCalledWith(join(realpathSync(oldRelease), "bin", "python"), ["qcodes==0.56.0"]);
+    expect(runner).toHaveBeenCalledWith(pythonForEnvironment(realpathSync(oldRelease), "managed"), ["qcodes==0.56.0"]);
     expect(fingerprint.environment).toEqual(recordedEnvironment);
-    expect(fingerprint.python.executableRealPath).toBe(realpathSync(join(oldRelease, "bin", "python")));
+    expect(fingerprint.python.executableRealPath).toBe(realpathSync(pythonForEnvironment(oldRelease, "managed")));
     expect(() => service.fingerprintRetainedManagedRelease(
       join(root, "outside"),
       [],
@@ -720,7 +733,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
     const recordedEnvironment = {
       kind: "conda" as const,
       path: recorded,
-      pythonPath: join(recorded, "bin", "python"),
+      pythonPath: pythonForEnvironment(recorded, "conda"),
     };
 
     const fingerprint = service.fingerprintRecordedEnvironment(
@@ -729,8 +742,8 @@ describe("DesktopRuntimeEnvironmentService", () => {
     );
 
     expect(fingerprint.environment).toEqual(recordedEnvironment);
-    expect(fingerprint.python.executableRealPath).toBe(realpathSync(join(recorded, "bin", "python")));
-    expect(service.getSelectedPythonPath()).toBe(join(selected, "bin", "python"));
+    expect(fingerprint.python.executableRealPath).toBe(realpathSync(pythonForEnvironment(recorded, "conda")));
+    expect(service.getSelectedPythonPath()).toBe(pythonForEnvironment(selected, "conda"));
   });
 
   it("reuses one expensive fingerprint during a Station-list verification window", () => {
