@@ -104,6 +104,21 @@ function cacheFixture() {
 }
 
 describe("adapter staging through the real entry point (isolated cache)", () => {
+  // Real npm, real better-sqlite3 rebuild and real Electron load: minutes and
+  // network, so opt-in. It writes only into its own temporary cache.
+  it.skipIf(process.env.QDEVBOT_STAGE_ADAPTER_SMOKE !== "1")(
+    "stages the real production dependencies into a test-owned cache and loads them under the pinned Electron",
+    () => {
+      const { cacheDir } = cacheFixture();
+      const stage = stageAdapterDeps({ cacheDir, force: true });
+      expect(stage).toBe(join(cacheDir, "adapter-stage"));
+      expect(existsSync(join(stage, "node_modules", "@vscode", "ripgrep", "bin", RIPGREP))).toBe(true);
+      expect(validateAdapterStage(stage)).toMatchObject({ platform: process.platform, arch: process.arch });
+      expect(readdirSync(cacheDir)).toEqual(["adapter-stage"]);
+    },
+    30 * 60 * 1000,
+  );
+
   it("stages into a test-owned cache with the platform ripgrep binary, pruned natives and a self-consistent marker", () => {
     const { cacheDir } = cacheFixture();
     const calls: string[] = [];
