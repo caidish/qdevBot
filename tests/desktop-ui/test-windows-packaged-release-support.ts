@@ -96,6 +96,13 @@ describe("Windows packaged release evidence helpers", () => {
     expect(packager).toContain("tools.bash.shellPath");
   });
 
+  it("derives Windows build paths from the target platform instead of hardcoded darwin names", () => {
+    const packager = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
+    expect(packager).not.toContain("vscode-darwin-");
+    expect(packager).not.toContain(".VSCode-darwin-");
+    expect(packager).toContain("vscode-${targetPlatform}-${requestedArch}-min-ci");
+  });
+
   it("routes registered Windows dispatches into reusable packaged gates without job-wide secrets", () => {
     const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const registered = readFileSync(new URL("../../.github/workflows/desktop-windows.yml", import.meta.url), "utf8");
@@ -151,11 +158,11 @@ describe("Windows packaged release evidence helpers", () => {
     expect(builder).toContain('["compile-build-pr", "compile-client"]');
     expect(builder).toContain("prepareNativeRuntime");
     expect(builder).toContain("attestCompiled");
-    expect(adapterStaging).toContain("const STAGE_SCHEMA_VERSION = 5");
-    expect(adapterStaging).toContain("pruneAdapterNativeDependencies(stageDir)");
+    expect(adapterStaging).toContain("STAGE_SCHEMA_VERSION = 6");
+    expect(adapterStaging).toContain("pruneAdapterNativeDependencies(staging)");
     expect(adapterStaging).toContain("koffi/build/koffi");
     expect(adapterStaging).toContain("const koffi = require('koffi');");
-    expect(extensionInstaller).toContain("marker.schemaVersion === 5");
+    expect(extensionInstaller).toContain("marker.schemaVersion === STAGE_SCHEMA_VERSION");
     for (const source of [packager, nativePreparation, adapterStaging]) {
       expect(source).toContain('"node_modules", "npm", "bin", "npm-cli.js"');
       expect(source).toContain('key.toLowerCase() === "npm_config_node_gyp"');
@@ -279,7 +286,7 @@ describe("Windows packaged release evidence helpers", () => {
     const source = readFileSync(new URL("../../desktop/shell/package-macos.mjs", import.meta.url), "utf8");
     const packaged = readFileSync(new URL("../../.github/workflows/desktop-windows-packaged.yml", import.meta.url), "utf8");
     const preflight = source.indexOf("preflightWindowsAuthenticode({ platform, environment: authenticodeEnvironment })");
-    const runtime = source.indexOf("const runtimeBundlePath = resolve(");
+    const runtime = source.indexOf("resolveManagedRuntimeBundlePath");
     const workflowPreflight = packaged.indexOf("npm run desktop:windows:authenticode:verify");
     const workflowPrepare = packaged.indexOf("npm run desktop:prepare");
     expect(preflight).toBeGreaterThan(0);
