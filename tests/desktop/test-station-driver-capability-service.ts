@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type {
   DesktopInstalledPackageDriverAuthority,
@@ -177,26 +177,6 @@ function installedPackageInspection(): DesktopInstalledPackageDriverCapabilityIn
   };
 }
 
-/** The same inspection with a different authority, re-signed the way the Station builder signs it. */
-function withInstalledPackageAuthority(
-  input: DesktopInstalledPackageDriverCapabilityInspection,
-  authority: DesktopInstalledPackageDriverAuthority,
-): DesktopInstalledPackageDriverCapabilityInspection {
-  const authoritySha256 = sha256(canonicalJson(authority));
-  const driverRevisionId = sha256(canonicalJson({ artifactKind: "installed-package", authoritySha256, authority }));
-  const model: DesktopStructuredStationV1 = {
-    ...input.model,
-    instruments: input.model.instruments.map((instrument) => ({ ...instrument, driverRevisionId })),
-  };
-  return {
-    ...input,
-    driver: { driverRevisionId, authoritySha256, authority },
-    attachmentReview: { ...input.attachmentReview, driverRevisionId, authoritySha256 },
-    model,
-    structuredModelSha256: sha256(canonicalJson(model)),
-  };
-}
-
 describe.sequential("DesktopStationDriverCapabilityService", () => {
   it("defaults the sandbox executable to the platform's own attested helper", () => {
     const executable = defaultSandboxExecutable();
@@ -324,59 +304,66 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     })).toEqual({ inventory, review });
   }, 60_000);
 
-  it("accepts an authority recorded under a relocated, byte-identical managed release and still rejects changed package bytes", async () => {
+  it("accepts the recorded authority on a byte-identical copy of the runtime at another path, and rejects that copy once a package file changes", async () => {
+    // The authority stays exactly as recorded on the suite runtime. What
+    // changes is the current runtime: a byte-for-byte copy of the whole
+    // environment at another path (what a packaged managed release update
+    // looks like on disk), fingerprinted afresh.
     const input = installedPackageInspection();
+    const original = suiteEnvironment();
+    const copyRoot = join(tempRoot("qdevbot-relocated-runtime-"), basename(original.path));
+    cpSync(original.path, copyRoot, { recursive: true, dereference: true });
     if (process.platform === "win32") {
-      // The Windows managed layout keeps the interpreter under Scripts, not bin.
-      expect(input.runtimeFingerprint.environment.pythonPath.toLowerCase().endsWith("\\scripts\\python.exe")).toBe(true);
+      // The Windows layout keeps the interpreter under Scripts, not bin.
+      expect(existsSync(join(copyRoot, "Scripts", "python.exe")) || existsSync(join(copyRoot, "venv", "Scripts", "python.exe"))).toBe(true);
     }
-    // The current runtime is the same bytes served from a packaged managed
-    // release; the authority was recorded while that release lived at another
-    // path, so its fingerprint hash and interpreter path differ.
-    const { fingerprintHash: _fingerprintHash, ...oldIdentity } = input.runtimeFingerprint;
-    const currentIdentity = {
-      ...oldIdentity,
-      environment: { ...oldIdentity.environment, kind: "managed" as const },
+    const environment = new DesktopRuntimeEnvironmentService({ configDirectory: tempRoot("qdevbot-relocated-runtime-config-") });
+    environment.select(original.kind, copyRoot);
+    const asPackagedManaged = (): Omit<DesktopRuntimeFingerprint, "createdAt"> => {
+      const { createdAt: _createdAt, fingerprintHash: _fingerprintHash, ...identity } = environment.fingerprint(["qcodes==0.56.0"]);
+      // The tolerance only covers QDevBot's own packaged managed Runtime;
+      // the copy is presented as one (the service's callback decides below).
+      const managed = { ...identity, environment: { ...identity.environment, kind: "managed" as const } };
+      return { ...managed, fingerprintHash: sha256(canonicalJson(managed)) };
     };
-    const currentRuntime = {
-      ...currentIdentity,
-      fingerprintHash: sha256(canonicalJson(currentIdentity)),
-    };
-    const relocated = withInstalledPackageAuthority(input, {
-      ...input.driver.authority,
-      runtimeFingerprintHash: sha256("managed-release-before-relocation"),
-      pythonExecutableRealPath: process.platform === "win32"
-        ? "C:\\QDevBot\\runtime\\r\\2026.08\\venv\\Scripts\\python.exe"
-        : "/opt/qdevbot/runtime/releases/2026.08/bin/python",
-    });
+
+    const relocated = asPackagedManaged();
+    // Another interpreter path and another fingerprint, the same package bytes.
+    expect(relocated.python.executableRealPath).not.toBe(input.runtimeFingerprint.python.executableRealPath);
+    expect(relocated.python.executableRealPath.toLowerCase().startsWith(copyRoot.toLowerCase())).toBe(true);
+    expect(relocated.python.executableSha256).toBe(input.runtimeFingerprint.python.executableSha256);
+    expect(relocated.fingerprintHash).not.toBe(input.driver.authority.runtimeFingerprintHash);
+    expect(relocated.packageArtifacts.qcodes).toEqual(input.driver.authority.packageArtifact);
 
     const inventory = await service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage({
-      ...relocated,
-      runtimeFingerprint: currentRuntime,
+      ...input,
+      runtimeFingerprint: relocated,
     });
     expect(inventory.observationStatus).toBe("observed");
-    expect(inventory.authoritySha256).toBe(relocated.driver.authoritySha256);
-    expect(inventory.runtimeFingerprintHash).toBe(currentRuntime.fingerprintHash);
+    expect(inventory.authoritySha256).toBe(input.driver.authoritySha256);
+    expect(inventory.runtimeFingerprintHash).toBe(relocated.fingerprintHash);
 
-    // Same relocation, but the reviewed distribution's bytes changed.
-    const changedBytes = withInstalledPackageAuthority(relocated, {
-      ...relocated.driver.authority,
-      packageArtifact: { ...relocated.driver.authority.packageArtifact, installedFilesSha256: "1".repeat(64) },
-    });
-    await expect(service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage({
-      ...changedBytes,
-      runtimeFingerprint: currentRuntime,
-    })).rejects.toThrow(/runtime fingerprint/i);
-
-    // A managed environment that is not the packaged release, or a
-    // user-managed venv, stays bound to the exact recorded fingerprint.
+    // The same copy, but not QDevBot's packaged managed release: a user-managed
+    // environment stays bound to the exact recorded fingerprint.
     await expect(service({ isPackagedManagedRuntime: () => false }).inspectInstalledPackage({
-      ...relocated,
-      runtimeFingerprint: currentRuntime,
+      ...input,
+      runtimeFingerprint: relocated,
     })).rejects.toThrow(/runtime fingerprint/i);
-    await expect(service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage(relocated))
-      .rejects.toThrow(/runtime fingerprint/i);
-  }, installedPackageInspectionTimeoutMs() + 60_000);
+
+    // Now the installed package itself changes in the copy: a file appears
+    // inside the reviewed distribution. The RECORD still verifies, but the
+    // package's installed-files hash no longer matches the recorded artifact.
+    const sitePackages = relocated.python.sitePackagesRealPaths.find((path) => existsSync(join(path, "qcodes")));
+    expect(sitePackages).toBeDefined();
+    writeFileSync(join(sitePackages!, "qcodes", "_added_after_review.py"), "# not part of the reviewed package\n");
+    const changedBytes = asPackagedManaged();
+    expect(changedBytes.packageArtifacts.qcodes?.recordVerified).toBe(true);
+    expect(changedBytes.packageArtifacts.qcodes?.installedFilesSha256).not.toBe(input.driver.authority.packageArtifact.installedFilesSha256);
+    await expect(service({ isPackagedManagedRuntime: () => true }).inspectInstalledPackage({
+      ...input,
+      runtimeFingerprint: changedBytes,
+    })).rejects.toThrow(/runtime fingerprint/i);
+  }, installedPackageInspectionTimeoutMs() + 240_000);
 
   it("rejects installed package authority, attachment review, and model drift before execution", async () => {
     const input = installedPackageInspection();
