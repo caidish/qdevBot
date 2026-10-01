@@ -354,7 +354,7 @@ export function stageAdapterDeps(options = {}) {
   const stageDir = resolve(options.stageDir ?? join(cacheDir, "adapter-stage"));
   return withDesktopBuildLock(cacheDir, "stage-adapter", options.buildLock, () => {
     recoverPreparedCache(cacheDir);
-    recoverReplacement(adapterStageJournalPath(stageDir), () => validateAdapterStage(stageDir));
+    recoverReplacement(adapterStageJournalPath(stageDir), [stageDir], () => validateAdapterStage(stageDir));
     return stageAdapterDepsUnlocked({ ...options, cacheDir, stageDir });
   });
 }

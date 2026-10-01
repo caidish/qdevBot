@@ -84,7 +84,7 @@ describe("journaled directory replacement", () => {
       const steps = transaction.commitSteps(validator(item.target));
       for (const step of steps.slice(0, crashAfter)) step.run();
       // Simulated crash: nothing else runs in this process. The next run recovers.
-      const outcome = recoverReplacement(item.journal, validator(item.target));
+      const outcome = recoverReplacement(item.journal, [item.target], validator(item.target));
 
       const expectNew = crashAfter > promoted;
       expect(snapshot(item.target), `crash after ${crashAfter} steps (${steps[crashAfter - 1]?.name ?? "begin"})`)
@@ -109,7 +109,7 @@ describe("journaled directory replacement", () => {
       writeTree(transaction.entries[0].candidate, NEW_TREE);
       writeFileSync(transaction.entries[1].candidate, "new manifest\n");
       for (const step of transaction.commitSteps(validator(item.target, item.manifest)).slice(0, crashAfter)) step.run();
-      recoverReplacement(item.journal, validator(item.target, item.manifest));
+      recoverReplacement(item.journal, [item.target, item.manifest], validator(item.target, item.manifest));
 
       const label = `crash after ${crashAfter} (${steps[crashAfter - 1]?.name ?? "begin"})`;
       if (crashAfter > promoted) {
@@ -133,7 +133,7 @@ describe("journaled directory replacement", () => {
       const transaction = beginReplacement(item.journal, [item.target]);
       writeTree(transaction.entries[0].candidate, NEW_TREE);
       for (const step of transaction.commitSteps(validator(item.target)).slice(0, crashAfter)) step.run();
-      recoverReplacement(item.journal, validator(item.target));
+      recoverReplacement(item.journal, [item.target], validator(item.target));
       expect(existsSync(item.target), `crash after ${crashAfter}`).toBe(crashAfter > promoted);
       expect(leftovers(item.root)).toEqual([]);
     }
@@ -155,7 +155,7 @@ describe("journaled directory replacement", () => {
       // back up, promote, journal "promoted": the promoted bytes are not a valid state.
       for (const step of steps.slice(0, 3)) step.run();
       for (const step of rollbackSteps(item.journal).slice(0, crashAfter)) step.run();
-      if (existsSync(item.journal)) expect(recoverReplacement(item.journal, validator(item.target))).toBe("rolled-back");
+      if (existsSync(item.journal)) expect(recoverReplacement(item.journal, [item.target], validator(item.target))).toBe("rolled-back");
       expect(snapshot(item.target), `crash after rollback step ${crashAfter}`).toEqual(before);
       expect(leftovers(item.root)).toEqual([]);
     }
@@ -180,10 +180,36 @@ describe("journaled directory replacement", () => {
       if (intruder === "partial build") writeTree(item.target, { "half.txt": "partial\n" });
       else mkdirSync(item.target);
       // Crash here: the next run must not mistake the intruder for the cache.
-      expect(recoverReplacement(item.journal, validator(item.target))).toBe("rolled-back");
+      expect(recoverReplacement(item.journal, [item.target], validator(item.target))).toBe("rolled-back");
       expect(snapshot(item.target), intruder).toEqual(before);
       expect(leftovers(item.root)).toEqual([]);
     }
+  });
+
+  it("refuses a journal whose targets are not the caller's exact targets, before any side effect", () => {
+    const item = fixture();
+    const elsewhere = fixture();
+    const transaction = beginReplacement(item.journal, [item.target]);
+    writeTree(transaction.entries[0].candidate, NEW_TREE);
+    transaction.commitSteps(() => {})[0].run(); // the target is parked in its backup; crash.
+    writeFileSync(`${item.journal}.tmp`, "half-written journal\n");
+    const backup = snapshot(transaction.entries[0].backup);
+    const listing = readdirSync(item.root).sort();
+    const elsewhereBefore = snapshot(elsewhere.target);
+
+    // A recoverer for another target (a stale or copied journal) must not touch anything.
+    expect(() => recoverReplacement(item.journal, [elsewhere.target], validator(elsewhere.target)))
+      .toThrow(/not the expected .*nothing was changed/);
+    expect(readdirSync(item.root).sort()).toEqual(listing);
+    expect(snapshot(transaction.entries[0].backup)).toEqual(backup);
+    expect(snapshot(elsewhere.target)).toEqual(elsewhereBefore);
+    // Two targets where the journal names one is a mismatch too.
+    expect(() => recoverReplacement(item.journal, [item.target, elsewhere.target], () => {})).toThrow(/not the expected/);
+
+    // The owner of those exact targets recovers them.
+    expect(recoverReplacement(item.journal, [item.target], validator(item.target))).toBe("rolled-back");
+    expect(snapshot(item.target)).toEqual(backup);
+    expect(leftovers(item.root)).toEqual([]);
   });
 
   it("refuses to start while a transaction is pending, and refuses a journal it cannot trust without deleting anything", () => {
@@ -192,7 +218,7 @@ describe("journaled directory replacement", () => {
     beginReplacement(item.journal, [item.target]);
     expect(() => beginReplacement(item.journal, [item.target])).toThrow(/still pending/);
     writeFileSync(item.journal, JSON.stringify({ schemaVersion: 1, id: "x", phase: "prepared", entries: [{ target: "relative", existed: true }] }));
-    expect(() => recoverReplacement(item.journal, () => {})).toThrow(/journal is invalid/);
+    expect(() => recoverReplacement(item.journal, [item.target], () => {})).toThrow(/journal is invalid/);
     expect(snapshot(item.target)).toEqual(before);
   });
 });

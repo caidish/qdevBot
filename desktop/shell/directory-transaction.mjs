@@ -175,13 +175,30 @@ function runAll(steps) {
 /**
  * Complete or roll back a pending transaction. Returns "none", "committed" or
  * "rolled-back". Call it under the lock that guards the targets, before
- * reading or writing them.
+ * reading or writing them. `expectedTargets` is the exact target list the
+ * caller replaces (same order as begin); a journal naming anything else (a
+ * stale or copied journal) is refused before any side effect.
  */
-export function recoverReplacement(journalPath, validate) {
-  remove(`${journalPath}.tmp`);
-  if (!present(journalPath)) return "none";
+export function recoverReplacement(journalPath, expectedTargets, validate) {
+  if (!present(journalPath)) {
+    remove(`${journalPath}.tmp`);
+    return "none";
+  }
   const journal = readJournal(journalPath);
+  const expected = expectedTargets.map((target) => resolve(target));
+  const recorded = journal.entries.map((entry) => entry.target);
+  if (JSON.stringify(recorded) !== JSON.stringify(expected)) {
+    throw new Error(
+      `Replacement journal ${journalPath} names ${JSON.stringify(recorded)}, not the expected ${JSON.stringify(expected)};`
+      + " nothing was changed. It is stale or was copied from elsewhere: inspect it and remove it by hand.",
+    );
+  }
+  remove(`${journalPath}.tmp`);
   const entries = entriesOf(journal);
+  if (journal.phase === "committed") {
+    runAll(finishSteps(journalPath, entries));
+    return "committed";
+  }
   if (journal.phase === "promoted") {
     let valid = false;
     if (entries.every((entry) => present(entry.target) && !present(entry.candidate))) {
@@ -197,9 +214,6 @@ export function recoverReplacement(journalPath, validate) {
       runAll(finishSteps(journalPath, entries));
       return "committed";
     }
-  } else if (journal.phase === "committed") {
-    runAll(finishSteps(journalPath, entries));
-    return "committed";
   }
   runAll(rollbackSteps(journalPath));
   return "rolled-back";

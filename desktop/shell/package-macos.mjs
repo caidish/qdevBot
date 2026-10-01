@@ -464,8 +464,10 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
   // before reading the prepared tree or the previous package.
   const lockedCacheDir = shellCacheDir(options.repoRoot ?? REPO_ROOT, options.cacheDir);
   recoverPreparedCache(lockedCacheDir);
+  const packageTargets = packageOutputPaths(lockedCacheDir, targetPlatform, requestedArch);
   recoverReplacement(
-    packageJournalPath(lockedCacheDir, targetPlatform, requestedArch),
+    packageTargets.journalPath,
+    [packageTargets.outputDirectory, packageTargets.manifestPath],
     () => validatePackagedOutput(lockedCacheDir, targetPlatform, requestedArch),
   );
   const authenticodeEnvironment = options.authenticodeEnvironment ?? process.env;

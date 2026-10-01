@@ -319,7 +319,7 @@ export function validatePreparedCache(cacheDir) {
  * touches the cache calls this right after taking the cache lock.
  */
 export function recoverPreparedCache(cacheDir) {
-  return recoverReplacement(preparedCacheJournalPath(cacheDir), () => validatePreparedCache(cacheDir));
+  return recoverReplacement(preparedCacheJournalPath(cacheDir), [cacheDir], () => validatePreparedCache(cacheDir));
 }
 
 async function prepareUnlocked() {

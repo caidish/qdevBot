@@ -404,6 +404,36 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(readdirSync(root).filter((name) => name.startsWith(".cache.") || name.startsWith("cache."))).toEqual([]);
   });
 
+  it("refuses a replacement journal copied from another cache without touching either cache", () => {
+    writePin(sha256(tarballPath));
+    expect(runPrepare().code).toBe(0);
+    const otherCache = join(root, "other-cache");
+    expect(runPrepare({ QDEVBOT_SHELL_CACHE: otherCache }).code).toBe(0);
+    const other = treeSnapshot(otherCache);
+    // An interrupted replacement of this cache: the usable cache is parked in its backup.
+    const replacement = beginReplacement(preparedCacheJournalPath(cacheDir), [cacheDir]);
+    mkdirSync(replacement.entries[0].candidate);
+    replacement.commitSteps(() => {})[0].run();
+    const parked = treeSnapshot(replacement.entries[0].backup);
+    // Its journal is copied next to the other cache.
+    cpSync(preparedCacheJournalPath(cacheDir), preparedCacheJournalPath(otherCache));
+
+    const refused = runPrepare({ QDEVBOT_SHELL_CACHE: otherCache });
+
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toMatch(/not the expected.*nothing was changed/);
+    expect(existsSync(cacheDir), "the other cache's run must not restore this cache").toBe(false);
+    expect(treeSnapshot(replacement.entries[0].backup)).toEqual(parked);
+    expect(treeSnapshot(otherCache)).toEqual(other);
+    expect(existsSync(preparedCacheJournalPath(otherCache))).toBe(true);
+
+    // This cache's own next run restores it.
+    rmSync(preparedCacheJournalPath(otherCache));
+    const recovered = runPrepare();
+    expect(recovered.code, recovered.output).toBe(0);
+    expect(recovered.output).toContain("up to date");
+  });
+
   it("rolls a promoted cache back when it no longer matches its stamp", () => {
     writePin(sha256(tarballPath));
     expect(runPrepare().code).toBe(0);
