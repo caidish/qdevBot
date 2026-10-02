@@ -32,8 +32,10 @@ const CODE_OSS_NATIVE_MODULES = [
   // Packaging keeps only build/Release/*.node (build/.moduleignore drops
   // prebuilds/**), so this is compiled even though the tarball has prebuilds.
   { name: "@parcel/watcher", binaries: { win32: ["build/Release/watcher.node"], darwin: ["build/Release/watcher.node"] } },
-  // src/vs/base/node/id.ts:120, every platform
-  { name: "@vscode/deviceid", binaries: { win32: ["build/Release/windows.node"], darwin: ["build/Release/windows.node"] } },
+  // src/vs/base/node/id.ts:120 imports it on every platform, but its binding.gyp
+  // has sources only for Windows and dist/storage.js uses the registry binary
+  // only on win32 (a file under $HOME elsewhere): macOS needs the JS, no binary.
+  { name: "@vscode/deviceid", binaries: { win32: ["build/Release/windows.node"], darwin: [] } },
   // src/vs/code/electron-main/main.ts:201, NativePolicyService only on Windows
   { name: "@vscode/policy-watcher", binaries: { win32: ["build/Release/vscode-policy-watcher.node"] } },
   { name: "@vscode/spdlog", binaries: { win32: ["build/Release/spdlog.node"], darwin: ["build/Release/spdlog.node"] } },

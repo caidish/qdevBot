@@ -602,7 +602,6 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
   ];
   const MACOS_BINARIES = [
     "@parcel/watcher/build/Release/watcher.node",
-    "@vscode/deviceid/build/Release/windows.node",
     "@vscode/spdlog/build/Release/spdlog.node",
     "@vscode/sqlite3/build/Release/vscode-sqlite3.node",
     "kerberos/build/Release/kerberos.node",
@@ -709,6 +708,22 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
     }
   });
 
+  it("requires @vscode/deviceid's JavaScript on macOS but neither builds nor requires its Windows-only binary there", () => {
+    expect(codeOssNativeModules("darwin")).toContain("@vscode/deviceid");
+    expect(codeOssNativeBinaries("darwin").some((binary) => binary.startsWith("@vscode/deviceid/"))).toBe(false);
+    expect(__nativeRuntime.nativeModulesToBuild("darwin")).not.toContain("@vscode/deviceid");
+    expect(__nativeRuntime.nativeModulesToBuild("win32")).toContain("@vscode/deviceid");
+    const { tree } = installedTree();
+    compileDeclared(tree, "darwin");
+    compile(tree, "node_modules/unlisted-native");
+    compile(tree, "node_modules/host/node_modules/nested-native");
+    // No binary under @vscode/deviceid at all, as on a Mac.
+    const inventory = inventoryNativeModules(tree, { platform: "darwin" });
+    expect(inventory.binaries.some((binary) => binary.includes("@vscode/deviceid"))).toBe(false);
+    // It is still a runtime package there: absent JS fails closed.
+    rmSync(join(tree, "node_modules", "@vscode", "deviceid"), { recursive: true, force: true });
+    expect(inventoryError(tree, "darwin")).toContain("node_modules/@vscode/deviceid (not installed)");
+  });
   it("reports a required native package that was never installed", () => {
     const { tree } = installedTree();
     rmSync(join(tree, "node_modules", "kerberos"), { recursive: true, force: true });
