@@ -3,7 +3,6 @@ import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll } from "vitest";
 
 export type WindowsProcessRow = {
   pid: number;
@@ -110,13 +109,16 @@ function environmentReader(): string {
   return executable;
 }
 
-afterAll(() => {
+export function disposeWindowsEnvironmentReader(): void {
   if (compiledEnvironmentReaderDirectory) {
     rmSync(compiledEnvironmentReaderDirectory, { recursive: true, force: true });
     compiledEnvironmentReaderDirectory = null;
     compiledEnvironmentReader = null;
   }
-});
+}
+
+// Playwright/standalone consumers may retain the compiler cache for their worker.
+process.once("exit", disposeWindowsEnvironmentReader);
 
 export function windowsShellExecute(target: string): void {
   runWindowsPowerShell([

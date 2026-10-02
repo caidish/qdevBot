@@ -10,6 +10,7 @@ import { sha256File } from "../../desktop/shell/integrity.mjs";
 import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
 import { __testUtils as __packagerTestUtils, buildCodeOssTasks } from "../../desktop/shell/package-macos.mjs";
 import {
+  disposeWindowsEnvironmentReader,
   windowsAccessibilitySnapshot,
   windowsCurrentUserSid,
   windowsFrameworkAssemblyPath,
@@ -49,6 +50,7 @@ function compile(source: string, references: string[]): string {
 }
 
 afterEach(() => {
+  disposeWindowsEnvironmentReader();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
