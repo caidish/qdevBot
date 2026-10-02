@@ -1,14 +1,20 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DesktopProjectStore } from "../../src/desktop/project-store.js";
 import { DesktopRecentProjects } from "../../src/desktop/recent-projects.js";
 import { expectPrivateMode } from "./posix-support.js";
 
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
 describe("DesktopRecentProjects", () => {
   it("tracks recency, availability, and owner-only persistence", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-recent-"));
+    roots.push(root);
     const projectPath = join(root, "project");
     const project = DesktopProjectStore.create(projectPath, "Project").getProject();
     const recent = new DesktopRecentProjects(join(root, "state", "recent.json"));
@@ -22,6 +28,7 @@ describe("DesktopRecentProjects", () => {
 
   it("pins, archives, soft-deletes, and restores without deleting Project files", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-recent-manage-"));
+    roots.push(root);
     const project = DesktopProjectStore.create(join(root, "project"), "Managed Project").getProject();
     const recent = new DesktopRecentProjects(join(root, "state", "recent.json"));
     recent.record(project);
