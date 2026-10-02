@@ -11,7 +11,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { sha256Entries, sha256File, sha256Text, sha256Tree, shellCacheDir, treeEntries } from "./integrity.mjs";
 import { excludeAdapterDependency, stageAdapterDeps } from "./stage-adapter.mjs";
 import { withDesktopBuildLock } from "./build-lock.mjs";
+import { rename } from "./directory-transaction.mjs";
 import { recoverPreparedCache } from "./prepare.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -222,20 +222,32 @@ function installUnlocked(options, resolved) {
     writeFileSync(join(staging, "INSTALL-MANIFEST.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     verifyInstalledExtension(staging, sourceInputs);
 
+    // Windows refuses a directory rename while a scanner or the indexer briefly
+    // holds a freshly written file inside it; the shared helper retries that.
     if (existsSync(target)) {
-      renameSync(target, backup);
+      rename(target, backup);
       movedOldTarget = true;
     }
-    renameSync(staging, target);
-    rmSync(backup, { recursive: true, force: true });
+    rename(staging, target);
     console.log(`[install-extension] installed ${manifest.files.length} files into ${target}`);
     return { target, files: manifest.files.length, manifest };
   } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
-    if (movedOldTarget && !existsSync(target) && existsSync(backup)) renameSync(backup, target);
+    removeLeftover(staging);
+    if (movedOldTarget && !existsSync(target) && existsSync(backup)) rename(backup, target);
     throw error;
   } finally {
-    rmSync(backup, { recursive: true, force: true });
+    // The previous install goes only once a target is in place; a backup left
+    // by a failed restore is cleared by the next install, which rebuilds.
+    if (existsSync(target)) removeLeftover(backup);
+  }
+}
+
+/** Cleanup that must neither fail a finished install nor mask the error being thrown. */
+function removeLeftover(path) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) {
+    console.warn(`[install-extension] cleanup deferred to the next install: ${path} (${error?.code ?? error?.message})`);
   }
 }
 

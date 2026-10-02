@@ -222,6 +222,52 @@ describe("SHELL: atomic built-in extension staging", () => {
     expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).not.toThrow();
   });
 
+  it.each([
+    ["briefly", 3],
+    ["persistently", Number.POSITIVE_INFINITY],
+  ])("swaps a freshly staged install whose directory is %s held (EPERM), or keeps the previous install", (_label, holds) => {
+    const item = fixture();
+    const first = install(item.options);
+    const before = sha256Tree(first.target);
+    writeFileSync(join(item.extensionSrc, "dist", "extension.js"), "export const build = 'held';\n");
+    const realRename = fs.renameSync;
+    let refusals = 0;
+    vi.spyOn(fs, "renameSync").mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
+      // A scanner or the indexer holds a file just written inside the staging directory.
+      if (String(to) === first.target && String(from).includes(".qdevbot-desktop.staging-") && refusals < holds) {
+        refusals += 1;
+        throw Object.assign(new Error(`EPERM: simulated scanner hold, rename '${String(from)}'`), { code: "EPERM" });
+      }
+      return realRename(from, to);
+    });
+    syncBuiltinESMExports();
+    let failure: unknown = null;
+    try {
+      install(item.options);
+    } catch (error) {
+      failure = error;
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+    }
+
+    // The previous install is never lost, and nothing transient is left behind.
+    const leftovers = fs.readdirSync(join(item.tree, "extensions")).filter((name) => name.startsWith(".qdevbot-desktop."));
+    expect(leftovers).toEqual([]);
+    if (process.platform === "win32" && Number.isFinite(holds)) {
+      // Windows: a transient hold is retried by the shared rename helper.
+      expect(failure).toBeNull();
+      expect(refusals).toBe(holds);
+      expect(readFileSync(join(first.target, "dist", "extension.js"), "utf8")).toContain("held");
+      expect(() => verifyInstalledExtension(first.target, computeInstallSourceInputs(item.options))).not.toThrow();
+    } else {
+      // A hold that outlasts the bounded retries (or any EPERM off Windows) fails
+      // the install and restores the previous one byte for byte.
+      expect(String((failure as Error)?.message)).toMatch(/EPERM/);
+      expect(sha256Tree(first.target)).toBe(before);
+    }
+  });
+
   it("preserves the last valid install when a new source contains a forbidden symlink", () => {
     const item = fixture();
     const first = install(item.options);
