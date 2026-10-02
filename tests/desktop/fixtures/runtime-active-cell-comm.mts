@@ -41,6 +41,10 @@ function wireSnapshot(snapshot: RuntimeActiveCellSnapshot): Record<string, unkno
  * (fork cdccd7c and 2.5.0; 2.4.3 had no pin). The real extension therefore
  * opens a new Comm for a different notebook, and the kernel replaces the
  * previous Comm of that kernel. This helper does the same.
+ *
+ * Since 2.5.0 the kernel also drops a `mcp:toolbar_control` Comm that has been
+ * silent for 20 s, and the real toolbar sends a heartbeat every 5 s. Without
+ * the heartbeat this stand-in page would lose its attestation mid-test.
  */
 export class RuntimeActiveCellComm {
   private readonly socket: WebSocket;
@@ -52,6 +56,7 @@ export class RuntimeActiveCellComm {
   private snapshot: RuntimeActiveCellSnapshot;
   private messageOrdinal = 0;
   private activeCellOpen = false;
+  private heartbeat: ReturnType<typeof setInterval> | null = null;
 
   private constructor(socket: WebSocket, snapshot: RuntimeActiveCellSnapshot) {
     this.socket = socket;
@@ -89,6 +94,12 @@ export class RuntimeActiveCellComm {
       target_name: "mcp:toolbar_control",
       data: { kernel_id: kernelId },
     });
+    comm.heartbeat = setInterval(() => {
+      if (comm.socket.readyState === WebSocket.OPEN) {
+        comm.send("comm_msg", { comm_id: comm.toolbarCommId, data: { type: "heartbeat" } });
+      }
+    }, 5_000);
+    comm.heartbeat.unref();
     return comm;
   }
 
@@ -128,6 +139,8 @@ export class RuntimeActiveCellComm {
   }
 
   close(): void {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
     if (this.socket.readyState === WebSocket.OPEN) {
       if (this.activeCellOpen) this.send("comm_close", { comm_id: this.activeCellCommId, data: {} });
       this.send("comm_close", { comm_id: this.toolbarCommId, data: {} });
