@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import type { ModelConfig, ProviderConfig } from "../config.js";
+import { resolveProviderApiKey, type ModelConfig, type ProviderConfig } from "../config.js";
 import { qdevbotHome } from "../qdevbot-home.js";
 import { applyPrivateMode, fsyncFile, renameReplaceSync } from "./platform-filesystem.js";
 
@@ -131,7 +131,7 @@ export class DesktopConfigService {
       configuredProviders: Object.entries(config.providers).map(([provider, value]) => ({
         provider,
         baseUrl: value.baseUrl || undefined,
-        hasCredential: value.apiKey.length > 0,
+        hasCredential: Boolean(resolveProviderApiKey(provider, value)),
       })),
       defaultModel: config.defaultModel,
       thinkingLevel: config.thinkingLevel,
@@ -155,7 +155,8 @@ export class DesktopConfigService {
       const config = this.load();
       const previous = config.providers[provider];
       const apiKey = input.apiKey.trim() || previous?.apiKey || "";
-      if (!apiKey) throw new Error("API key is required for a new provider.");
+      const preserveEnvironment = !input.apiKey.trim() && previous?.apiKeyEnv !== undefined;
+      if (!preserveEnvironment && !apiKey) throw new Error("API key is required for a new provider.");
       const next = previous
         ? {
             ...previous,
@@ -166,6 +167,12 @@ export class DesktopConfigService {
               : [...previous.models, defaultProvider(provider, baseUrl, apiKey, modelId).models[0]],
           }
         : defaultProvider(provider, baseUrl, apiKey, modelId);
+      if (preserveEnvironment) {
+        delete next.apiKey;
+        resolveProviderApiKey(provider, next);
+      } else {
+        delete next.apiKeyEnv;
+      }
       config.providers[provider] = next;
       config.defaultModel = `${provider}/${modelId}`;
       if (input.thinkingLevel) config.thinkingLevel = input.thinkingLevel;
@@ -197,6 +204,7 @@ export class DesktopConfigService {
     const configured = config.providers[provider];
     if (!configured) throw new Error(`Provider is not configured: ${provider}.`);
     const url = verifiedModelsUrl(provider, configured.baseUrl);
+    const apiKey = resolveProviderApiKey(provider, configured);
     const modelId = modelIdFromReference(provider, config.defaultModel);
     const startedAt = Date.now();
     let response: Response;
@@ -204,9 +212,9 @@ export class DesktopConfigService {
       response = await this.fetchImpl(url, {
         method: "GET",
         headers: providerApi(provider) === "openai-completions"
-          ? { Authorization: `Bearer ${configured.apiKey}`, Accept: "application/json" }
+          ? { Authorization: `Bearer ${apiKey}`, Accept: "application/json" }
           : {
-              "x-api-key": configured.apiKey,
+              "x-api-key": apiKey ?? "",
               "anthropic-version": "2023-06-01",
               Accept: "application/json",
             },
@@ -316,7 +324,8 @@ export class DesktopConfigService {
       if (
         !provider
         || typeof provider !== "object"
-        || typeof provider.apiKey !== "string"
+        || (provider.apiKey !== undefined && typeof provider.apiKey !== "string")
+        || (provider.apiKeyEnv !== undefined && typeof provider.apiKeyEnv !== "string")
         || typeof provider.baseUrl !== "string"
         || typeof provider.api !== "string"
         || !Array.isArray(provider.models)

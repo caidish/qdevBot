@@ -138,7 +138,9 @@ export type { CompactionConfig, ToolResultPruningConfig };
 
 export interface ProviderConfig {
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string;
+  /** Name of an environment variable; resolved at use, never saved as a key. */
+  apiKeyEnv?: string;
   api: string;
   /**
    * Optional custom HTTP headers sent with every request to this provider.
@@ -155,6 +157,25 @@ export interface ProviderConfig {
     contextWindow: number;
     maxTokens: number;
   }>;
+}
+
+export function resolveProviderApiKey(
+  providerName: string,
+  config: Pick<ProviderConfig, "apiKey" | "apiKeyEnv">,
+  environment: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (config.apiKeyEnv !== undefined && config.apiKey !== undefined) {
+    throw new Error(`Provider ${providerName} must configure apiKeyEnv or apiKey, not both.`);
+  }
+  if (config.apiKeyEnv !== undefined) {
+    if (typeof config.apiKeyEnv !== "string" || !/^[A-Z_][A-Z0-9_]{0,127}$/.test(config.apiKeyEnv)) {
+      throw new Error(`Provider ${providerName} has an invalid apiKeyEnv name.`);
+    }
+    const value = environment[config.apiKeyEnv];
+    if (!value) throw new Error(`Provider ${providerName} requires environment variable ${config.apiKeyEnv}.`);
+    return value;
+  }
+  return config.apiKey || undefined;
 }
 
 export interface MCPServerConfig {

@@ -56,7 +56,7 @@ import { createToolResultPruner, buildCompactInstructions, extractStateFiles, cr
 import { createPlanningSystem } from "./planning/index.js";
 import type { TodoManager } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
-import { resolveSubagentConfig } from "./config.js";
+import { resolveSubagentConfig, resolveProviderApiKey } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { registerConfiguredProviders, resolveModelFromConfig } from "./model-resolver.js";
 import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
@@ -305,7 +305,8 @@ export async function createQdevBotSession(
     if (modelResolution === "exact") {
       throw new Error(`Exact model provider ${model.provider} has no configured credential; cross-provider credential fallback is disabled.`);
     }
-    const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
+    const firstKey = Object.entries(config.models.providers)
+      .map(([name, configured]) => resolveProviderApiKey(name, configured)).find(Boolean);
     if (firstKey) {
       await modelRuntime.setRuntimeApiKey(model.provider, firstKey);
     }
@@ -372,10 +373,12 @@ export async function createQdevBotSession(
   const configApiKeyResolver = async (_prov: string): Promise<string | undefined> => {
     // Exact provider name match
     const exact = config.models.providers[_prov];
-    if (exact?.apiKey) return exact.apiKey;
+    const exactKey = exact ? resolveProviderApiKey(_prov, exact) : undefined;
+    if (exactKey) return exactKey;
     // Fallback: return first available API key from any configured provider
-    for (const pc of Object.values(config.models.providers)) {
-      if (pc.apiKey) return pc.apiKey;
+    for (const [name, pc] of Object.entries(config.models.providers)) {
+      const apiKey = resolveProviderApiKey(name, pc);
+      if (apiKey) return apiKey;
     }
     return undefined;
   };

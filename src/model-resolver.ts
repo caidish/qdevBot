@@ -5,7 +5,7 @@
  */
 
 import type { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { QdevBotConfig } from "./config.js";
+import { resolveProviderApiKey, type QdevBotConfig } from "./config.js";
 
 /**
  * Add configured providers without shadowing the maintained built-in catalog.
@@ -18,17 +18,18 @@ export async function registerConfiguredProviders(
   providers: QdevBotConfig["models"]["providers"],
 ): Promise<void> {
   for (const [providerName, providerConfig] of Object.entries(providers)) {
+    const apiKey = resolveProviderApiKey(providerName, providerConfig);
     const usesBuiltInCatalog = !providerConfig.baseUrl.trim()
       && providerConfig.models.every((model) => registry.find(providerName, model.id) !== undefined);
     if (!usesBuiltInCatalog) {
       registry.registerProvider(providerName, {
         baseUrl: providerConfig.baseUrl,
-        apiKey: providerConfig.apiKey,
+        apiKey,
         api: providerConfig.api as "anthropic-messages",
         models: providerConfig.models,
       });
     }
-    if (providerConfig.apiKey) await runtime.setRuntimeApiKey(providerName, providerConfig.apiKey);
+    if (apiKey) await runtime.setRuntimeApiKey(providerName, apiKey);
   }
 }
 
