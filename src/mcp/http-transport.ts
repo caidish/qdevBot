@@ -39,9 +39,9 @@ export function parseSSEResponse(text: string): JSONRPCResponse {
  * request carrying that session id with HTTP 404, and the client starts a new
  * session. InstrMCP does this after a restart from the control notebook
  * (`%mcp_restart`, the toolbar Restart, stop then `%mcp_start`): the new server
- * keeps the port but has no sessions. mcp 1.29.0 returns this 404 ("Session
- * not found") from its session lookup, before the request body is parsed or
- * dispatched, so the request was not processed.
+ * keeps the port but has no sessions. mcp 1.29.0 and 2.2.0 return this 404
+ * ("Session not found") from their session lookup, before the request body is
+ * parsed or dispatched, so the request was not processed.
  */
 export class McpSessionNotFoundError extends Error {
   constructor(readonly url: string, detail: string) {

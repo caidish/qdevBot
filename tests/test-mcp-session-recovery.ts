@@ -6,7 +6,7 @@
  * The replacement server keeps the port but has no record of qdevBot's
  * session, so it answers every request that carries the old session id with
  * HTTP 404 and the JSON-RPC error "Session not found", before the request is
- * dispatched (mcp 1.29.0 StreamableHTTPSessionManager). The fake server below
+ * dispatched (StreamableHTTPSessionManager in mcp 1.29.0 and 2.2.0). The fake server below
  * reproduces exactly that, and counts how often a side-effecting tool ran.
  */
 
@@ -98,7 +98,7 @@ class FakeStreamableHttpServer {
       return;
     }
     if (sessionSent === null || !this.sessions.has(sessionSent)) {
-      // mcp 1.29.0 answers this before the message is parsed or dispatched.
+      // mcp 1.29.0 and 2.2.0 answer this before the message is parsed or dispatched.
       reply(404, { jsonrpc: "2.0", id: "server-error", error: { code: -32600, message: "Session not found" } });
       return;
     }
