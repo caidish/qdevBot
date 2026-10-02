@@ -1,12 +1,16 @@
-import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { readLatestPlanArtifact, readPlanArtifact } from "../src/planning/plan-artifacts.js";
+
+const ownedRoots = new Set<string>();
+function trackedRoot(prefix: string): string { const root = mkdtempSync(join(tmpdir(), prefix)); ownedRoots.add(root); return root; }
+afterEach(() => { for (const root of ownedRoots) rmSync(root, { recursive: true, force: true }); ownedRoots.clear(); });
 
 describe("readLatestPlanArtifact", () => {
   it("returns the newest immutable planner file rather than Todo state", () => {
-    const workspace = mkdtempSync(join(tmpdir(), "qdevbot-plan-artifact-"));
+    const workspace = trackedRoot("qdevbot-plan-artifact-");
     const plans = join(workspace, "plans");
     mkdirSync(plans);
     writeFileSync(join(plans, "2026-08-04-gate-sweep-v1.md"), "- [x] Inspect Station\n- [>] Sweep gate\n- [ ] Fit trace\n");
@@ -23,8 +27,8 @@ describe("readLatestPlanArtifact", () => {
   });
 
   it("does not follow a plans-directory symlink", () => {
-    const workspace = mkdtempSync(join(tmpdir(), "qdevbot-plan-artifact-"));
-    const outside = mkdtempSync(join(tmpdir(), "qdevbot-plan-outside-"));
+    const workspace = trackedRoot("qdevbot-plan-artifact-");
+    const outside = trackedRoot("qdevbot-plan-outside-");
     writeFileSync(join(outside, "2026-08-04-secret-v1.md"), "- [ ] must not appear\n");
     symlinkSync(outside, join(workspace, "plans"));
 
@@ -32,9 +36,9 @@ describe("readLatestPlanArtifact", () => {
   });
 
   it("reads only the exact regular single-link artifact beneath the canonical plans directory", () => {
-    const workspace = mkdtempSync(join(tmpdir(), "qdevbot-plan-artifact-"));
+    const workspace = trackedRoot("qdevbot-plan-artifact-");
     const plans = join(workspace, "plans");
-    const outside = mkdtempSync(join(tmpdir(), "qdevbot-plan-outside-"));
+    const outside = trackedRoot("qdevbot-plan-outside-");
     mkdirSync(plans);
     const exact = join(plans, "2026-08-04-exact-v2.md");
     const outsideFile = join(outside, "2026-08-04-outside-v1.md");
