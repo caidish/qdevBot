@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -7,6 +7,7 @@ import { TodoManager } from "../../src/planning/manager.js";
 
 describe("planning/compaction", () => {
   let workspaceDir: string;
+  afterEach(() => rmSync(workspaceDir, { recursive: true, force: true }));
 
   beforeEach(() => {
     workspaceDir = mkdtempSync(join(tmpdir(), "planning-compaction-"));
