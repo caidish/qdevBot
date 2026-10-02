@@ -69,7 +69,7 @@ jobs:
           npm ci
           npx playwright install chromium
           $instrmcpRevision = (Get-Content -Raw desktop/runtime/managed-runtime.win32-x64.lock.json | ConvertFrom-Json).sources.instrmcp.revision
-          python -m pip install --disable-pip-version-check -c desktop/runtime/managed-runtime.constraints.txt "instrmcp @ git+https://github.com/AndrewWayne/instrMCP.git@$instrmcpRevision" jupyterlab==4.6.2 qcodes==0.56.0 qmeasure==1.2.7 ruamel-yaml==0.19.1
+          python -m pip install --disable-pip-version-check -c desktop/runtime/managed-runtime.constraints.txt "instrmcp @ git+https://github.com/caidish/instrMCP.git@$instrmcpRevision" jupyterlab==4.6.2 qcodes==0.56.0 qmeasure==1.2.7 ruamel-yaml==0.19.1
           python -m pip check
           $python = (python -c "import sys; print(sys.executable)").Trim()
           "QDEVBOT_TEST_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

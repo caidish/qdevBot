@@ -267,7 +267,7 @@ Step "Install or reuse Python/QCoDeS environment" {
   $runtimeLock = Get-Content -LiteralPath (Join-Path $RepoRoot "desktop\runtime\managed-runtime.win32-x64.lock.json") -Raw | ConvertFrom-Json
   $instrmcpRevision = $runtimeLock.sources.instrmcp.revision
   if ($instrmcpRevision -notmatch '^[a-f0-9]{40}$') { throw "Managed runtime instrMCP revision is invalid: $instrmcpRevision" }
-  $instrmcpRequirement = "instrmcp @ git+https://github.com/AndrewWayne/instrMCP.git@$instrmcpRevision"
+  $instrmcpRequirement = "instrmcp @ git+https://github.com/caidish/instrMCP.git@$instrmcpRevision"
   $packages = "$instrmcpRequirement`njupyterlab==4.6.2`nqcodes==0.56.0`nqmeasure==1.2.7`nruamel-yaml==0.19.1`n"
   $key = HashText ((HashFile $constraints) + "`n" + $packages)
   $marker = Join-Path $CacheRoot "markers\l3-python.sha256"
