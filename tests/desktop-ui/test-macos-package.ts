@@ -256,15 +256,31 @@ function transientEntries(cacheDir: string): string[] {
   return readdirSync(cacheDir).filter((name) => name.startsWith(".VSCode-") || name.startsWith(".PACKAGE-") || name.includes(".refresh-"));
 }
 
-/** Make the next rename onto `destination` fail, or let it land and then tear the promoted App. */
-function interceptRenameOnto(destination: string, effect: "fail" | "tear"): () => boolean {
-  const realRename = fs.renameSync;
+/**
+ * Make the next rename onto `destination` fail, or let it land and then tear the promoted App.
+ * `refuseFirstAttempt` makes the first real rename onto it fail with EPERM, as a scanner holding a
+ * handle does on Windows; the product retries that rename by design.
+ */
+function interceptRenameOnto(destination: string, effect: "fail" | "tear", refuseFirstAttempt = false): () => boolean {
+  const nativeRename = fs.renameSync;
+  let refusals = refuseFirstAttempt ? 1 : 0;
+  const realRename = (from: fs.PathLike, to: fs.PathLike): void => {
+    if (refusals > 0 && resolve(String(to)) === resolve(destination)) {
+      refusals -= 1;
+      throw Object.assign(new Error(`simulated scanner refusal onto ${String(to)}`), { code: "EPERM" });
+    }
+    nativeRename(from, to);
+  };
   let fired = false;
   vi.spyOn(fs, "renameSync").mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
     if (!fired && resolve(String(to)) === resolve(destination)) {
-      fired = true;
-      if (effect === "fail") throw Object.assign(new Error(`simulated rename failure onto ${String(to)}`), { code: "EIO" });
+      if (effect === "fail") {
+        fired = true;
+        throw Object.assign(new Error(`simulated rename failure onto ${String(to)}`), { code: "EIO" });
+      }
+      // Only a rename that landed counts: a refused attempt is retried and must tear too.
       realRename(from, to);
+      fired = true;
       writeFileSync(join(String(to), "QDevBot Desktop.app", "torn.txt"), "torn\n");
       return;
     }
@@ -306,6 +322,13 @@ describe("SHELL: macOS package output is replaced as one transaction with its ma
         options: {},
         fired: interceptRenameOnto(join(item.cacheDir, "VSCode-darwin-arm64"), "tear"),
       })],
+      // Only Windows retries a refused rename (directory-transaction.mjs).
+      ...(process.platform === "win32" ? [
+        ["a scanner refuses the first App promotion attempt and the promoted App then no longer matches its new manifest", (item) => ({
+          options: {},
+          fired: interceptRenameOnto(join(item.cacheDir, "VSCode-darwin-arm64"), "tear", true),
+        })],
+      ] : []),
     ];
     for (const [label, inject] of failures) {
       it(`${mode}: keeps the previous App and manifest byte for byte when ${label}`, () => {
