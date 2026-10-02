@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createRunTempRoot, runTeardownChecks } from "./support/temp-guard.js";
+import { createRunTempRoot, runTeardownChecks, staleRunRoots } from "./support/temp-guard.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -67,4 +67,14 @@ it("aggregates temp and filesystem teardown failures", () => {
     expect(error).toBeInstanceOf(AggregateError);
     expect((error as AggregateError).errors.map(String).join("\n")).toMatch(/leak\.txt[\s\S]*filesystem change/);
   }
+});
+
+it("identifies a fabricated stale root without deleting it", () => {
+  const parent = mkdtempSync(join(tmpdir(), "qdevbot-stale-root-test-"));
+  roots.push(parent);
+  const stale = join(parent, "qdevbot-vitest-stale");
+  mkdirSync(stale);
+  writeFileSync(join(stale, ".qdevbot-vitest-run.json"), JSON.stringify({ pid: 2_147_483_647, startedAt: "2026-10-02T00:00:00.000Z" }));
+  expect(staleRunRoots(parent)).toEqual([stale]);
+  expect(existsSync(stale)).toBe(true);
 });

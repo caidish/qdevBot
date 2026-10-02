@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestProject } from "vitest/node";
@@ -9,6 +9,33 @@ const TEMP_KEYS = ["TEMP", "TMP", "TMPDIR", "QDEVBOT_TEST_TEMP_ROOT", "QDEVBOT_T
 // Node may populate this cache on child-process exit, outside test lifecycle hooks.
 // No test artifacts outside the framework-owned homes are exempt from the guard.
 const TOOL_CACHES = new Set(["node-compile-cache"]);
+const RUN_MARKER = ".qdevbot-vitest-run.json";
+
+type RunMarker = { pid: number; startedAt: string };
+
+function processExists(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+export function staleRunRoots(parent = tmpdir()): string[] {
+  return readdirSync(parent, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && entry.name.startsWith("qdevbot-vitest-"))
+    .map(entry => join(parent, entry.name))
+    .filter(root => {
+      try {
+        const marker = JSON.parse(readFileSync(join(root, RUN_MARKER), "utf8")) as RunMarker;
+        return !processExists(marker.pid);
+      } catch {
+        return false;
+      }
+    });
+}
 export function runTeardownChecks(dispose: () => void, verifyFilesystem: () => void): void {
   const failures: unknown[] = [];
   try { dispose(); } catch (error) { failures.push(error); }
@@ -33,10 +60,12 @@ function possibleHolders(root: string): string {
 
 export function createRunTempRoot(parent = tmpdir()): { root: string; dispose: () => void } {
   const root = mkdtempSync(join(parent, "qdevbot-vitest-"));
+  writeFileSync(join(root, RUN_MARKER), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + "\n", "utf8");
   return { root, dispose: () => {
     const problems: string[] = [];
     try {
       for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (entry.name === RUN_MARKER) continue;
         if (entry.isDirectory() && TOOL_CACHES.has(entry.name)) continue;
         for (const path of snapshotState(join(root, entry.name)).keys()) {
           problems.push(path === "." ? entry.name : `${entry.name}/${path}`);
@@ -56,6 +85,9 @@ export function createRunTempRoot(parent = tmpdir()): { root: string; dispose: (
 }
 
 export default function setup(project: TestProject): () => void {
+  for (const root of staleRunRoots()) {
+    console.warn(`[test temp guard] stale run root from a hard-killed process: ${root} (remove it manually after confirming it is not in use)`);
+  }
   const verifyFilesystem = setupFilesystemGuard();
   const owned = createRunTempRoot();
   const homes = join(owned.root, "test-homes");
