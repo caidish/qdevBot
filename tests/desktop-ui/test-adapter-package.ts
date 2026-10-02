@@ -6,7 +6,8 @@
  * with a missing dependency must fail closed.
  */
 
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -69,12 +70,27 @@ describe("PKG: isolated packaged adapter", () => {
 
   it("PKG-2 fails closed when a production dependency is missing", async () => {
     const bundle = prepareBundle();
-    // Sabotage: remove a real dependency the adapter imports.
-    rmSync(join(bundle, "adapter", "node_modules", "typebox"), { recursive: true, force: true });
+    const dependency = join(bundle, "adapter", "node_modules", "typebox");
+    const resolveFromAdapter = () => createRequire(join(bundle, "adapter", "resolve-probe.cjs")).resolve("typebox");
+    expect(resolveFromAdapter().startsWith(dependency), "the bundle must supply typebox itself").toBe(true);
+    // Sabotage: remove the code of a real dependency the adapter imports. Its
+    // package.json stays, because Node stops at a matching package directory;
+    // with the whole directory gone, Node walks up the ancestors of the
+    // temporary bundle and silently loads any node_modules/typebox it finds
+    // there (a checkout's own node_modules when the temporary directory sits
+    // inside it), which is not the packaged situation this test stands for.
+    for (const entry of readdirSync(dependency)) {
+      if (entry !== "package.json") rmSync(join(dependency, entry), { recursive: true, force: true });
+    }
+    expect(resolveFromAdapter, "the sabotage must leave typebox unresolvable from the bundle").toThrow(/Cannot find module/);
 
     const bridge = bridgeFor(join(bundle, "adapter", "cli.js"), bundle);
-    await expect(bridge.start()).rejects.toThrow();
-    await bridge.dispose();
-    rmSync(bundle, { recursive: true, force: true });
+    try {
+      await expect(bridge.start()).rejects.toThrow();
+    } finally {
+      // Also when the assertion fails: a child that did start must not outlive the test.
+      await bridge.dispose();
+      rmSync(bundle, { recursive: true, force: true });
+    }
   }, 300_000);
 });
