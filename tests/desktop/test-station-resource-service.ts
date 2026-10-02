@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { rmSync } from "node:fs";
 import { DesktopStationResourceService, type DesktopResourceDiscoveryPart } from "../../src/desktop/station-resource-service.js";
 
 function part(
@@ -29,6 +30,7 @@ function makeService(input?: {
   identity?: (address: string) => string;
 }) {
   const root = mkdtempSync(join(tmpdir(), "qdevbot-resource-service-"));
+  ownedRoots.add(root);
   const ledgerPath = join(root, "operations.jsonl");
   const identity = vi.fn(input?.identity ?? (() => "QDEV,SAFE-SIM,1,1.0\n"));
   const visaDiscovery = vi.fn(() => input?.visa ?? part([visa()]));
@@ -44,6 +46,12 @@ function makeService(input?: {
   });
   return { service, ledgerPath, identity, visaDiscovery, serialDiscovery, usbDiscovery };
 }
+
+const ownedRoots = new Set<string>();
+afterEach(() => {
+  for (const root of ownedRoots) rmSync(root, { recursive: true, force: true });
+  ownedRoots.clear();
+});
 
 function readLedger(path: string) {
   try {
