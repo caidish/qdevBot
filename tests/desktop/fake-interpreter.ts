@@ -216,8 +216,12 @@ static class QdevbotFakeInterpreter {
   }
 
   static int Main(string[] arguments) {
-    // A killed shim cannot run finally. Its test still owns and removes this directory.
-    string argumentFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "qdevbot-fake-argv-" + Guid.NewGuid().ToString("N") + ".json");
+    // Keep the handoff outside the fake Python environment. The owning test's
+    // temp root contains both the environment directory and this sibling.
+    string environmentDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+    string argumentDirectory = Path.Combine(Path.GetDirectoryName(environmentDirectory), Path.GetFileName(environmentDirectory) + ".argv");
+    Directory.CreateDirectory(argumentDirectory);
+    string argumentFile = Path.Combine(argumentDirectory, "qdevbot-fake-argv-" + Guid.NewGuid().ToString("N") + ".json");
     IntPtr job = IntPtr.Zero;
     IntPtr limitsPointer = IntPtr.Zero;
     PROCESS_INFORMATION child = new PROCESS_INFORMATION();
@@ -268,6 +272,7 @@ static class QdevbotFakeInterpreter {
       if (limitsPointer != IntPtr.Zero) Marshal.FreeHGlobal(limitsPointer);
       if (job != IntPtr.Zero) CloseHandle(job);
       try { File.Delete(argumentFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+      try { Directory.Delete(argumentDirectory); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
   }
 }
