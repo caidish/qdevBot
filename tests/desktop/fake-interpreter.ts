@@ -216,7 +216,8 @@ static class QdevbotFakeInterpreter {
   }
 
   static int Main(string[] arguments) {
-    string argumentFile = Path.Combine(Path.GetTempPath(), "qdevbot-fake-argv-" + Guid.NewGuid().ToString("N") + ".json");
+    // A killed shim cannot run finally. Its test still owns and removes this directory.
+    string argumentFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "qdevbot-fake-argv-" + Guid.NewGuid().ToString("N") + ".json");
     IntPtr job = IntPtr.Zero;
     IntPtr limitsPointer = IntPtr.Zero;
     PROCESS_INFORMATION child = new PROCESS_INFORMATION();
