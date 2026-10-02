@@ -335,6 +335,49 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
   - 实机测试回归 `a23c252`、`5211410`、`878d5da`。起因有三：Windows 线在 L3 之后自行把 instrMCP pin 改成了 fork，fork 要求连接绑定 notebook，旧测试没有按此打开连接；合并时两边的同一条断言被拼成了自相矛盾的一条；读取内核结果文件时存在竞态。
 - 远端 `integration/unified-main` = `878d5da`，没有触发 CI。
 
+## 9d. 交接（2026-10-02 晚，上下文压缩前）：当前状态与下一步
+
+**整合分支**：远端 `integration/unified-main` = `ee664cc`。施工期间不开 PR，推送不触发 CI，已核实 0 次运行。Windows L2 共 557 项，全部通过。
+
+**Windows L3**：
+- 在 `561cf7e` 上以"失败后继续"模式跑完，除 `codeoss-fixture` 外全部通过：integration 656、codeoss-unit 19、实机 runtime 251、自定义安全提供方 1、硬件写入防护 5、Windows 驱动沙箱 2 和 44。
+- `codeoss-fixture` 失败的原因是 8 个原生模块没有编译，已在 `5a3d6f0..ee664cc` 修复，并经过评审。该项还没有重跑。
+- Windows 打包冒烟尚未做。
+- 以上两项都会弹窗，需要项目经理给出时间段。
+
+**instrMCP**（项目经理同时维护上游）：
+- caidish/instrMCP#48 规定：2.5.0 一个版本里同时包含 fork 功能、验收中发现的 3 个问题（A1–A3），以及迁移到 fastmcp 4 / mcp 2（#41）。
+- 新候选版 **RC2 = `84c7ece8c21cf7a7a31769a4f43f725393976940`**，即上游 main 的当前头，来自 PR #49。版本号为 2.5.0，依赖限制为 `fastmcp>=4.0.10,<5`、`mcp>=2.2.0,<3`，上游 CI 10 项全绿，尚未打 tag。
+- 维护者在 #48 请求 qdevBot 做两件事：在 Windows 和 macOS 上跑场景 1–9，以及"重启后会话过期"检查。
+- 验收通过后，维护者会打 `v2.5.0` tag（指向 84c7ece）、发布到 PyPI，并关闭 #41、#46、#48。如果验收不通过，就把失败项发给维护者，在同一个版本号下修。
+- 注意：A3 的心跳机制要求前端扩展和内核包来自同一次构建，升级后必须重新加载 JupyterLab。
+
+**下一步顺序（编排者）**：
+
+1. **把 qdevBot 改为钉 RC2，不弹窗。** 新开一个干净的 lane，基于 `ee664cc`：
+   - 两份 lock 的 instrmcp 改为 version 2.5.0、revision `84c7ece…`；constraints 改为 `instrmcp==2.5.0`、`fastmcp==4.0.10`、`fastmcp-slim==4.0.10`、`mcp==2.2.0`、`uncalled-for==0.4.0`，并新增 `mcp-types==2.2.0`、`httpx2==2.13.1`、`httpcore2==2.13.1`、`truststore==0.10.4`。以上依赖已经在两个平台上求解验证过，Windows 和 macOS 都要重新求解确认，然后重新计算 constraintsSha256。
+   - CI（`desktop-windows*.yml`）和本地门禁（`Invoke-LocalL3.ps1`）里的 instrMCP 安装地址，从 fork 改为 `git+https://github.com/caidish/instrMCP.git@84c7ece…`。之前对旧候选版做的 `f877535` 可以作为参考，它没有并入。
+2. **在 Windows 上做 RC2 验收，不弹窗。** 重建门禁使用的 Python 环境，然后：
+   - 跑 #48 的场景 1–9；
+   - 跑"重启后会话自动重建"，包括 `%mcp_restart`、`%mcp_close` 加 `%mcp_start`、工具栏重启三种方式，要求服务端返回 404，且 qdevBot 只重新初始化一次、只重试一次；
+   - 跑实机 runtime、自定义安全提供方、硬件写入防护三个套件。
+   - 参考：im25 和 mcpre 两条 lane 的场景脚本在 `.opencode/artifacts/lanes/scratch-im25/scen`。
+   - 结果贴到 #48，帖子里不能出现私有仓库的信息。
+3. **项目经理给出时间段后，做最终的 Windows 弹窗验收。** 在钉了 RC2 的提交上跑正式的 L3，包括 `codeoss-fixture`，再做打包冒烟（打包、启动、教程启停）。之所以排在第 1、2 步之后，是因为安装包和最终证据必须包含最终版本的 instrMCP。
+4. **macOS**：由项目经理或 Shenhao 跑基线手册、L0–L3，以及 RC2 的场景 1–9。各 lane 报告里的 Mac 检查项汇总在 `.superpowers/sdd/round2/*-report.md`，需要整理成一张清单交给他们。
+5. instrMCP 打出 `v2.5.0` tag 后：qdevBot 的 revision 改为钉这个 tag 对应的提交（与 84c7ece 是同一个），qdevbench#22 按主方案升级。之后进入计划第 4 节的步骤 5：合入 main，这一步必须先问项目经理。
+
+**常设规则**：
+- 所有 worker 运行测试都必须通过 `.superpowers/sdd/round2/run-isolated.ps1`，见 round3/round4 的 common brief。
+- 测试已经加了全局隔离、真实用户目录守卫和临时目录守卫。项目经理裁定：产品写入 `~/.qdevbot` 属于正常行为；往临时目录乱写被禁止。
+- DeepSeek 密钥只从环境变量读取。项目经理之后会自己更换密钥。
+
+**仍待项目经理裁定的事项**：
+- 安全超时之后，App 内是否提供"重新执行安全值计划"；
+- 教程被修正版 Station 恢复后，没有下一步可点；
+- issue #73（工具子进程继承密钥）、#74（跨 provider 借用密钥）的修法；
+- 暂存的测试残留 `.opencode/artifacts/quarantine-qdevbot-home-2026-10-02` 是否删除，推荐删除。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
