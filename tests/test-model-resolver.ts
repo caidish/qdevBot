@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import type { QdevBotConfig } from "../src/config.js";
-import { registerConfiguredProviders, resolveModelFromConfig } from "../src/model-resolver.js";
+import { firstConfiguredProviderApiKey, registerConfiguredProviders, resolveModelFromConfig } from "../src/model-resolver.js";
 
 function fixture() {
   const models = new Map([
@@ -31,6 +31,30 @@ function fixture() {
 }
 
 describe("exact model resolution", () => {
+  it("registers unresolved credentials without a key and stops fallback at the first usable provider", async () => {
+    vi.stubEnv("QDEVBOT_TEST_RESOLVER_KEY", "synthetic-resolver-value");
+    vi.stubEnv("QDEVBOT_TEST_UNSET_RESOLVER_KEY", undefined);
+    try {
+      const missing = { baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", apiKeyEnv: "QDEVBOT_TEST_UNSET_RESOLVER_KEY", models: [] };
+      const usable = { ...missing, apiKeyEnv: "QDEVBOT_TEST_RESOLVER_KEY" };
+      const trailing = { ...missing };
+      const readTrailing = vi.fn(() => "QDEVBOT_TEST_UNSET_RESOLVER_KEY");
+      Object.defineProperty(trailing, "apiKeyEnv", { get: readTrailing });
+      expect(firstConfiguredProviderApiKey({ missing, usable, trailing })).toBe("synthetic-resolver-value");
+      expect(readTrailing).not.toHaveBeenCalled();
+      const registerProvider = vi.fn();
+      const setRuntimeApiKey = vi.fn();
+      await registerConfiguredProviders({ find: () => undefined, registerProvider } as never,
+        { setRuntimeApiKey } as never, { missing, usable });
+      expect(registerProvider).toHaveBeenCalledWith("missing", expect.objectContaining({ apiKey: undefined }));
+      expect(setRuntimeApiKey).toHaveBeenCalledOnce();
+      expect(setRuntimeApiKey).toHaveBeenCalledWith("usable", "synthetic-resolver-value");
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps official default-endpoint models in the built-in catalog", async () => {
     const runtime = await ModelRuntime.create({
       credentials: new InMemoryCredentialStore(),

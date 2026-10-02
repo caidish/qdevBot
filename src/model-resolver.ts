@@ -7,6 +7,19 @@
 import type { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { resolveProviderApiKey, type QdevBotConfig } from "./config.js";
 
+function availableProviderApiKey(name: string, config: QdevBotConfig["models"]["providers"][string]): string | undefined {
+  try { return resolveProviderApiKey(name, config); }
+  catch { return undefined; } // Discovery/fallback must not validate an unused credential.
+}
+
+export function firstConfiguredProviderApiKey(providers: QdevBotConfig["models"]["providers"]): string | undefined {
+  for (const [name, config] of Object.entries(providers)) {
+    const key = availableProviderApiKey(name, config);
+    if (key) return key;
+  }
+  return undefined;
+}
+
 /**
  * Add configured providers without shadowing the maintained built-in catalog.
  * Official providers with their default endpoint already have exact model
@@ -18,7 +31,7 @@ export async function registerConfiguredProviders(
   providers: QdevBotConfig["models"]["providers"],
 ): Promise<void> {
   for (const [providerName, providerConfig] of Object.entries(providers)) {
-    const apiKey = resolveProviderApiKey(providerName, providerConfig);
+    const apiKey = availableProviderApiKey(providerName, providerConfig);
     const usesBuiltInCatalog = !providerConfig.baseUrl.trim()
       && providerConfig.models.every((model) => registry.find(providerName, model.id) !== undefined);
     if (!usesBuiltInCatalog) {

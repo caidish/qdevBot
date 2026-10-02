@@ -58,7 +58,7 @@ import type { TodoManager } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
 import { resolveSubagentConfig, resolveProviderApiKey } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
-import { registerConfiguredProviders, resolveModelFromConfig } from "./model-resolver.js";
+import { firstConfiguredProviderApiKey, registerConfiguredProviders, resolveModelFromConfig } from "./model-resolver.js";
 import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
 import { persistSessionFileImmediately } from "./session-file-persistence.js";
 import { resolve, dirname, join } from "path";
@@ -301,12 +301,8 @@ export async function createQdevBotSession(
   }
 
   // Ensure authStorage has the API key for the model's provider name
-  if (model && !modelRuntime.hasConfiguredAuth(model.provider)) {
-    if (modelResolution === "exact") {
-      throw new Error(`Exact model provider ${model.provider} has no configured credential; cross-provider credential fallback is disabled.`);
-    }
-    const firstKey = Object.entries(config.models.providers)
-      .map(([name, configured]) => resolveProviderApiKey(name, configured)).find(Boolean);
+  if (model && modelResolution !== "exact" && !modelRuntime.hasConfiguredAuth(model.provider)) {
+    const firstKey = firstConfiguredProviderApiKey(config.models.providers);
     if (firstKey) {
       await modelRuntime.setRuntimeApiKey(model.provider, firstKey);
     }
@@ -376,11 +372,20 @@ export async function createQdevBotSession(
     const exactKey = exact ? resolveProviderApiKey(_prov, exact) : undefined;
     if (exactKey) return exactKey;
     // Fallback: return first available API key from any configured provider
-    for (const [name, pc] of Object.entries(config.models.providers)) {
-      const apiKey = resolveProviderApiKey(name, pc);
-      if (apiKey) return apiKey;
+    return firstConfiguredProviderApiKey(config.models.providers);
+  };
+
+  // Pi checks auth before invoking Agent.getApiKey. Apply the strict provider
+  // resolver there too, so an unavailable selected/subagent provider reports
+  // its configuration error at request time rather than a generic SDK error.
+  const checkAuth = modelRuntime.checkAuth.bind(modelRuntime);
+  modelRuntime.checkAuth = async (requestedProvider, options) => {
+    const configured = config.models.providers[requestedProvider];
+    if (configured) {
+      const key = resolveProviderApiKey(requestedProvider, configured);
+      if (key) await modelRuntime.setRuntimeApiKey(requestedProvider, key);
     }
-    return undefined;
+    return checkAuth(requestedProvider, options);
   };
 
   // --- Build our tools ---

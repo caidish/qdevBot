@@ -107,8 +107,13 @@ describe("provider apiKeyEnv", () => {
   it.each([
     { name: "the selected environment-backed provider", crossProvider: false },
     { name: "the existing cross-provider environment fallback (issue #74)", crossProvider: true },
-  ])("sends the resolved agent bearer for $name", async ({ crossProvider }) => {
+    { name: "a healthy provider with an unused missing environment provider", crossProvider: false, unused: "missing" },
+    { name: "a healthy provider with an unused conflicting credential entry", crossProvider: false, unused: "both" },
+    { name: "a healthy provider with an unused invalid environment name", crossProvider: false, unused: "invalid" },
+    { name: "a fallback that skips an unresolvable provider ahead of the donor", crossProvider: true, unused: "missing" },
+  ])("sends the resolved agent bearer for $name", async ({ crossProvider, unused }) => {
     vi.stubEnv("QDEVBOT_TEST_PROVIDER_KEY", "synthetic-agent-key");
+    vi.stubEnv("QDEVBOT_TEST_UNUSED_KEY", undefined);
     let bearer: string | undefined;
     const server = createServer((request, response) => {
       bearer = request.headers.authorization;
@@ -126,7 +131,12 @@ describe("provider apiKeyEnv", () => {
       initializeUserDir(join(import.meta.dirname, "../workspace"));
       const config = loadConfig();
       const selected = provider({ baseUrl: `http://127.0.0.1:${address.port}/v1`, ...(crossProvider ? { apiKeyEnv: undefined } : {}) });
-      config.models.providers = { fixture: selected, ...(crossProvider ? { donor: provider() } : {}) };
+      const unavailable = unused === "both"
+        ? provider({ apiKey: "synthetic-conflicting-unused" })
+        : provider({ apiKeyEnv: unused === "invalid" ? "INVALID-PRIVATE-INPUT" : "QDEVBOT_TEST_UNUSED_KEY" });
+      config.models.providers = {
+        ...(unused ? { unavailable } : {}), fixture: selected, ...(crossProvider ? { donor: provider() } : {}),
+      };
       config.agent.defaultModel = "fixture/fixture-model";
       config.mcp = {};
       saveConfig(config);
@@ -148,5 +158,58 @@ describe("provider apiKeyEnv", () => {
       }
     }
     expect(readFileSync(modelPath)).toEqual(beforeBytes);
+  });
+
+  it.each([
+    { mode: "compatible" as const, healthySibling: false, problem: "missing" },
+    { mode: "compatible" as const, healthySibling: true, problem: "missing" },
+    { mode: "exact" as const, healthySibling: true, problem: "missing" },
+    { mode: "compatible" as const, healthySibling: true, problem: "both" },
+    { mode: "exact" as const, healthySibling: true, problem: "invalid" },
+  ])("reports the selected unresolvable provider at request time ($mode, $problem, healthy sibling=$healthySibling)", async ({ mode, healthySibling, problem }) => {
+    vi.stubEnv("QDEVBOT_TEST_SELECTED_KEY", undefined);
+    vi.stubEnv("QDEVBOT_TEST_PROVIDER_KEY", "synthetic-unused-sibling");
+    let requests = 0;
+    const server = createServer((_request, response) => { requests++; response.end(); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    let bot: Awaited<ReturnType<typeof import("../src/agent.js").createQdevBotSession>> | undefined;
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Fake provider did not bind");
+      initializeUserDir(join(import.meta.dirname, "../workspace"));
+      const config = loadConfig();
+      config.models.providers = {
+        ...(healthySibling ? { healthy: provider() } : {}),
+        missing: provider({ apiKeyEnv: problem === "invalid" ? "INVALID-PRIVATE-INPUT" : "QDEVBOT_TEST_SELECTED_KEY",
+          ...(problem === "both" ? { apiKey: "synthetic-conflicting-selected" } : {}), baseUrl: `http://127.0.0.1:${address.port}/v1` }),
+      };
+      config.agent.defaultModel = "missing/fixture-model";
+      config.mcp = {};
+      saveConfig(config);
+      const { createQdevBotSession } = await import("../src/agent.js");
+      bot = await createQdevBotSession({ cwd: process.env.HOME, instrumentAccess: "disabled", modelResolution: mode });
+      let message = "";
+      try { await bot.session.prompt("Reply OK"); }
+      catch (error) { message = (error as Error).message; }
+      if (!message) {
+        message = (bot.session.messages.at(-1) as { errorMessage?: string } | undefined)?.errorMessage ?? "";
+      }
+      expect(message).toMatch(problem === "missing"
+        ? /Provider missing requires environment variable QDEVBOT_TEST_SELECTED_KEY/
+        : problem === "both" ? /Provider missing.*not both/ : /Provider missing.*invalid apiKeyEnv/);
+      expect(message).not.toContain("synthetic-unused-sibling");
+      expect(message).not.toContain("synthetic-conflicting-selected");
+      expect(message).not.toContain("INVALID-PRIVATE-INPUT");
+      expect(requests).toBe(0);
+    } finally {
+      try { await bot?.dispose(); }
+      finally {
+        try { bot?.memoryManager.close(); }
+        finally {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      }
+    }
   });
 });
