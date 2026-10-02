@@ -9,6 +9,13 @@ const TEMP_KEYS = ["TEMP", "TMP", "TMPDIR", "QDEVBOT_TEST_TEMP_ROOT", "QDEVBOT_T
 // Node may populate this cache on child-process exit, outside test lifecycle hooks.
 // No test artifacts outside the framework-owned homes are exempt from the guard.
 const TOOL_CACHES = new Set(["node-compile-cache"]);
+export function runTeardownChecks(dispose: () => void, verifyFilesystem: () => void): void {
+  const failures: unknown[] = [];
+  try { dispose(); } catch (error) { failures.push(error); }
+  try { verifyFilesystem(); } catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Multiple test teardown checks failed");
+}
 
 function possibleHolders(root: string): string {
   try {
@@ -65,6 +72,7 @@ export default function setup(project: TestProject): () => void {
   }
   console.log(`[test temp guard] run root ${owned.root}`);
   return () => {
+    let teardownError: unknown;
     try {
       try {
         // All-skipped files run setupFiles but not afterAll. Reclaim only the
@@ -77,7 +85,7 @@ export default function setup(project: TestProject): () => void {
     } catch (error) {
       // A global teardown error alone does not guarantee a nonzero Vitest exit.
       process.exitCode = 1;
-      throw error;
+      teardownError = error;
     } finally {
       for (const [key, value] of previous) {
         if (value === undefined) delete process.env[key];
@@ -86,7 +94,13 @@ export default function setup(project: TestProject): () => void {
       project.config.env = previousConfig;
       // Vitest stops running separate global teardowns after the first throw.
       // Keep the existing real-home/drive-root audit active even on a temp leak.
-      verifyFilesystem();
+      try { verifyFilesystem(); } catch (error) {
+        process.exitCode = 1;
+        teardownError = teardownError === undefined
+          ? error
+          : new AggregateError([teardownError, error], "Multiple test teardown checks failed");
+      }
     }
+    if (teardownError !== undefined) throw teardownError;
   };
 }

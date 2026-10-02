@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createRunTempRoot } from "./support/temp-guard.js";
+import { createRunTempRoot, runTeardownChecks } from "./support/temp-guard.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -54,4 +54,17 @@ it("allows only the documented cache directory, not a similarly named file", () 
   writeFileSync(join(other.root, "node-compile-cache"), "not a directory");
   expect(() => other.dispose()).toThrow("node-compile-cache");
   expect(existsSync(other.root)).toBe(false);
+});
+
+it("aggregates temp and filesystem teardown failures", () => {
+  expect(() => runTeardownChecks(
+    () => { throw new Error("temp residue: leak.txt"); },
+    () => { throw new Error("filesystem change: unexpected"); },
+  )).toThrow(/Multiple test teardown checks failed/);
+  try {
+    runTeardownChecks(() => { throw new Error("temp residue: leak.txt"); }, () => { throw new Error("filesystem change"); });
+  } catch (error) {
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors.map(String).join("\n")).toMatch(/leak\.txt[\s\S]*filesystem change/);
+  }
 });
