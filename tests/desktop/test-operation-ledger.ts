@@ -1,12 +1,16 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DesktopFaultInjector, DesktopOperationLedger } from "../../src/desktop/operation-ledger.js";
+
+const roots = new Set<string>();
+afterEach(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); roots.clear(); });
+function ledgerRoot(): string { const root = mkdtempSync(join(tmpdir(), "qdevbot-ledger-")); roots.add(root); return root; }
 
 describe("DesktopOperationLedger", () => {
   it("keeps independent append-only ledgers for every no-replay boundary", () => {
-    const ledger = new DesktopOperationLedger(join(mkdtempSync(join(tmpdir(), "qdevbot-ledger-")), "operations.jsonl"));
+    const ledger = new DesktopOperationLedger(join(ledgerRoot(), "operations.jsonl"));
     for (const [kind, operationId] of [
       ["cell-execution", "cell-1"],
       ["tool-enqueue", "tool-1"],
@@ -24,7 +28,7 @@ describe("DesktopOperationLedger", () => {
   });
 
   it("redacts credentials before appending evidence", () => {
-    const ledger = new DesktopOperationLedger(join(mkdtempSync(join(tmpdir(), "qdevbot-ledger-")), "operations.jsonl"));
+    const ledger = new DesktopOperationLedger(join(ledgerRoot(), "operations.jsonl"));
     ledger.append({
       kind: "tool-enqueue",
       operationId: "tool-1",
