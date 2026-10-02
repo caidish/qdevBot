@@ -1,20 +1,48 @@
-/** Build and smoke-load the native modules used by the pinned Code OSS host. */
+/**
+ * Build and smoke-load the native modules used by the pinned Code OSS host.
+ *
+ * The prepared tree's dependencies are installed with `npm ci --ignore-scripts`
+ * (ledger S09), which compiles nothing. CODE_OSS_NATIVE_MODULES is therefore
+ * the complete list of node-gyp packages the Code OSS 1.96.2 desktop runtime
+ * loads: the production packages of the prepared package-lock.json that carry
+ * a binding.gyp (the same set build/.moduleignore keeps a build/Release/*.node
+ * for). They are rebuilt here against the Electron target of the tree's .npmrc,
+ * and verifyNativeRuntime fails closed when any of them, or any other
+ * production binding.gyp package of the tree, has no compiled binary.
+ */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256File, sha256Text, shellCacheDir } from "./integrity.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 
-const NATIVE_PACKAGES = [
-  "@vscode/spdlog",
-  "@vscode/sqlite3",
-  "native-keymap",
-  "native-watchdog",
-  "node-pty",
+/**
+ * `only`: the platform on which Code OSS loads the module; elsewhere it is
+ * neither rebuilt nor required (the Desktop line's macOS flow never built
+ * these, and build/.moduleignore.darwin drops three of them from the App).
+ */
+const CODE_OSS_NATIVE_MODULES = [
+  // Packaging keeps only build/Release/*.node (build/.moduleignore drops
+  // prebuilds/**), so this is compiled even though the tarball has prebuilds.
+  { name: "@parcel/watcher" },
+  { name: "@vscode/deviceid" }, // src/vs/base/node/id.ts:120, every platform
+  { name: "@vscode/policy-watcher", only: "win32" }, // src/vs/code/electron-main/main.ts:201, NativePolicyService only on Windows
+  { name: "@vscode/spdlog" },
+  { name: "@vscode/sqlite3" },
+  { name: "@vscode/windows-ca-certs", only: "win32" }, // lockfile os: win32; loaded by @vscode/proxy-agent on Windows
+  { name: "@vscode/windows-mutex", only: "win32" }, // src/vs/code/electron-main/app.ts:1860, isWindows
+  { name: "@vscode/windows-process-tree", only: "win32" }, // src/vs/base/node/ps.ts and the Windows terminal shell helper
+  { name: "@vscode/windows-registry", only: "win32" }, // src/vs/base/node/id.ts:106, isWindows
+  { name: "kerberos" }, // src/vs/platform/request/node/requestService.ts:134, every platform
+  { name: "native-is-elevated", only: "win32" }, // src/vs/platform/native/electron-main/nativeHostMainService.ts:576, isWindows
+  { name: "native-keymap" },
+  { name: "native-watchdog" },
+  { name: "node-pty" },
+  { name: "windows-foreground-love", only: "win32" }, // src/vs/code/electron-main/main.ts:447, Windows only
 ];
 
 const NATIVE_ARTIFACTS = [
@@ -24,6 +52,11 @@ const NATIVE_ARTIFACTS = [
   "node_modules/native-watchdog/build/Release/watchdog.node",
   "node_modules/node-pty/build/Release/pty.node",
 ];
+
+/** The native packages Code OSS loads on `platform`. */
+export function codeOssNativeModules(platform = process.platform) {
+  return CODE_OSS_NATIVE_MODULES.filter((module) => !module.only || module.only === platform).map((module) => module.name);
+}
 
 function nativeArtifacts(platform) {
   return [
@@ -38,6 +71,114 @@ function nativeArtifacts(platform) {
       : ["node_modules/node-pty/build/Release/spawn-helper"]),
     `node_modules/@vscode/ripgrep/bin/rg${platform === "win32" ? ".exe" : ""}`,
   ];
+}
+
+function portable(path) {
+  return path.split("\\").join("/");
+}
+
+function isDirectory(path) {
+  return existsSync(path) && lstatSync(path).isDirectory();
+}
+
+/** Compiled binaries of a package, as tree-relative paths (what packaging ships). */
+function compiledBinaries(tree, packageDirectory) {
+  const found = [];
+  const walk = (directory) => {
+    for (const entry of readdirSync(directory).sort()) {
+      const path = join(directory, entry);
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) walk(path);
+      else if (stat.isFile() && entry.endsWith(".node")) found.push(portable(relative(tree, path)));
+    }
+  };
+  const release = join(packageDirectory, "build", "Release");
+  if (isDirectory(release)) walk(release);
+  return found;
+}
+
+/**
+ * Package roots under the tree's node_modules (scoped and nested). Only each
+ * package's own node_modules is descended into, so binding.gyp files of test
+ * fixtures and examples inside a package are never taken for packages.
+ */
+function installedPackages(tree) {
+  const packages = [];
+  const visitNodeModules = (directory) => {
+    if (!isDirectory(directory)) return;
+    for (const entry of readdirSync(directory).sort()) {
+      if (entry.startsWith(".")) continue;
+      const path = join(directory, entry);
+      if (!isDirectory(path)) continue;
+      if (entry.startsWith("@")) {
+        for (const scoped of readdirSync(path).sort()) visitPackage(join(path, scoped));
+      } else {
+        visitPackage(path);
+      }
+    }
+  };
+  const visitPackage = (directory) => {
+    if (!existsSync(join(directory, "package.json"))) return;
+    packages.push({ key: portable(relative(tree, directory)), directory });
+    visitNodeModules(join(directory, "node_modules"));
+  };
+  visitNodeModules(join(tree, "node_modules"));
+  return packages;
+}
+
+function packageName(key) {
+  return key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
+}
+
+/**
+ * Fail closed unless every native package the runtime needs on `platform` has
+ * a compiled build/Release binary. Required: every Code OSS native module for
+ * the platform, and every other production package with a binding.gyp. Allowed
+ * unbuilt, with the reason returned: Code OSS modules loaded only on another
+ * platform, and packages the lockfile marks as development-only (not shipped).
+ */
+export function inventoryNativeModules(tree, { platform = process.platform } = {}) {
+  const lockPath = join(tree, "package-lock.json");
+  const lockPackages = existsSync(lockPath) ? JSON.parse(readFileSync(lockPath, "utf8")).packages ?? {} : {};
+  const required = new Set(codeOssNativeModules(platform));
+  const otherPlatform = new Map(CODE_OSS_NATIVE_MODULES.filter((module) => module.only && module.only !== platform).map((module) => [module.name, module.only]));
+  const candidates = new Map();
+  for (const name of required) candidates.set(`node_modules/${name}`, join(tree, "node_modules", ...name.split("/")));
+  for (const item of installedPackages(tree)) {
+    if (existsSync(join(item.directory, "binding.gyp"))) candidates.set(item.key, item.directory);
+  }
+  const binaries = [];
+  const skipped = [];
+  const missing = [];
+  for (const [key, directory] of [...candidates].sort(([left], [right]) => left.localeCompare(right))) {
+    const name = packageName(key);
+    if (otherPlatform.has(name)) {
+      skipped.push({ package: key, reason: `Code OSS loads it only on ${otherPlatform.get(name)}` });
+      continue;
+    }
+    if (!required.has(name) && lockPackages[key]?.dev === true) {
+      skipped.push({ package: key, reason: "development-only dependency, not part of the Code OSS application" });
+      continue;
+    }
+    if (!isDirectory(directory)) {
+      missing.push(`${key} (not installed)`);
+      continue;
+    }
+    const built = compiledBinaries(tree, directory);
+    if (built.length === 0) {
+      missing.push(`${key} (no build/Release/*.node${required.has(name) ? "" : "; not in the Code OSS native module list of desktop/shell/prepare-native.mjs"})`);
+      continue;
+    }
+    binaries.push(...built);
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Code OSS native modules are not built for ${platform}: ${missing.join(", ")}.`
+      + " The prepared tree is installed with --ignore-scripts; run desktop:prepare-native --force to rebuild"
+      + " the native module list against the Electron target in the tree's .npmrc.",
+    );
+  }
+  return { binaries, skipped };
 }
 
 function preparedTree(cacheDir) {
@@ -61,6 +202,37 @@ function assertArtifact(path, executable = false) {
   }
 }
 
+/**
+ * Require every native package and load every compiled binary under Electron
+ * (ELECTRON_RUN_AS_NODE, no window), then run the bundled ripgrep.
+ */
+function smokeNativeRuntime({ electron, tree, platform, packages, binaries }) {
+  const script = [
+    `const failures = [];`,
+    `for (const name of ${JSON.stringify([...packages, ...binaries.map((binary) => `./${binary}`)])}) {`,
+    `  try { require(name); } catch (error) { failures.push(name + ": " + String(error && error.message).split("\\n")[0]); }`,
+    `}`,
+    `if (failures.length > 0) { process.stderr.write(failures.join("\\n")); process.exit(3); }`,
+  ].join("\n");
+  try {
+    execFileSync(electron, ["-e", script], {
+      cwd: tree,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      stdio: "pipe",
+      timeout: 60_000,
+    });
+  } catch (error) {
+    const detail = error?.stderr?.toString().trim() || error?.message;
+    throw new Error(`Code OSS native modules failed to load under Electron:\n${detail}`);
+  }
+  execFileSync(join(tree, "node_modules", "@vscode", "ripgrep", "bin", platform === "win32" ? "rg.exe" : "rg"), ["--version"], {
+    cwd: tree,
+    stdio: "pipe",
+    timeout: 10_000,
+  });
+}
+
+/** `options.smokeNativeRuntime` is an explicit test injection replacing the Electron load; production never passes it. */
 export function verifyNativeRuntime(options = {}) {
   const tree = resolve(options.tree);
   const platform = options.platform ?? process.platform;
@@ -70,35 +242,25 @@ export function verifyNativeRuntime(options = {}) {
   for (const relativePath of artifacts) {
     assertArtifact(join(tree, relativePath), relativePath.endsWith("/spawn-helper") || relativePath.endsWith("/rg"));
   }
-  execFileSync(electron, ["-e", `for (const name of ${JSON.stringify(NATIVE_PACKAGES)}) require(name);`], {
-    cwd: tree,
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    stdio: "pipe",
-    timeout: 30_000,
+  const inventory = inventoryNativeModules(tree, { platform });
+  (options.smokeNativeRuntime ?? smokeNativeRuntime)({
+    electron,
+    tree,
+    platform,
+    packages: codeOssNativeModules(platform),
+    binaries: inventory.binaries,
   });
-  execFileSync(join(tree, "node_modules", "@vscode", "ripgrep", "bin", platform === "win32" ? "rg.exe" : "rg"), ["--version"], {
-    cwd: tree,
-    stdio: "pipe",
-    timeout: 10_000,
-  });
-  const hashes = Object.fromEntries(artifacts.map((path) => [path, sha256File(join(tree, path))]));
+  const attested = [...new Set([...artifacts, ...inventory.binaries])].sort();
+  const hashes = Object.fromEntries(attested.map((path) => [path, sha256File(join(tree, path))]));
   return {
     tree,
     hashes,
-    sha256: sha256Text(artifacts.map((path) => `${path}:${hashes[path]}`).join("\n")),
+    skipped: inventory.skipped,
+    sha256: sha256Text(attested.map((path) => `${path}:${hashes[path]}`).join("\n")),
   };
 }
 
-export function prepareNativeRuntime(options = {}) {
-  const cacheDir = shellCacheDir(REPO_ROOT, options.cacheDir);
-  const tree = resolve(options.tree ?? preparedTree(cacheDir));
-  if (!options.force) {
-    try {
-      return { ...verifyNativeRuntime({ tree }), rebuilt: false };
-    } catch {
-      // Rebuild the exact production modules below, then verify through Electron.
-    }
-  }
+function rebuildWithPinnedNpm(tree, packages) {
   const existingCxxFlags = process.env.CXXFLAGS?.trim();
   const npmCli = process.platform === "win32"
     ? join(REPO_ROOT, "node_modules", "npm", "bin", "npm-cli.js")
@@ -114,21 +276,51 @@ export function prepareNativeRuntime(options = {}) {
   }
   const npm = process.platform === "win32" ? process.execPath : "npm";
   const npmPrefix = process.platform === "win32" ? [npmCli] : [];
-  execFileSync(npm, [...npmPrefix, "rebuild", ...NATIVE_PACKAGES, "@vscode/ripgrep", "--build-from-source"], {
-    cwd: tree,
-    env: {
-      ...npmEnvironment,
-      // The fmt revision bundled by Code OSS 1.96.2 triggers an Apple Clang 21
-      // consteval regression. Runtime formatting remains intact when this old
-      // optional compile-time check is disabled.
-      ...(process.platform === "darwin"
-        ? { CXXFLAGS: [existingCxxFlags, "-DFMT_CONSTEVAL="].filter(Boolean).join(" ") }
-        : {}),
-    },
-    stdio: "inherit",
-    timeout: 15 * 60 * 1000,
+  // One package per npm call: a single `npm rebuild a b c` runs every build
+  // script at once, and the node-gyp configures of the packages that share
+  // @vscode/node-addon-api race on its generated project files
+  // ("FileExistsError: [WinError 183] ... node_addon_api.sln").
+  for (const name of packages) {
+    execFileSync(npm, [...npmPrefix, "rebuild", name, "--build-from-source"], {
+      cwd: tree,
+      env: {
+        ...npmEnvironment,
+        // The fmt revision bundled by Code OSS 1.96.2 triggers an Apple Clang 21
+        // consteval regression. Runtime formatting remains intact when this old
+        // optional compile-time check is disabled.
+        ...(process.platform === "darwin"
+          ? { CXXFLAGS: [existingCxxFlags, "-DFMT_CONSTEVAL="].filter(Boolean).join(" ") }
+          : {}),
+      },
+      stdio: "inherit",
+      timeout: 15 * 60 * 1000,
+    });
+  }
+}
+
+/**
+ * `options.rebuild` and `options.smokeNativeRuntime` are explicit test
+ * injections (the npm rebuild and the Electron load); production never passes them.
+ */
+export function prepareNativeRuntime(options = {}) {
+  const cacheDir = shellCacheDir(REPO_ROOT, options.cacheDir);
+  const tree = resolve(options.tree ?? preparedTree(cacheDir));
+  const platform = process.platform;
+  const verify = () => verifyNativeRuntime({
+    tree,
+    platform,
+    ...(options.electronExecutable ? { electronExecutable: options.electronExecutable } : {}),
+    ...(options.smokeNativeRuntime ? { smokeNativeRuntime: options.smokeNativeRuntime } : {}),
   });
-  return { ...verifyNativeRuntime({ tree }), rebuilt: true };
+  if (!options.force) {
+    try {
+      return { ...verify(), rebuilt: false };
+    } catch {
+      // Rebuild the complete native module list below, then verify through Electron.
+    }
+  }
+  (options.rebuild ?? rebuildWithPinnedNpm)(tree, [...codeOssNativeModules(platform), "@vscode/ripgrep"]);
+  return { ...verify(), rebuilt: true };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
@@ -141,4 +333,4 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
 }
 
-export const __nativeRuntime = { NATIVE_ARTIFACTS, NATIVE_PACKAGES, nativeArtifacts };
+export const __nativeRuntime = { CODE_OSS_NATIVE_MODULES, NATIVE_ARTIFACTS, nativeArtifacts };
