@@ -51,6 +51,31 @@ describe("runtime probe child environment", () => {
     expect(path).not.toContain("C:\\Unrelated");
   });
 
+  // CPython's platform.machine() asks WMI first on Windows and falls back to
+  // these two variables when WMI does not answer in time.
+  it("forwards the Windows processor architecture so Python can name the machine without WMI", () => {
+    const environment = {
+      ...windowsEnvironment,
+      processor_architecture: "x86",
+      PROCESSOR_ARCHITEW6432: "AMD64",
+      PROCESSOR_IDENTIFIER: "not forwarded",
+    };
+    expect(platformSystemEnvironment(undefined, environment, "win32")).toEqual({
+      SystemRoot: "C:\\Windows",
+      WINDIR: "C:\\Windows",
+      ComSpec: "C:\\Windows\\System32\\cmd.exe",
+      PATHEXT: ".COM;.EXE",
+      TEMP: "C:\\Temp",
+      TMP: "C:\\Temp",
+      USERPROFILE: "C:\\Users\\researcher",
+      PROCESSOR_ARCHITECTURE: "x86",
+      PROCESSOR_ARCHITEW6432: "AMD64",
+    });
+    for (const platform of ["darwin", "linux"] as const) {
+      expect(platformSystemEnvironment(undefined, environment, platform)).toEqual({});
+    }
+  });
+
   it("preserves the Windows shared-data location without inheriting unrelated variables", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-shared-data-environment-"));
     try {

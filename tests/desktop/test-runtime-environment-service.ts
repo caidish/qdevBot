@@ -12,6 +12,7 @@ import {
   managedRuntimeReleasesDirectory,
   pythonForEnvironment,
   resolveSelectedPythonLayout,
+  RUNTIME_MACHINE_PROBE,
   runtimeFingerprintEvidenceMatches,
   runtimeFingerprintProbeTimeoutMs,
   runtimeMetadataProbeTimeoutMs,
@@ -792,6 +793,31 @@ describe("DesktopRuntimeEnvironmentService", () => {
     expect(() => service.fingerprint()).toThrow(/package identity/i);
   });
 
+  it("names the invalid Python identity fields without their values", () => {
+    const root = trackedRoot("qdevbot-runtime-fingerprint-field-");
+    const conda = makeEnvironment(root, "conda-env");
+    const messageFor = (python: Record<string, unknown>): string => {
+      const service = makeFingerprintService(root, conda, {
+        fingerprintRunner: (pythonPath, dependencies) => {
+          const result = compatibleFingerprint(pythonPath, dependencies);
+          return { ...result, python: { ...result.python, ...python } };
+        },
+      });
+      try {
+        service.fingerprint();
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+      throw new Error("fingerprint unexpectedly succeeded");
+    };
+
+    expect(messageFor({ machine: "" })).toBe("Runtime fingerprint Python identity is invalid (machine).");
+    const secretPath = join(root, "secret-token-value", "python.exe");
+    expect(messageFor({ machine: "", executableRealPath: secretPath })).toBe(
+      "Runtime fingerprint Python identity is invalid (executableRealPath, machine).",
+    );
+  });
+
   it("returns explicit missing and marker-inapplicable dependency evidence", () => {
     const root = trackedRoot("qdevbot-runtime-fingerprint-missing-");
     const conda = makeEnvironment(root, "conda-env");
@@ -1107,6 +1133,9 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
         service.select("venv", environmentPath);
         const dependencies = copy ? ["editpkg==1.0", "mutationpkg==1.0"] : ["qcodes==0.56.0"];
         const first = service.fingerprint(dependencies);
+        if (process.platform === "win32") {
+          expect(first.python.machine).toBe(process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE);
+        }
         expect(first.python.prefixRealPath).toBe(realpathSync(environmentPath));
         expect(first.python.executableSha256).toBe(fileHash(realpathSync(pythonPath)));
         expect(first.qcodesSchema.path.replaceAll("\\", "/"))
@@ -1152,4 +1181,50 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
       rmSync(temporaryRoot, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+describe.skipIf(!existsSync(realInstrMcpPython))("runtime fingerprint machine field", () => {
+  // On Windows CPython's platform.machine() asks WMI first and treats a WMI
+  // timeout as OSError, then falls back to PROCESSOR_ARCHITEW6432 /
+  // PROCESSOR_ARCHITECTURE. The stubs below stand in for WMI (no WMI call is
+  // made); the probe fragment runs through the product's own isolated launcher,
+  // with the environment the fingerprint probe gets.
+  it("reports the same machine whether WMI times out or answers", () => {
+    const root = trackedRoot("qdevbot-runtime-machine-");
+    const service = new DesktopRuntimeEnvironmentService({
+      configDirectory: join(root, "config"),
+      managedEnvironmentPath: join(root, "managed"),
+      processEnvironment: {},
+      condaEnvironmentRunner: () => [],
+    });
+    const runIsolatedPython = (service as unknown as {
+      runIsolatedPython(pythonPath: string, args: string[], options: { timeout: number; maxBuffer: number }): string;
+    }).runIsolatedPython.bind(service);
+    const script = [
+      "import json, os, platform, sys",
+      "def wmi_times_out(*_args): raise OSError('WMI did not answer in time')",
+      "def wmi_answers(architecture):",
+      "    def query(table, *_keys):",
+      "        if table == 'CPU': return iter([architecture])",
+      "        raise OSError('not stubbed')",
+      "    return query",
+      ...RUNTIME_MACHINE_PROBE,
+      "results = {}",
+      "for name, query in (('timedOut', wmi_times_out), ('amd64', wmi_answers('9')), ('arm64', wmi_answers('12'))):",
+      "    platform._wmi_query = query",
+      "    platform._uname_cache = None",
+      "    results[name] = runtime_machine()",
+      "print(json.dumps(results))",
+    ].join("\n");
+    const results = JSON.parse(runIsolatedPython(realInstrMcpPython, ["-I", "-S", "-B", "-c", script], {
+      timeout: 30_000,
+      maxBuffer: 64 * 1024,
+    }).trim()) as { timedOut: string; amd64: string; arm64: string };
+
+    expect(results.timedOut).not.toBe("");
+    expect(results).toEqual({ timedOut: results.timedOut, amd64: results.timedOut, arm64: results.timedOut });
+    if (process.platform === "win32") {
+      expect(results.timedOut).toBe(process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE);
+    }
+  });
 });

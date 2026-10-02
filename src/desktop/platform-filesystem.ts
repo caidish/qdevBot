@@ -278,6 +278,8 @@ export function platformSystemEnvironment(
   const temporary = values.get("TMP");
   const programData = values.get("PROGRAMDATA");
   const userProfile = home ?? values.get("USERPROFILE");
+  const processorArchitecture = values.get("PROCESSOR_ARCHITECTURE");
+  const processorArchitectureWow64 = values.get("PROCESSOR_ARCHITEW6432");
   return {
     ...(systemRoot ? { SystemRoot: systemRoot, WINDIR: systemRoot } : {}),
     ...(comSpec ? { ComSpec: comSpec } : {}),
@@ -288,5 +290,9 @@ export function platformSystemEnvironment(
     // current drive root when a Python/Qt child initializes graphics.
     ...(programData ? { ProgramData: programData } : {}),
     ...(userProfile ? { USERPROFILE: userProfile } : {}),
+    // CPython's platform.machine() asks WMI first and, when WMI does not
+    // answer in time, falls back to these. Without them it returns "".
+    ...(processorArchitecture ? { PROCESSOR_ARCHITECTURE: processorArchitecture } : {}),
+    ...(processorArchitectureWow64 ? { PROCESSOR_ARCHITEW6432: processorArchitectureWow64 } : {}),
   };
 }

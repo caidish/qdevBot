@@ -496,6 +496,23 @@ function hashRegularFile(path: string, maxBytes: number): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+/**
+ * The fingerprint's `machine` field. On Windows CPython's platform.machine()
+ * asks WMI first, gives up after a short wait, and then reads
+ * PROCESSOR_ARCHITEW6432 / PROCESSOR_ARCHITECTURE. Reading those first, in the
+ * same order, gives the value WMI gives for this x64 runtime ("AMD64"), so
+ * recorded fingerprint hashes do not change, and the field no longer depends
+ * on WMI answering in time on a busy machine. Elsewhere platform.machine()
+ * reads os.uname() and is unchanged.
+ */
+export const RUNTIME_MACHINE_PROBE: readonly string[] = [
+  "def runtime_machine():",
+  "    if sys.platform == 'win32':",
+  "        machine = os.environ.get('PROCESSOR_ARCHITEW6432', '') or os.environ.get('PROCESSOR_ARCHITECTURE', '')",
+  "        if machine: return machine",
+  "    return platform.machine()",
+];
+
 export function isolatedPythonEnvironmentBootstrap(
   environmentArgumentIndex: number,
   allowManagedRelocatable = false,
@@ -1147,8 +1164,9 @@ export class DesktopRuntimeEnvironmentService {
       "schema_hash, _, _ = digest(schema_path)",
       "executable = os.path.realpath(sys.executable)",
       "executable_hash, _, _ = digest(executable)",
+      ...RUNTIME_MACHINE_PROBE,
       "print(json.dumps({",
-      "    'python': {'executableRealPath': executable, 'executableSha256': executable_hash, 'prefixRealPath': str(environment_root), 'basePrefixRealPath': str(base_environment_root), **({'environmentMarkerSha256': environment_marker_sha256} if environment_marker_sha256 is not None else {}), 'basePackagesIncluded': include_base_packages, 'sitePackagesRealPaths': package_paths, 'siteStartup': {'policy': 'hashed-not-executed-v1', 'targetsAttested': False, 'sha256': site_startup_sha256, 'pthFileCount': pth_file_count, 'executablePthFileCount': executable_pth_file_count}, 'version': platform.python_version(), 'implementation': platform.python_implementation(), 'platform': platform.system(), 'machine': platform.machine()},",
+      "    'python': {'executableRealPath': executable, 'executableSha256': executable_hash, 'prefixRealPath': str(environment_root), 'basePrefixRealPath': str(base_environment_root), **({'environmentMarkerSha256': environment_marker_sha256} if environment_marker_sha256 is not None else {}), 'basePackagesIncluded': include_base_packages, 'sitePackagesRealPaths': package_paths, 'siteStartup': {'policy': 'hashed-not-executed-v1', 'targetsAttested': False, 'sha256': site_startup_sha256, 'pthFileCount': pth_file_count, 'executablePthFileCount': executable_pth_file_count}, 'version': platform.python_version(), 'implementation': platform.python_implementation(), 'platform': platform.system(), 'machine': runtime_machine()},",
       "    'packages': packages,",
       "    'packageArtifacts': package_artifacts,",
       "    'qcodesSchema': {'path': str(schema_path), 'sha256': schema_hash},",
@@ -1250,30 +1268,37 @@ export class DesktopRuntimeEnvironmentService {
       python.version,
     );
     const expectedSiteStartup = siteStartupFingerprint(expectedSitePackagesRealPaths);
-    if (
-      !boundedWorkerText(python.executableRealPath, 4_096) || !isAbsolute(python.executableRealPath) ||
-      python.executableRealPath !== expectedPythonRealPath ||
-      !/^[a-f0-9]{64}$/.test(python.executableSha256) ||
-      python.executableSha256 !== hashRegularFile(expectedPythonRealPath, 256 * 1024 * 1024) ||
-      !boundedWorkerText(python.prefixRealPath, 4_096) || !isAbsolute(python.prefixRealPath) ||
-      python.prefixRealPath !== environmentRealPath ||
-      !boundedWorkerText(python.basePrefixRealPath, 4_096) || !isAbsolute(python.basePrefixRealPath) ||
-      python.basePrefixRealPath !== expectedBasePrefixRealPath ||
-      python.environmentMarkerSha256 !== expectedEnvironmentMarkerSha256 ||
-      python.basePackagesIncluded !== expectedBasePackagesIncluded ||
-      !Array.isArray(python.sitePackagesRealPaths) ||
-      JSON.stringify(python.sitePackagesRealPaths) !== JSON.stringify(expectedSitePackagesRealPaths) ||
-      !python.siteStartup || python.siteStartup.policy !== "hashed-not-executed-v1" ||
-      python.siteStartup.targetsAttested !== false ||
-      python.siteStartup.sha256 !== expectedSiteStartup.sha256 ||
-      python.siteStartup.pthFileCount !== expectedSiteStartup.pthFileCount ||
-      python.siteStartup.executablePthFileCount !== expectedSiteStartup.executablePthFileCount ||
-      (!pathIsWithin(python.executableRealPath, python.prefixRealPath) &&
-        !pathIsWithin(python.executableRealPath, python.basePrefixRealPath)) ||
-      !boundedWorkerText(python.version, 256) || python.version !== environment.versions.python ||
-      !boundedWorkerText(python.implementation, 128) || !boundedWorkerText(python.platform, 128) ||
-      !boundedWorkerText(python.machine, 128)
-    ) throw new Error("Runtime fingerprint Python identity is invalid.");
+    // Field names only: the values are paths and hashes from the researcher's machine.
+    const invalidPythonFields = Object.entries({
+      executableRealPath: () => !boundedWorkerText(python.executableRealPath, 4_096) || !isAbsolute(python.executableRealPath) ||
+        python.executableRealPath !== expectedPythonRealPath ||
+        // Invalid prefixes are reported as their own fields.
+        (boundedWorkerText(python.prefixRealPath, 4_096) && boundedWorkerText(python.basePrefixRealPath, 4_096) &&
+          !pathIsWithin(python.executableRealPath, python.prefixRealPath) &&
+          !pathIsWithin(python.executableRealPath, python.basePrefixRealPath)),
+      executableSha256: () => !/^[a-f0-9]{64}$/.test(python.executableSha256) ||
+        python.executableSha256 !== hashRegularFile(expectedPythonRealPath, 256 * 1024 * 1024),
+      prefixRealPath: () => !boundedWorkerText(python.prefixRealPath, 4_096) || !isAbsolute(python.prefixRealPath) ||
+        python.prefixRealPath !== environmentRealPath,
+      basePrefixRealPath: () => !boundedWorkerText(python.basePrefixRealPath, 4_096) || !isAbsolute(python.basePrefixRealPath) ||
+        python.basePrefixRealPath !== expectedBasePrefixRealPath,
+      environmentMarkerSha256: () => python.environmentMarkerSha256 !== expectedEnvironmentMarkerSha256,
+      basePackagesIncluded: () => python.basePackagesIncluded !== expectedBasePackagesIncluded,
+      sitePackagesRealPaths: () => !Array.isArray(python.sitePackagesRealPaths) ||
+        JSON.stringify(python.sitePackagesRealPaths) !== JSON.stringify(expectedSitePackagesRealPaths),
+      siteStartup: () => !python.siteStartup || python.siteStartup.policy !== "hashed-not-executed-v1" ||
+        python.siteStartup.targetsAttested !== false ||
+        python.siteStartup.sha256 !== expectedSiteStartup.sha256 ||
+        python.siteStartup.pthFileCount !== expectedSiteStartup.pthFileCount ||
+        python.siteStartup.executablePthFileCount !== expectedSiteStartup.executablePthFileCount,
+      version: () => !boundedWorkerText(python.version, 256) || python.version !== environment.versions.python,
+      implementation: () => !boundedWorkerText(python.implementation, 128),
+      platform: () => !boundedWorkerText(python.platform, 128),
+      machine: () => !boundedWorkerText(python.machine, 128),
+    }).filter(([, invalid]) => invalid()).map(([field]) => field);
+    if (invalidPythonFields.length > 0) {
+      throw new Error(`Runtime fingerprint Python identity is invalid (${invalidPythonFields.join(", ")}).`);
+    }
     if (!boundedWorkerText(result.qcodesSchema.path, 4_096) || !isAbsolute(result.qcodesSchema.path)) {
       throw new Error("Runtime fingerprint QCoDeS schema identity is invalid.");
     }
