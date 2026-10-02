@@ -16,6 +16,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256File, sha256Text, shellCacheDir } from "./integrity.mjs";
+import { withDesktopBuildLock } from "./build-lock.mjs";
+import { recoverPreparedCache } from "./prepare.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
@@ -347,11 +349,22 @@ function rebuildWithPinnedNpm(tree, packages) {
 }
 
 /**
+ * Rebuild under the cache lock (`<cache>.build.lock`): the native rebuild
+ * writes into the prepared tree that prepare replaces. A caller that already
+ * owns the lock (packaging, the test-host build) passes it as `buildLock`.
  * `options.rebuild` and `options.smokeNativeRuntime` are explicit test
  * injections (the npm rebuild and the Electron load); production never passes them.
  */
 export function prepareNativeRuntime(options = {}) {
-  const cacheDir = shellCacheDir(REPO_ROOT, options.cacheDir);
+  // The prepared tree sits directly in its cache directory.
+  const cacheDir = resolve(options.cacheDir ?? (options.tree ? dirname(resolve(options.tree)) : shellCacheDir(REPO_ROOT)));
+  return withDesktopBuildLock(cacheDir, "prepare-native", options.buildLock, () => {
+    recoverPreparedCache(cacheDir);
+    return prepareNativeRuntimeUnlocked(options, cacheDir);
+  });
+}
+
+function prepareNativeRuntimeUnlocked(options, cacheDir) {
   const tree = resolve(options.tree ?? preparedTree(cacheDir));
   const platform = process.platform;
   const verify = () => verifyNativeRuntime({

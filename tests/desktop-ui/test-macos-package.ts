@@ -8,6 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { __testUtils, packageMacOS } from "../../desktop/shell/package-macos.mjs";
 import { preparedSourceSha256, sha256Tree } from "../../desktop/shell/integrity.mjs";
 import { beginReplacement } from "../../desktop/shell/directory-transaction.mjs";
+import { acquireDesktopBuildLock } from "../../desktop/shell/build-lock.mjs";
+import { buildCodeOssTestHost } from "../../desktop/shell/build-codeoss-test-host.mjs";
+import { preparedCacheJournalPath } from "../../desktop/shell/prepare.mjs";
 import { readManagedRuntimeBuildLock } from "../../desktop/runtime/build-managed-runtime.mjs";
 import { fileURLToPath } from "node:url";
 import { symlinksAllowed } from "../desktop/posix-support.js";
@@ -380,6 +383,48 @@ describe("SHELL: macOS package output is replaced as one transaction with its ma
   });
 });
 
+describe("SHELL: Code OSS test-host build under the cache lock", () => {
+  it("refuses while another build owns the cache, finishes a pending prepare first, and hands its lock to the native step", () => {
+    const item = fixture();
+    const host = (prepareNativeRuntime: (options: Record<string, unknown>) => unknown) => buildCodeOssTestHost({
+      ...item,
+      gulpPath: join(item.tree, "node_modules", ".bin", "gulp"),
+      skipProductionChecks: true,
+      prepareNativeRuntime,
+      runBuild: () => {},
+      attestCompiled: () => ({ compiledOutputsSha256: "0".repeat(64) }),
+    });
+
+    const owner = acquireDesktopBuildLock(item.cacheDir, "package-macos");
+    try {
+      expect(() => host(() => { throw new Error("the native step must not run"); })).toThrow(/already running/i);
+    } finally {
+      owner.release();
+    }
+
+    // A crashed prepare left the usable cache parked in its backup.
+    const stamp = readFileSync(join(item.cacheDir, "PREPARED.json"), "utf8");
+    const journal = preparedCacheJournalPath(item.cacheDir);
+    const replacement = beginReplacement(journal, [item.cacheDir]);
+    mkdirSync(replacement.entries[0].candidate);
+    replacement.commitSteps(() => {})[0].run();
+
+    let handedDown: { cacheDir?: unknown; tree?: unknown; ownsLock?: boolean } = {};
+    const result = host((options) => {
+      handedDown = {
+        cacheDir: options.cacheDir,
+        tree: options.tree,
+        ownsLock: (options.buildLock as { owns(): boolean } | undefined)?.owns(),
+      };
+      return { sha256: "1".repeat(64) };
+    });
+    expect(result.tree).toBe(item.tree);
+    expect(readFileSync(join(item.cacheDir, "PREPARED.json"), "utf8")).toBe(stamp);
+    expect(fs.existsSync(journal)).toBe(false);
+    expect(handedDown).toEqual({ cacheDir: item.cacheDir, tree: item.tree, ownsLock: true });
+    expect(fs.existsSync(`${item.cacheDir}.build.lock`)).toBe(false);
+  });
+});
 describe("SHELL: controlled macOS package pipeline", () => {
   it("refuses a concurrent prepare/package owner before touching App output", () => {
     const item = fixture();

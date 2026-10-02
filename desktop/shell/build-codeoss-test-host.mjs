@@ -3,6 +3,8 @@
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { attestCompiled } from "./attest-compiled.mjs";
+import { withDesktopBuildLock } from "./build-lock.mjs";
+import { shellCacheDir } from "./integrity.mjs";
 import {
   defaultBuild,
   ensurePreparedDependencies,
@@ -10,18 +12,38 @@ import {
   verifyBuildNodeVersion,
   verifyExtensionTypeIsolation,
 } from "./package-macos.mjs";
+import { recoverPreparedCache } from "./prepare.mjs";
 import { prepareNativeRuntime } from "./prepare-native.mjs";
+
+const HERE = resolve(fileURLToPath(new URL(".", import.meta.url)));
 
 export const CODEOSS_TEST_HOST_TASKS = ["compile-build-pr", "compile-client"];
 
+/**
+ * Install, rebuild and compile under the cache lock (`<cache>.build.lock`):
+ * every step writes into the prepared tree that prepare replaces. A pending
+ * prepare transaction is finished or rolled back before the tree is read.
+ */
 export function buildCodeOssTestHost(options = {}) {
+  const cacheDir = shellCacheDir(options.repoRoot ?? resolve(HERE, "../.."), options.cacheDir);
+  return withDesktopBuildLock(cacheDir, "codeoss-test-host", options.buildLock, (buildLock) => {
+    recoverPreparedCache(cacheDir);
+    return buildCodeOssTestHostUnlocked(options, buildLock);
+  });
+}
+
+function buildCodeOssTestHostUnlocked(options, buildLock) {
   const prepared = validatePreparedInputs(options);
   const gulpPath = options.gulpPath ?? ensurePreparedDependencies(prepared.tree, true);
   if (!options.skipProductionChecks) {
     verifyBuildNodeVersion(prepared.tree);
     verifyExtensionTypeIsolation(prepared.tree);
   }
-  const nativeRuntime = (options.prepareNativeRuntime ?? prepareNativeRuntime)({ tree: prepared.tree });
+  const nativeRuntime = (options.prepareNativeRuntime ?? prepareNativeRuntime)({
+    tree: prepared.tree,
+    cacheDir: prepared.cacheDir,
+    buildLock,
+  });
   (options.runBuild ?? defaultBuild)({
     environment: { ...process.env, BUILD_SOURCEVERSION: prepared.pin.commit },
     gulpPath,

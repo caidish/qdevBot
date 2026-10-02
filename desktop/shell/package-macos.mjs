@@ -531,7 +531,7 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
     verifyExtensionTypeIsolation(prepared.tree);
   }
   const nativeRuntime = options.runBuild === undefined
-    ? prepareNativeRuntime({ tree: prepared.tree })
+    ? prepareNativeRuntime({ tree: prepared.tree, cacheDir: prepared.cacheDir, buildLock })
     : null;
 
   const installOptions = {

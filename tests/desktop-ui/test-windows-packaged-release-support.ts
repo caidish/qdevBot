@@ -9,6 +9,9 @@ import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sand
 import { sha256File } from "../../desktop/shell/integrity.mjs";
 import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
 import { __nativeRuntime, codeOssNativeBinaries, codeOssNativeModules, inventoryNativeModules, prepareNativeRuntime } from "../../desktop/shell/prepare-native.mjs";
+import { acquireDesktopBuildLock } from "../../desktop/shell/build-lock.mjs";
+import { beginReplacement } from "../../desktop/shell/directory-transaction.mjs";
+import { preparedCacheJournalPath } from "../../desktop/shell/prepare.mjs";
 import { __testUtils as __packagerTestUtils, buildCodeOssTasks } from "../../desktop/shell/package-macos.mjs";
 import {
   disposeWindowsEnvironmentReader,
@@ -734,6 +737,43 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
     expect(inventoryError(tree, "win32")).toContain("node_modules/windows-foreground-love (missing build/Release/foreground_love.node)");
     rmSync(join(tree, "node_modules", "windows-foreground-love"), { recursive: true, force: true });
     expect(inventoryError(tree, "win32")).toContain("node_modules/windows-foreground-love (not installed)");
+  });
+
+  it("rebuilds only while owning the cache lock beside the cache, and finishes a pending prepare before reading the tree", () => {
+    const { cacheDir, tree } = installedTree();
+    const injections = {
+      electronExecutable: join(tree, "missing-electron"),
+      rebuild: () => {},
+      smokeNativeRuntime: () => {},
+    };
+    const owner = acquireDesktopBuildLock(cacheDir, "prepare");
+    try {
+      let rebuilt = false;
+      expect(() => prepareNativeRuntime({ tree, ...injections, rebuild: () => { rebuilt = true; } })).toThrow(/already running/i);
+      expect(rebuilt, "nothing may be rebuilt while prepare owns the cache").toBe(false);
+      // The owner hands its lock down (packaging, the test-host build).
+      expect(() => prepareNativeRuntime({ tree, buildLock: owner, ...injections, rebuild: () => { rebuilt = true; } })).toThrow(/missing or unsafe/);
+      expect(rebuilt).toBe(true);
+    } finally {
+      owner.release();
+    }
+
+    // A crashed prepare left the cache parked in its backup.
+    write(join(tree, "marker.txt"), "the usable prepared tree\n");
+    const journal = preparedCacheJournalPath(cacheDir);
+    const replacement = beginReplacement(journal, [cacheDir]);
+    mkdirSync(replacement.entries[0].candidate);
+    replacement.commitSteps(() => {})[0].run();
+    expect(existsSync(tree)).toBe(false);
+    let seen = "";
+    expect(() => prepareNativeRuntime({
+      tree,
+      ...injections,
+      rebuild: (rebuildTree: string) => { seen = readFileSync(join(rebuildTree, "marker.txt"), "utf8"); },
+    })).toThrow(/missing or unsafe/);
+    expect(seen, "the rebuild ran on the restored tree").toBe("the usable prepared tree\n");
+    expect(existsSync(journal)).toBe(false);
+    expect(existsSync(`${cacheDir}.build.lock`)).toBe(false);
   });
 
   it("reports a required native package that was never installed", () => {
