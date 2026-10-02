@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +6,35 @@ import { DesktopConfigService } from "../../src/desktop/config-service.js";
 import {expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
 
 describe("DesktopConfigService", () => {
+  it("keeps Settings readable when an environment credential is missing or invalid", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-credential-display-"));
+    vi.stubEnv("QDEVBOT_TEST_MISSING_ENV_KEY", undefined);
+    try {
+      const directory = join(root, "config");
+      mkdirSync(directory);
+      const model = { baseUrl: "https://models.example/v1", api: "openai-completions", models: [{ id: "fixture", name: "fixture" }] };
+      const contents = JSON.stringify({ defaultModel: "missing/fixture", thinkingLevel: "off", providers: {
+        missing: { ...model, apiKeyEnv: "QDEVBOT_TEST_MISSING_ENV_KEY" },
+        invalid: { ...model, apiKeyEnv: "NOT-A-VARIABLE" },
+        both: { ...model, apiKeyEnv: "QDEVBOT_TEST_MISSING_ENV_KEY", apiKey: "synthetic-display-value" },
+      } });
+      writeFileSync(join(directory, "model.json"), contents);
+      const service = new DesktopConfigService(directory);
+      const displayed = service.get();
+      expect(displayed.configuredProviders).toEqual([
+        { provider: "missing", baseUrl: "https://models.example/v1", hasCredential: false, credentialIssue: "environment-missing" },
+        { provider: "invalid", baseUrl: "https://models.example/v1", hasCredential: false, credentialIssue: "invalid" },
+        { provider: "both", baseUrl: "https://models.example/v1", hasCredential: false, credentialIssue: "invalid" },
+      ]);
+      expect(displayed.defaultModel).toBe("missing/fixture");
+      expect(JSON.stringify(displayed)).not.toContain("synthetic-display-value");
+      expect(readFileSync(service.modelConfigPath, "utf8")).toBe(contents);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("saves BYOK config in the portable qdevBot format with private permissions", () => {
     const directory = mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-"));
     const service = new DesktopConfigService(join(directory, "config"));

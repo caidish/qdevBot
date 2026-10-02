@@ -2063,7 +2063,12 @@ export interface DesktopResponsePayloads {
   "dashboard.template.save": { template: DesktopDashboardTemplate | null; overwriteRequired: boolean };
   "dashboard.template.apply": { layout: DesktopDashboardLayout };
   "config.get": {
-    configuredProviders: Array<{ provider: string; baseUrl?: string; hasCredential: boolean }>;
+    configuredProviders: Array<{
+      provider: string;
+      baseUrl?: string;
+      hasCredential: boolean;
+      credentialIssue?: "environment-missing" | "invalid";
+    }>;
     defaultModel?: string;
     thinkingLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
     environment?: DesktopRuntimeEnvironmentSummary;

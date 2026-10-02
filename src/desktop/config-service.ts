@@ -128,11 +128,20 @@ export class DesktopConfigService {
         ? { kind: "venv" as const, path: process.env.VIRTUAL_ENV }
         : { kind: "managed" as const, path: join(qdevbotHome(), "runtime") };
     return {
-      configuredProviders: Object.entries(config.providers).map(([provider, value]) => ({
-        provider,
-        baseUrl: value.baseUrl || undefined,
-        hasCredential: Boolean(resolveProviderApiKey(provider, value)),
-      })),
+      configuredProviders: Object.entries(config.providers).map(([provider, value]) => {
+        const summary = { provider, baseUrl: value.baseUrl || undefined };
+        try {
+          return { ...summary, hasCredential: Boolean(resolveProviderApiKey(provider, value)) };
+        } catch (error) {
+          const missingEnvironment = error instanceof Error
+            && error.message === `Provider ${provider} requires environment variable ${value.apiKeyEnv}.`;
+          return {
+            ...summary,
+            hasCredential: false,
+            credentialIssue: missingEnvironment ? "environment-missing" as const : "invalid" as const,
+          };
+        }
+      }),
       defaultModel: config.defaultModel,
       thinkingLevel: config.thinkingLevel,
       environment,
