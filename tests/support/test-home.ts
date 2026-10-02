@@ -28,8 +28,8 @@ export function useTestHome(home: string): () => void {
   };
 }
 
-export function createTestHome(): { home: string; dispose: () => void } {
-  const home = mkdtempSync(join(tmpdir(), "qdevbot-test-home-"));
+export function createTestHome(parent = process.env.QDEVBOT_TEST_HOME_ROOT ?? tmpdir()): { home: string; dispose: () => void } {
+  const home = mkdtempSync(join(parent, "qdevbot-test-home-"));
   // Some runtime checks canonicalize the home and product directories.
   mkdirSync(join(home, ".qdevbot"));
   const restore = useTestHome(home);
