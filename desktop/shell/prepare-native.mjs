@@ -61,7 +61,13 @@ const CODE_OSS_NATIVE_MODULES = [
       darwin: ["build/Release/pty.node"],
     },
   },
-  // src/vs/code/electron-main/main.ts:447, Windows only; loads its binary lazily
+  // src/vs/code/electron-main/main.ts:447, Windows only; loads its binary lazily.
+  // Upstream treats it as optional (root package.json optionalDependencies, and
+  // main.ts:446-450 catches the import failure: a second launch then cannot
+  // bring the running window to the foreground). It is REQUIRED here on
+  // Windows by decision: qdevBot's Windows build compiles it like every other
+  // module, so its absence means the build failed, and a present but broken
+  // binary fails the load check like any other.
   { name: "windows-foreground-love", binaries: { win32: ["build/Release/foreground_love.node"] } },
 ];
 

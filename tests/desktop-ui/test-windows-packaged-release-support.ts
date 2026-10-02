@@ -724,6 +724,18 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
     rmSync(join(tree, "node_modules", "@vscode", "deviceid"), { recursive: true, force: true });
     expect(inventoryError(tree, "darwin")).toContain("node_modules/@vscode/deviceid (not installed)");
   });
+  it("keeps the upstream-optional windows-foreground-love required on Windows, missing or broken", () => {
+    expect(codeOssNativeBinaries("win32")).toContain("windows-foreground-love/build/Release/foreground_love.node");
+    expect(codeOssNativeModules("darwin")).not.toContain("windows-foreground-love");
+    const { tree } = installedTree();
+    compileDeclared(tree, "win32", "windows-foreground-love/build/Release/foreground_love.node");
+    compile(tree, "node_modules/unlisted-native");
+    compile(tree, "node_modules/host/node_modules/nested-native");
+    expect(inventoryError(tree, "win32")).toContain("node_modules/windows-foreground-love (missing build/Release/foreground_love.node)");
+    rmSync(join(tree, "node_modules", "windows-foreground-love"), { recursive: true, force: true });
+    expect(inventoryError(tree, "win32")).toContain("node_modules/windows-foreground-love (not installed)");
+  });
+
   it("reports a required native package that was never installed", () => {
     const { tree } = installedTree();
     rmSync(join(tree, "node_modules", "kerberos"), { recursive: true, force: true });
