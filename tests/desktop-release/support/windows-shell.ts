@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { afterAll } from "vitest";
 
 export type WindowsProcessRow = {
   pid: number;
@@ -27,6 +28,7 @@ type WindowsProcessDetailRow = {
 };
 
 let compiledEnvironmentReader: string | null = null;
+let compiledEnvironmentReaderDirectory: string | null = null;
 
 function powershellExecutable(): string {
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
@@ -96,6 +98,7 @@ function environmentReader(): string {
   ].find(existsSync);
   if (!compiler) throw new Error("The in-box C# compiler is required for Windows process evidence.");
   const directory = mkdtempSync(join(tmpdir(), "qdevbot-process-environment-"));
+  compiledEnvironmentReaderDirectory = directory;
   const executable = join(directory, "qdevbot-process-environment.exe");
   execFileSync(compiler, [
     "/nologo", "/optimize+", "/target:exe", "/platform:x64",
@@ -103,10 +106,17 @@ function environmentReader(): string {
     `/out:${executable}`,
     fileURLToPath(new URL("./windows-process-environment.cs", import.meta.url)),
   ], { stdio: "pipe", timeout: 60_000 });
-  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
   compiledEnvironmentReader = executable;
   return executable;
 }
+
+afterAll(() => {
+  if (compiledEnvironmentReaderDirectory) {
+    rmSync(compiledEnvironmentReaderDirectory, { recursive: true, force: true });
+    compiledEnvironmentReaderDirectory = null;
+    compiledEnvironmentReader = null;
+  }
+});
 
 export function windowsShellExecute(target: string): void {
   runWindowsPowerShell([
