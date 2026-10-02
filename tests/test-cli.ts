@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { testHomeEnvironment } from "./support/test-home.js";
 
 const CLI = "dist/cli.js"; // built JS path
 const tempDirs: string[] = [];
@@ -72,7 +73,7 @@ describe("CLI fail-closed argument parsing", () => {
 
     const r = spawnSync("node", [resolve(CLI), "setup", runDir], {
       cwd: "/",
-      env: { ...process.env, HOME: homeDir },
+      env: testHomeEnvironment(homeDir),
       encoding: "utf-8",
     });
 
@@ -84,7 +85,7 @@ describe("CLI fail-closed argument parsing", () => {
     const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-session-home-"));
     const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-session-run-"));
     tempDirs.push(homeDir, runDir);
-    const env = { ...process.env, HOME: homeDir };
+    const env = testHomeEnvironment(homeDir);
     const cli = resolve(CLI);
     expect(spawnSync("node", [cli, "setup", runDir], { env, encoding: "utf-8" }).status).toBe(0);
 

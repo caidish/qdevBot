@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { useTestHome } from "./support/test-home.js";
 import { parseSSEResponse, HttpMCPTransport } from "../src/mcp/http-transport.js";
 import { ToolMetadataCache } from "../src/mcp/tool-cache.js";
 import { createTransportFromConfig } from "../src/mcp/manager.js";
@@ -1065,18 +1066,15 @@ describe("ToolMetadataCache — resources", () => {
 
 describe("InstrMCPAdapter status() — resource counts", () => {
   let tmpHome: string;
-  let originalHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    // Redirect HOME so the adapter's CACHE_DIR points at a temp dir
-    originalHome = process.env.HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-"));
-    process.env.HOME = tmpHome;
+    restoreHome = useTestHome(tmpHome);
   });
 
   afterEach(() => {
-    if (originalHome !== undefined) process.env.HOME = originalHome;
-    else delete process.env.HOME;
+    restoreHome();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -1210,17 +1208,15 @@ describe("InstrMCPAdapter Desktop sweep guidance", () => {
 
 describe("InstrMCPAdapter search() — merges resources", () => {
   let tmpHome: string;
-  let originalHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    originalHome = process.env.HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-search-"));
-    process.env.HOME = tmpHome;
+    restoreHome = useTestHome(tmpHome);
   });
 
   afterEach(() => {
-    if (originalHome !== undefined) process.env.HOME = originalHome;
-    else delete process.env.HOME;
+    restoreHome();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -1312,17 +1308,15 @@ describe("InstrMCPAdapter search() — merges resources", () => {
 
 describe("InstrMCPAdapter policy-disabled tools", () => {
   let tmpHome: string;
-  let originalHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    originalHome = process.env.HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-policy-"));
-    process.env.HOME = tmpHome;
+    restoreHome = useTestHome(tmpHome);
   });
 
   afterEach(() => {
-    if (originalHome !== undefined) process.env.HOME = originalHome;
-    else delete process.env.HOME;
+    restoreHome();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 

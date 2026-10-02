@@ -4,15 +4,21 @@ import { join, parse } from "node:path";
 
 const HOME_KEYS = ["HOME", "USERPROFILE", "QDEVBOT_HOME", "HOMEDRIVE", "HOMEPATH"] as const;
 
+export function testHomeEnvironment(home: string, environment: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = { ...environment, HOME: home, USERPROFILE: home, QDEVBOT_HOME: join(home, ".qdevbot") };
+  if (process.platform === "win32") {
+    result.HOMEDRIVE = parse(home).root.replace(/[\\/]$/, "");
+    result.HOMEPATH = home.slice(result.HOMEDRIVE.length);
+  }
+  return result;
+}
+
 /** Point every home lookup (and inherited child environment) at one owned home. */
 export function useTestHome(home: string): () => void {
   const previous = HOME_KEYS.map((key) => [key, process.env[key]] as const);
-  process.env.HOME = home;
-  process.env.USERPROFILE = home;
-  process.env.QDEVBOT_HOME = join(home, ".qdevbot");
-  if (process.platform === "win32") {
-    process.env.HOMEDRIVE = parse(home).root.replace(/[\\/]$/, "");
-    process.env.HOMEPATH = home.slice(process.env.HOMEDRIVE.length);
+  const isolated = testHomeEnvironment(home);
+  for (const key of HOME_KEYS) {
+    if (isolated[key] !== undefined) process.env[key] = isolated[key];
   }
   return () => {
     for (const [key, value] of previous) {

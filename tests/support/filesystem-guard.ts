@@ -55,7 +55,10 @@ export default function setup(): () => void {
   console.log(`[test filesystem guard] protecting ${stateRoot} and ${driveRoot}`);
   const verify = createFilesystemGuard(stateRoot, driveRoot);
   return () => {
-    try { verify(); }
+    try {
+      verify();
+      console.log("[test filesystem guard] protected state and drive-root entries unchanged");
+    }
     catch (error) {
       // Vitest can log a global-teardown error yet exit zero. This guard must
       // make the command fail even when all test assertions passed.

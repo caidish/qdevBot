@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +10,7 @@ import {
 } from "../../src/desktop/declarative-station-safety.js";
 import { runDeclarativeStationSafety } from "../../src/desktop/declarative-station-safety-runner.js";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
+import { suitePython } from "./suite-python.js";
 
 describe("DesktopDeclarativeStationSafetyProvider", () => {
   it("binds the bundled identity and executes one safety operation ID once", async () => {
@@ -94,7 +95,7 @@ describe("DesktopDeclarativeStationSafetyProvider", () => {
         },
       },
     });
-    const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+    const pythonPath = suitePython();
     try {
       const invalidStop = await runDeclarativeStationSafety({
         pythonPath,

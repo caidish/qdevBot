@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { testHomeEnvironment } from "./support/test-home.js";
 
 const cliPath = resolve(__dirname, "../dist/cli.js");
 
@@ -18,7 +19,7 @@ describe("qdevbot index CLI", () => {
     writeFileSync(join(homeDir, ".qdevbot/config/model.json"), "{}");
     writeFileSync(join(homeDir, ".qdevbot/workspace/SOUL.md"), "# SOUL\nI am qdevBot.");
     writeFileSync(join(homeDir, ".qdevbot/workspace/agents/scout.md"), "---\nrole: scout\n---\n# Scout\nI explore.");
-    env = { ...process.env, HOME: homeDir };
+    env = testHomeEnvironment(homeDir);
   });
 
   afterEach(() => {
@@ -59,7 +60,7 @@ describe("qdevbot index CLI", () => {
     try {
       let threw = false;
       try {
-        execFileSync("node", [cliPath, "index"], { env: { ...process.env, HOME: empty }, encoding: "utf8" });
+        execFileSync("node", [cliPath, "index"], { env: testHomeEnvironment(empty), encoding: "utf8", timeout: 30_000 });
       } catch (e: any) {
         threw = true;
         expect(e.status).toBe(1);
