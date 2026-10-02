@@ -33,11 +33,22 @@ function wireSnapshot(snapshot: RuntimeActiveCellSnapshot): Record<string, unkno
   };
 }
 
+/**
+ * Speaks the InstrMCP JupyterLab extension's Comm protocol to a real kernel.
+ *
+ * InstrMCP pins each `mcp:active_cell` Comm to the notebook path the frontend
+ * names when it opens the Comm, and ignores snapshots for any other path
+ * (fork cdccd7c and 2.5.0; 2.4.3 had no pin). The real extension therefore
+ * opens a new Comm for a different notebook, and the kernel replaces the
+ * previous Comm of that kernel. This helper does the same.
+ */
 export class RuntimeActiveCellComm {
   private readonly socket: WebSocket;
   private readonly sessionId = randomUUID().replaceAll("-", "");
   private readonly toolbarCommId = randomUUID().replaceAll("-", "");
-  private readonly activeCellCommId = randomUUID().replaceAll("-", "");
+  private activeCellCommId = randomUUID().replaceAll("-", "");
+  private pinnedNotebookPath: string | undefined;
+  private kernelId = "";
   private snapshot: RuntimeActiveCellSnapshot;
   private messageOrdinal = 0;
   private activeCellOpen = false;
@@ -84,22 +95,35 @@ export class RuntimeActiveCellComm {
   openActiveCell(kernelId: string, snapshot: RuntimeActiveCellSnapshot): void {
     assert.equal(this.activeCellOpen, false, "active-cell Comm may be opened only once");
     this.activeCellOpen = true;
-    this.snapshot = snapshot;
-    this.send("comm_open", {
-      comm_id: this.activeCellCommId,
-      target_name: "mcp:active_cell",
-      data: { kernel_id: kernelId },
-    });
+    this.kernelId = kernelId;
+    this.openPinnedActiveCell(snapshot.notebookPath);
     this.sendActiveCellSnapshot(snapshot);
   }
 
   sendActiveCellSnapshot(snapshot: RuntimeActiveCellSnapshot): void {
     assert.equal(this.socket.readyState, WebSocket.OPEN, "managed-kernel Comm channel must remain open");
     assert.equal(this.activeCellOpen, true, "active-cell Comm must be opened before sending a snapshot");
+    if (snapshot.notebookPath !== this.pinnedNotebookPath) {
+      // A different notebook is a different Comm, as in the real extension.
+      this.activeCellCommId = randomUUID().replaceAll("-", "");
+      this.openPinnedActiveCell(snapshot.notebookPath);
+    }
     this.snapshot = snapshot;
     this.send("comm_msg", {
       comm_id: this.activeCellCommId,
       data: wireSnapshot(snapshot),
+    });
+  }
+
+  private openPinnedActiveCell(notebookPath: string | undefined): void {
+    this.pinnedNotebookPath = notebookPath;
+    this.send("comm_open", {
+      comm_id: this.activeCellCommId,
+      target_name: "mcp:active_cell",
+      data: {
+        kernel_id: this.kernelId,
+        ...(notebookPath === undefined ? {} : { notebook_path: notebookPath }),
+      },
     });
   }
 
