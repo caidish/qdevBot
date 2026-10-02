@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopInstalledPackageDriverAuthority, DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
   DesktopRuntimeEnvironmentService,
@@ -26,7 +26,9 @@ function trackedRoot(prefix: string): string {
   ownedRoots.add(root);
   return root;
 }
-afterEach(() => { for (const root of ownedRoots) rmSync(root, { recursive: true, force: true }); ownedRoots.clear(); });
+function removeOwnedRoots(): void { console.log(`[runtime temp cleanup] ${ownedRoots.size}`); for (const root of ownedRoots) rmSync(root, { recursive: true, force: true }); ownedRoots.clear(); }
+afterEach(removeOwnedRoots);
+afterAll(removeOwnedRoots);
 
 /**
  * Builds the layout the host platform actually uses. POSIX puts the interpreter
@@ -369,7 +371,7 @@ describe("DesktopRuntimeEnvironmentService managed layout", () => {
   });
 
   it("recognizes only the exact packaged managed-runtime launcher layout", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
+    const root = trackedRoot("qdevbot-runtime-layout-");
     const release = join(root, "release");
     if (process.platform === "win32") {
       mkdirSync(join(release, "venv", "Scripts"), { recursive: true });
@@ -452,7 +454,7 @@ describe("DesktopRuntimeEnvironmentService managed layout", () => {
 
 describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService managed layout on Windows", () => {
   it("recognizes only the exact packaged managed-runtime layout", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-layout-"));
+    const root = trackedRoot("qdevbot-runtime-layout-");
     const release = join(root, "release");
     mkdirSync(join(release, "venv", "Scripts"), { recursive: true });
     mkdirSync(join(release, "python"), { recursive: true });
@@ -493,7 +495,7 @@ describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService m
     // was, an ordinary venv was read as a managed runtime, failed the base-prefix
     // guard, and kept a prefix one level too high — the bootstrap then found no
     // `pyvenv.cfg` there and reported the environment as unavailable.
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-plain-venv-"));
+    const root = trackedRoot("qdevbot-plain-venv-");
     mkdirSync(join(root, "venv", "Scripts"), { recursive: true });
     writeFileSync(join(root, "venv", "pyvenv.cfg"), "version_info = 3.12.12\n", "utf8");
     writeFileSync(join(root, "venv", "Scripts", "python.exe"), "python\n", "utf8");
@@ -517,7 +519,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("discovers managed, Conda, and venv candidates and reports exact compatibility", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const root = trackedRoot("qdevbot-runtime-env-");
     const conda = makeEnvironment(root, "conda-env");
     const venv = makeEnvironment(root, "venv", "venv");
     const service = new DesktopRuntimeEnvironmentService({
@@ -549,7 +551,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("persists only a ready explicit selection with private permissions", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const root = trackedRoot("qdevbot-runtime-env-");
     const conda = makeEnvironment(root, "conda-env");
     const service = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
@@ -569,7 +571,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("defaults to the managed runtime instead of silently selecting a discovered environment", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const root = trackedRoot("qdevbot-runtime-env-");
     const conda = makeEnvironment(root, "conda-env");
     const managed = join(root, "managed-missing");
     const service = new DesktopRuntimeEnvironmentService({
@@ -586,7 +588,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("uses an explicit Desktop Python environment override without persisting a user selection", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const root = trackedRoot("qdevbot-runtime-env-");
     const conda = makeEnvironment(root, "configured-conda");
     const pythonPath = pythonForEnvironment(conda, "conda");
     const service = new DesktopRuntimeEnvironmentService({
@@ -609,7 +611,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("blocks incompatible selection and surfaces all missing runtime packages", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const root = trackedRoot("qdevbot-runtime-env-");
     const venv = makeEnvironment(root, "venv", "venv");
     const service = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
@@ -644,7 +646,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("fails closed on a corrupted persisted selection", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-env-"));
+    const root = trackedRoot("qdevbot-runtime-env-");
     const config = join(root, "config");
     mkdirSync(config);
     writeFileSync(join(config, "desktop-runtime.json"), JSON.stringify({ schemaVersion: 99, selected: { kind: "conda", path: "relative" } }), "utf8");
@@ -660,7 +662,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("attests a stable exact runtime fingerprint bound to canonical dependency requirements", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-"));
+    const root = trackedRoot("qdevbot-runtime-fingerprint-");
     const conda = makeEnvironment(root, "conda-env");
     const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
     const service = new DesktopRuntimeEnvironmentService({
@@ -694,7 +696,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("re-attests a retained managed release while preserving the frozen logical runtime identity", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-retained-runtime-fingerprint-"));
+    const root = trackedRoot("qdevbot-retained-runtime-fingerprint-");
     const runtimeRoot = join(root, "runtime");
     const releasesRoot = managedRuntimeReleasesDirectory(runtimeRoot);
     const oldRelease = makeEnvironment(releasesRoot, "old-release", "managed");
@@ -734,7 +736,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("re-attests an unchanged recorded Conda environment even when another runtime is selected", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-recorded-conda-fingerprint-"));
+    const root = trackedRoot("qdevbot-recorded-conda-fingerprint-");
     const recorded = makeEnvironment(root, "recorded-conda");
     const selected = makeEnvironment(root, "selected-conda");
     const service = makeFingerprintService(root, selected);
@@ -755,7 +757,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("reuses one expensive fingerprint during a Station-list verification window", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-verification-cache-"));
+    const root = trackedRoot("qdevbot-runtime-verification-cache-");
     const conda = makeEnvironment(root, "conda-env");
     const runner = vi.fn((pythonPath: string, dependencies: string[]) => compatibleFingerprint(pythonPath, dependencies));
     const service = makeFingerprintService(root, conda, { fingerprintRunner: runner });
@@ -774,7 +776,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("rejects incomplete or malformed fingerprint evidence", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-invalid-"));
+    const root = trackedRoot("qdevbot-runtime-fingerprint-invalid-");
     const conda = makeEnvironment(root, "conda-env");
     const service = new DesktopRuntimeEnvironmentService({
       configDirectory: join(root, "config"),
@@ -790,7 +792,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("returns explicit missing and marker-inapplicable dependency evidence", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-missing-"));
+    const root = trackedRoot("qdevbot-runtime-fingerprint-missing-");
     const conda = makeEnvironment(root, "conda-env");
     const service = makeFingerprintService(root, conda, {
       dependencyNormalizer: (_pythonPath, dependencies) => dependencies.map((requirement, inputIndex) => ({
@@ -826,7 +828,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("fails closed on dependency-normalizer omission, remapping, extras, and credentials", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-normalizer-"));
+    const root = trackedRoot("qdevbot-runtime-fingerprint-normalizer-");
     const conda = makeEnvironment(root, "conda-env");
     const omitted = makeFingerprintService(root, conda, {
       dependencyNormalizer: (_pythonPath, dependencies) => normalizedDependencies(dependencies).slice(0, 1),
@@ -845,7 +847,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("rejects mismatched dependency, schema, and package artifact evidence", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-evidence-"));
+    const root = trackedRoot("qdevbot-runtime-fingerprint-evidence-");
     const conda = makeEnvironment(root, "conda-env");
     const mismatch = makeFingerprintService(root, conda, {
       fingerprintRunner: (pythonPath, dependencies) => {
@@ -875,7 +877,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 
   it("strips unknown worker fields and never returns raw probe failures", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-fingerprint-redaction-"));
+    const root = trackedRoot("qdevbot-runtime-fingerprint-redaction-");
     const conda = makeEnvironment(root, "conda-env");
     const secret = "sk-supersecretvalue";
     const sanitized = makeFingerprintService(root, conda, {
@@ -1031,7 +1033,7 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
   }
 
   it("attests symlinked and copied venvs without executing .pth hooks and detects package-tree mutation", () => {
-    const temporaryRoot = mkdtempSync(join(tmpdir(), "qdevbot-runtime-real-worker-"));
+    const temporaryRoot = trackedRoot("qdevbot-runtime-real-worker-");
     const root = pythonCanonicalPath(temporaryRoot);
     try {
       const isolatedEnvironment = join(root, "isolated");
