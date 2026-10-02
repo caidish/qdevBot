@@ -1,9 +1,20 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopConfigService } from "../../src/desktop/config-service.js";
 import {expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed} from "./posix-support.js";
+
+const ownedRoots = new Set<string>();
+function configRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-"));
+  ownedRoots.add(root);
+  return root;
+}
+afterEach(() => {
+  for (const root of ownedRoots) rmSync(root, { recursive: true, force: true });
+  ownedRoots.clear();
+});
 
 describe("DesktopConfigService", () => {
   it("keeps Settings readable when an environment credential is missing or invalid", () => {
@@ -58,7 +69,7 @@ describe("DesktopConfigService", () => {
   });
 
   it("saves BYOK config in the portable qdevBot format with private permissions", () => {
-    const directory = mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-"));
+    const directory = configRoot();
     const service = new DesktopConfigService(join(directory, "config"));
     const result = service.saveProvider({
       provider: "openai",
@@ -84,7 +95,7 @@ describe("DesktopConfigService", () => {
   });
 
   it("never returns credentials and preserves a saved key when the edit field is blank", () => {
-    const service = new DesktopConfigService(join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config"));
+    const service = new DesktopConfigService(join(configRoot(), "config"));
     service.saveProvider({ provider: "custom", apiKey: "secret", defaultModel: "model-a" });
     service.saveProvider({ provider: "custom", apiKey: "", defaultModel: "model-b" });
 
@@ -98,7 +109,7 @@ describe("DesktopConfigService", () => {
       data: [{ id: "gpt-5.6-terra" }, { id: "other-model" }],
     }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const service = new DesktopConfigService(
-      join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config"),
+      join(configRoot(), "config"),
       fetchMock as typeof fetch,
     );
     service.saveProvider({
@@ -125,7 +136,7 @@ describe("DesktopConfigService", () => {
 
   it("fails closed on rejected credentials and refuses insecure credential endpoints before persistence", async () => {
     const rejected = vi.fn(async () => new Response("unauthorized secret detail", { status: 401 }));
-    const directory = join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config");
+    const directory = join(configRoot(), "config");
     const service = new DesktopConfigService(directory, rejected as typeof fetch);
     service.saveProvider({ provider: "custom", baseUrl: "https://models.example/v1", apiKey: "never-echo", defaultModel: "model" });
     expect(await service.verifyProvider("custom")).toMatchObject({
@@ -152,7 +163,7 @@ describe("DesktopConfigService", () => {
   });
 
   it("requires confirmation to remove a credential and selects a remaining default model", () => {
-    const service = new DesktopConfigService(join(mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-")), "config"));
+    const service = new DesktopConfigService(join(configRoot(), "config"));
     service.saveProvider({ provider: "first", baseUrl: "https://first.example/v1", apiKey: "first-secret", defaultModel: "model-a" });
     service.saveProvider({ provider: "second", baseUrl: "https://second.example/v1", apiKey: "second-secret", defaultModel: "model-b" });
 
@@ -167,7 +178,7 @@ describe("DesktopConfigService", () => {
   });
 
   it("rejects symlinked configuration and a concurrent live writer without mutating the existing key", () => {
-    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-"));
+    const root = configRoot();
     const configDirectory = join(root, "config");
     const service = new DesktopConfigService(configDirectory);
     service.saveProvider({ provider: "first", apiKey: "first-secret", defaultModel: "model-a" });
