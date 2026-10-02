@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopInstalledPackageDriverAuthority, DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
   DesktopRuntimeEnvironmentService,
@@ -26,9 +26,10 @@ function trackedRoot(prefix: string): string {
   ownedRoots.add(root);
   return root;
 }
-function removeOwnedRoots(): void { console.log(`[runtime temp cleanup] ${ownedRoots.size}`); for (const root of ownedRoots) rmSync(root, { recursive: true, force: true }); ownedRoots.clear(); }
-afterEach(removeOwnedRoots);
-afterAll(removeOwnedRoots);
+afterEach(() => {
+  for (const root of ownedRoots) rmSync(root, { recursive: true, force: true });
+  ownedRoots.clear();
+});
 
 /**
  * Builds the layout the host platform actually uses. POSIX puts the interpreter
