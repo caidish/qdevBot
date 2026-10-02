@@ -169,7 +169,7 @@ export function resolveProviderApiKey(
   }
   if (config.apiKeyEnv !== undefined) {
     if (typeof config.apiKeyEnv !== "string" || !/^[A-Z_][A-Z0-9_]{0,127}$/.test(config.apiKeyEnv)) {
-      throw new Error(`Provider ${providerName} has an invalid apiKeyEnv name.`);
+      throw new Error(`Provider ${providerName} has an invalid apiKeyEnv name; allowed pattern: ^[A-Z_][A-Z0-9_]{0,127}$.`);
     }
     const value = environment[config.apiKeyEnv];
     if (!value) throw new Error(`Provider ${providerName} requires environment variable ${config.apiKeyEnv}.`);

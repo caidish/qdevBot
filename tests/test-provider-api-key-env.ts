@@ -46,6 +46,14 @@ describe("provider apiKeyEnv", () => {
     expect(() => resolveProviderApiKey("fixture", provider(), {})).toThrow(/requires environment variable QDEVBOT_TEST_PROVIDER_KEY/);
   });
 
+  it("explains the allowed environment-name pattern without echoing the invalid name", () => {
+    let message = "";
+    try { resolveProviderApiKey("fixture", provider({ apiKeyEnv: "INVALID-INPUT-MUST-STAY-PRIVATE" }), {}); }
+    catch (error) { message = (error as Error).message; }
+    expect(message).toContain("^[A-Z_][A-Z0-9_]{0,127}$");
+    expect(message).not.toContain("INVALID-INPUT-MUST-STAY-PRIVATE");
+  });
+
   it("does not persist the environment value through load, use, and save", async () => {
     vi.stubEnv("QDEVBOT_TEST_PROVIDER_KEY", "synthetic-roundtrip-key");
     initializeUserDir(join(import.meta.dirname, "../workspace"));
