@@ -4,11 +4,14 @@ const releaseSuite = Boolean(process.env.QDEVBOT_RELEASE_SUITE);
 
 export default defineConfig({
   test: {
+    setupFiles: ["tests/support/test-home.setup.ts"],
+    globalSetup: ["tests/support/filesystem-guard.ts"],
     include: ["tests/**/*.ts", "tests/**/*.tsx"],
     // *.py: python tests. tests/e2e/support: shared E2E harness (not a test file).
     exclude: [
       "tests/**/*.py",
       "tests/e2e/support/**",
+      "tests/support/**",
       "tests/desktop-codeoss/**/*.spec.ts",
       "tests/desktop-codeoss/playwright.config.ts",
       "tests/desktop-codeoss/support/**",
