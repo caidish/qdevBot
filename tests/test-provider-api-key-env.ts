@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { loadConfig, saveConfig, getQdevBotDir, initializeUserDir, resolveProviderApiKey, type ProviderConfig } from "../src/config.js";
 import { registerConfiguredProviders } from "../src/model-resolver.js";
 import { DesktopConfigService } from "../src/desktop/config-service.js";
@@ -30,7 +32,13 @@ describe("provider apiKeyEnv", () => {
   });
 
   it("rejects both credential fields and invalid variable names", () => {
-    expect(() => resolveProviderApiKey("fixture", provider({ apiKey: "literal" }), {})).toThrow(/not both/);
+    const literalValue = "synthetic-conflicting-value";
+    let message = "";
+    try { resolveProviderApiKey("fixture", provider({ apiKey: literalValue }), {}); }
+    catch (error) { message = (error as Error).message; }
+    expect(message).toMatch(/not both/);
+    expect(message).not.toContain(literalValue);
+    expect(message).not.toContain("QDEVBOT_TEST_PROVIDER_KEY");
     expect(() => resolveProviderApiKey("fixture", provider({ apiKeyEnv: "BAD-NAME" }), {})).toThrow(/invalid apiKeyEnv/);
   });
 
@@ -47,6 +55,9 @@ describe("provider apiKeyEnv", () => {
     saveConfig(config);
     const loaded = loadConfig();
     expect(resolveProviderApiKey("fixture", loaded.models.providers.fixture)).toBe("synthetic-roundtrip-key");
+    const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+    await registerConfiguredProviders(new ModelRegistry(runtime), runtime, loaded.models.providers);
+    expect(runtime.hasConfiguredAuth("fixture")).toBe(true);
     saveConfig(loaded);
     const contents = readFileSync(join(getQdevBotDir(), "config", "model.json"), "utf8");
     expect(contents).toContain('"apiKeyEnv": "QDEVBOT_TEST_PROVIDER_KEY"');
@@ -72,7 +83,23 @@ describe("provider apiKeyEnv", () => {
     expect(JSON.parse(readFileSync(service.modelConfigPath, "utf8")).providers["fixture-openai"].apiKeyEnv).toBe("QDEVBOT_TEST_PROVIDER_KEY");
   });
 
-  it("sends the resolved credential as the agent bearer to a local fake provider", async () => {
+  it("removes the environment reference when saving an explicit literal replacement", () => {
+    initializeUserDir(join(import.meta.dirname, "../workspace"));
+    const config = loadConfig();
+    config.models.providers = { "fixture-openai": provider() };
+    config.agent.defaultModel = "fixture-openai/fixture-model";
+    saveConfig(config);
+    const service = new DesktopConfigService(join(getQdevBotDir(), "config"));
+    service.saveProvider({ provider: "fixture-openai", apiKey: "synthetic-literal-replacement", defaultModel: "fixture-model" });
+    const saved = JSON.parse(readFileSync(service.modelConfigPath, "utf8")).providers["fixture-openai"];
+    expect(saved.apiKey).toBe("synthetic-literal-replacement");
+    expect(saved.apiKeyEnv).toBeUndefined();
+  });
+
+  it.each([
+    { name: "the selected environment-backed provider", crossProvider: false },
+    { name: "the existing cross-provider environment fallback (issue #74)", crossProvider: true },
+  ])("sends the resolved agent bearer for $name", async ({ crossProvider }) => {
     vi.stubEnv("QDEVBOT_TEST_PROVIDER_KEY", "synthetic-agent-key");
     let bearer: string | undefined;
     const server = createServer((request, response) => {
@@ -83,25 +110,35 @@ describe("provider apiKeyEnv", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     let bot: Awaited<ReturnType<typeof import("../src/agent.js").createQdevBotSession>> | undefined;
+    let beforeBytes: Buffer | undefined;
+    const modelPath = join(getQdevBotDir(), "config", "model.json");
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Fake provider did not bind");
       initializeUserDir(join(import.meta.dirname, "../workspace"));
       const config = loadConfig();
-      config.models.providers = { fixture: provider({ baseUrl: `http://127.0.0.1:${address.port}/v1` }) };
+      const selected = provider({ baseUrl: `http://127.0.0.1:${address.port}/v1`, ...(crossProvider ? { apiKeyEnv: undefined } : {}) });
+      config.models.providers = { fixture: selected, ...(crossProvider ? { donor: provider() } : {}) };
       config.agent.defaultModel = "fixture/fixture-model";
       config.mcp = {};
       saveConfig(config);
+      beforeBytes = readFileSync(modelPath);
       const { createQdevBotSession } = await import("../src/agent.js");
       bot = await createQdevBotSession({ cwd: process.env.HOME, instrumentAccess: "disabled" });
       await bot.session.prompt("Reply OK");
       expect(bearer).toBe("Bearer synthetic-agent-key");
       expect(bot.session.getLastAssistantText()).toBe("OK");
     } finally {
-      await bot?.dispose();
-      bot?.memoryManager.close();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      try {
+        await bot?.dispose();
+      } finally {
+        try { bot?.memoryManager.close(); }
+        finally {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      }
     }
+    expect(readFileSync(modelPath)).toEqual(beforeBytes);
   });
 });
