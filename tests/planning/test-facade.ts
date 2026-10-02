@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -6,6 +6,7 @@ import { createPlanningSystem } from "../../src/planning/index.js";
 
 describe("createPlanningSystem", () => {
   let workspaceDir: string;
+  afterEach(() => rmSync(workspaceDir, { recursive: true, force: true }));
   beforeEach(() => {
     workspaceDir = mkdtempSync(join(tmpdir(), "planning-facade-"));
   });
