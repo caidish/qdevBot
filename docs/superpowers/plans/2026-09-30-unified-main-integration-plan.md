@@ -308,6 +308,33 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
   - 项目经理尚未裁定的两项：安全超时后在 App 内重新执行安全计划；教程被修正版 Station 恢复后没有下一步可走。
   - 步骤 5 起的后续工作。
 
+## 9c. 无人值守夜间验收（2026-10-02 凌晨，项目经理授权）
+
+- **测试残留**：真实用户目录 `~/.qdevbot` 下由测试生成的残留已整体移出，没有删除，暂存在本机 `.opencode/artifacts/quarantine-qdevbot-home-2026-10-02/`。施工期间测试已加入全局隔离和守卫；之后各轮门禁前后对比该目录，变化数均为 0。
+- **Docker 端到端冒烟**：通过，reward=1。
+  - 模型 `deepseek-flash`；密钥通过新增字段 `apiKeyEnv` 从环境变量读取（`27bc351`，评审修正 `fbe4bba..729e021`）。
+  - 运行 564 秒，产出 3 个 `.db`、3 张图，以及 6.9 KB 的分析结论。
+  - qdevbench 上游 sidecar 镜像当前无法构建出可用的 MCP 服务：fastmcp/mcp 没有设版本上限，安装到了 4.x/2.x，而 instrMCP 2.3.6 在这两个版本下无法导入。本次在本机加了一层版本钉住后才完成运行。修复建议已写成草稿，见 `.superpowers/sdd/round2/qdevbench-sidecar-issue-draft.md`。
+  - Agent 在容器里执行了 `env`，密钥因此进入工具输出，被模型看到，也写进了本地日志。本地日志已脱敏。已开 issue #73（工具子进程不应继承密钥）和 #74（跨 provider 借用密钥）。
+- **Windows L3**（`878d5da`，以"失败后继续"模式跑完全部套件）：
+
+  | 套件 | 结果 |
+  |---|---|
+  | integration | 655/655 |
+  | native-driver-capability-windows | 全过 |
+  | native-driver-probe-windows | 44/44 |
+  | custom-safety-runtime | 1/1 |
+  | device-write-fence-runtime | 5/5 |
+  | real-runtime | 250/251。失败的 1 项是计时上限 3.8 秒的测试，单独重跑 3/3 通过，上一轮也通过 |
+  | codeoss-unit、codeoss-fixture | 无法运行 |
+
+  后两项无法运行的原因：本机 Visual Studio 缺少 Spectre 缓解库，Code OSS 的原生模块编译失败（MSB8040）。安装这个组件需要管理员权限，经项目经理同意后才能装。Windows 打包冒烟因同一原因受阻。
+- **夜间修复的 L3 问题**：
+  - PKG-2 测试会意外加载到上层目录里的依赖，导致缺依赖的情况被掩盖：`8a4dfc7`。
+  - 安装扩展时的目录替换，在 Windows 上偶发重命名被拒，已改为重试：`31cbc30`。
+  - 实机测试回归 `a23c252`、`5211410`、`878d5da`。起因有三：Windows 线在 L3 之后自行把 instrMCP pin 改成了 fork，fork 要求连接绑定 notebook，旧测试没有按此打开连接；合并时两边的同一条断言被拼成了自相矛盾的一条；读取内核结果文件时存在竞态。
+- 远端 `integration/unified-main` = `878d5da`，没有触发 CI。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
