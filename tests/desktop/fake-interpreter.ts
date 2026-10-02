@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, basename } from "node:path";
 
 /**
  * A fake interpreter a suite can hand to production code and then observe.
@@ -26,6 +26,15 @@ import { dirname, join, resolve } from "node:path";
  */
 const CSC = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
 let cachedWindowsShim: Buffer | undefined;
+const fakeInterpreterArgvDirectories = new Set<string>();
+
+/** Remove argv siblings left when a fake host is terminated before its finally block. */
+export function cleanupFakeInterpreterArtifacts(): void {
+  for (const directory of fakeInterpreterArgvDirectories) {
+    try { rmSync(directory, { recursive: true, force: true }); } catch { /* guard reports an open holder */ }
+  }
+  fakeInterpreterArgvDirectories.clear();
+}
 
 interface FakeWindowsInterpreterDiscovery {
   prefix: string;
@@ -294,6 +303,7 @@ export function writeFakeInterpreter(directory: string, name: string, body: stri
   const scriptPath = join(directory, `${name}.js`);
   const sourcePath = join(directory, `${name}.cs`);
   const executablePath = join(directory, `${name}.exe`);
+  fakeInterpreterArgvDirectories.add(join(dirname(directory), `${basename(directory)}.argv`));
   const discovery = writeFakeWindowsPywin32Layout(directory);
   if (!existsSync(CSC)) throw new Error(`A fake interpreter needs the .NET Framework compiler at ${CSC}.`);
   writeFileSync(scriptPath, [
