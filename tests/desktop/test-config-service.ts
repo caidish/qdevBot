@@ -35,6 +35,28 @@ describe("DesktopConfigService", () => {
     }
   });
 
+  it("does not make a connection-test request when the literal credential is empty", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-desktop-empty-credential-"));
+    try {
+      const directory = join(root, "config");
+      mkdirSync(directory);
+      writeFileSync(join(directory, "model.json"), JSON.stringify({
+        defaultModel: "openai/fixture", thinkingLevel: "off", providers: { openai: {
+          baseUrl: "https://models.example/v1", api: "openai-completions", apiKey: "", models: [{ id: "fixture", name: "fixture" }],
+        } },
+      }));
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [{ id: "fixture" }] }), { status: 200 }));
+      const service = new DesktopConfigService(directory, fetchMock as typeof fetch);
+      expect(await service.verifyProvider("openai")).toMatchObject({
+        provider: "openai", reachable: false, credentialAccepted: false, configuredModelAvailable: false,
+        message: expect.stringMatching(/credential.*missing/i),
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("saves BYOK config in the portable qdevBot format with private permissions", () => {
     const directory = mkdtempSync(join(tmpdir(), "qdevbot-desktop-config-"));
     const service = new DesktopConfigService(join(directory, "config"));

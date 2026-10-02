@@ -212,8 +212,18 @@ export class DesktopConfigService {
     const config = this.load();
     const configured = config.providers[provider];
     if (!configured) throw new Error(`Provider is not configured: ${provider}.`);
-    const url = verifiedModelsUrl(provider, configured.baseUrl);
     const apiKey = resolveProviderApiKey(provider, configured);
+    if (!apiKey) {
+      return {
+        provider,
+        reachable: false,
+        credentialAccepted: false,
+        configuredModelAvailable: false,
+        latencyMs: 0,
+        message: "Provider credential is missing. Configure an API key before testing the connection.",
+      };
+    }
+    const url = verifiedModelsUrl(provider, configured.baseUrl);
     const modelId = modelIdFromReference(provider, config.defaultModel);
     const startedAt = Date.now();
     let response: Response;
