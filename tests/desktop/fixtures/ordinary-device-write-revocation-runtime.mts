@@ -73,7 +73,8 @@ function runtimeDiagnosticExcerpt(runtimeRoot: string): string {
 
 async function waitForFile(path: string, label: string, timeoutMs = 15_000): Promise<void> {
   const startedAt = Date.now();
-  while (!existsSync(path)) {
+  // Python's write_text creates the file before it writes the content.
+  while (!existsSync(path) || statSync(path).size === 0) {
     if (Date.now() - startedAt >= timeoutMs) throw new Error(`${label} did not appear within ${timeoutMs}ms.`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
