@@ -300,11 +300,18 @@ export async function createQdevBotSession(
     throw new Error(`Exact model ${provider}/${modelId} is not configured and available; fallback is disabled for Desktop Sessions.`);
   }
 
-  // Ensure authStorage has the API key for the model's provider name
-  if (model && modelResolution !== "exact" && !modelRuntime.hasConfiguredAuth(model.provider)) {
-    const firstKey = firstConfiguredProviderApiKey(config.models.providers);
-    if (firstKey) {
-      await modelRuntime.setRuntimeApiKey(model.provider, firstKey);
+  // The selected provider is in use at startup. Unconfigured built-ins retain
+  // the compatibility fallback; configured providers must resolve their own
+  // credential and may never receive another provider's key.
+  if (model && !modelRuntime.hasConfiguredAuth(model.provider)) {
+    const configured = config.models.providers[model.provider];
+    if (configured) {
+      const selectedKey = resolveProviderApiKey(model.provider, configured);
+      if (!selectedKey) throw new Error(`Provider ${model.provider} has no configured credential.`);
+      await modelRuntime.setRuntimeApiKey(model.provider, selectedKey);
+    } else if (modelResolution !== "exact") {
+      const firstKey = firstConfiguredProviderApiKey(config.models.providers);
+      if (firstKey) await modelRuntime.setRuntimeApiKey(model.provider, firstKey);
     }
   }
 

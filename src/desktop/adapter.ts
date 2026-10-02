@@ -3502,7 +3502,8 @@ export class DesktopAdapter {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const expectedConfigurationFailure = /^Exact model .* is not configured and available; fallback is disabled/.test(message)
-        || /^Exact model provider .* has no configured credential; cross-provider credential fallback is disabled/.test(message);
+        || /^Exact model provider .* has no configured credential; cross-provider credential fallback is disabled/.test(message)
+        || /^Provider .* (requires environment variable|has no configured credential|has an invalid apiKeyEnv name)/.test(message);
       if (!expectedConfigurationFailure) throw error;
       this.emit("agent.error", { message, recoverable: true }, request.requestId);
       this.emit("notification", {

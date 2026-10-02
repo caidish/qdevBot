@@ -130,14 +130,14 @@ describe("provider apiKeyEnv", () => {
       if (!address || typeof address === "string") throw new Error("Fake provider did not bind");
       initializeUserDir(join(import.meta.dirname, "../workspace"));
       const config = loadConfig();
-      const selected = provider({ baseUrl: `http://127.0.0.1:${address.port}/v1`, ...(crossProvider ? { apiKeyEnv: undefined } : {}) });
+      const selected = provider({ baseUrl: `http://127.0.0.1:${address.port}/v1` });
       const unavailable = unused === "both"
         ? provider({ apiKey: "synthetic-conflicting-unused" })
         : provider({ apiKeyEnv: unused === "invalid" ? "INVALID-PRIVATE-INPUT" : "QDEVBOT_TEST_UNUSED_KEY" });
-      config.models.providers = {
-        ...(unused ? { unavailable } : {}), fixture: selected, ...(crossProvider ? { donor: provider() } : {}),
-      };
-      config.agent.defaultModel = "fixture/fixture-model";
+      config.models.providers = crossProvider
+        ? { donor: provider({ baseUrl: `http://127.0.0.1:${address.port}/v1` }) }
+        : { ...(unused ? { unavailable } : {}), fixture: selected };
+      config.agent.defaultModel = crossProvider ? "missing/fixture-model" : "fixture/fixture-model";
       config.mcp = {};
       saveConfig(config);
       beforeBytes = readFileSync(modelPath);
@@ -172,7 +172,6 @@ describe("provider apiKeyEnv", () => {
     let requests = 0;
     const server = createServer((_request, response) => { requests++; response.end(); });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    let bot: Awaited<ReturnType<typeof import("../src/agent.js").createQdevBotSession>> | undefined;
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Fake provider did not bind");
@@ -187,13 +186,9 @@ describe("provider apiKeyEnv", () => {
       config.mcp = {};
       saveConfig(config);
       const { createQdevBotSession } = await import("../src/agent.js");
-      bot = await createQdevBotSession({ cwd: process.env.HOME, instrumentAccess: "disabled", modelResolution: mode });
       let message = "";
-      try { await bot.session.prompt("Reply OK"); }
+      try { await createQdevBotSession({ cwd: process.env.HOME, instrumentAccess: "disabled", modelResolution: mode }); }
       catch (error) { message = (error as Error).message; }
-      if (!message) {
-        message = (bot.session.messages.at(-1) as { errorMessage?: string } | undefined)?.errorMessage ?? "";
-      }
       expect(message).toMatch(problem === "missing"
         ? /Provider missing requires environment variable QDEVBOT_TEST_SELECTED_KEY/
         : problem === "both" ? /Provider missing.*not both/ : /Provider missing.*invalid apiKeyEnv/);
@@ -202,14 +197,8 @@ describe("provider apiKeyEnv", () => {
       expect(message).not.toContain("INVALID-PRIVATE-INPUT");
       expect(requests).toBe(0);
     } finally {
-      try { await bot?.dispose(); }
-      finally {
-        try { bot?.memoryManager.close(); }
-        finally {
-          server.closeAllConnections();
-          await new Promise<void>((resolve) => server.close(() => resolve()));
-        }
-      }
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

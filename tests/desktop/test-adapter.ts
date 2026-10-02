@@ -527,6 +527,17 @@ function setup(options: {
 }
 
 describe("DesktopAdapter", () => {
+  it("keeps the Project available when the selected Agent provider reports a missing credential", async () => {
+    const { adapter, createAgentBridge, events, projectPath } = setup();
+    createAgentBridge.mockRejectedValueOnce(new Error("Provider missing requires environment variable TEST_PROVIDER_KEY."));
+    const response = await adapter.handle(request("initialize", { projectPath }));
+    expect(response.ok).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({
+      eventType: "notification",
+      payload: expect.objectContaining({ title: "Agent unavailable" }),
+    }));
+  });
+
   it("requires and hashes manual safety acceptance for a non-bundled Station before control starts", async () => {
     const descriptor = simulatedStationControlDescriptor();
     descriptor.safetyProvider = {
