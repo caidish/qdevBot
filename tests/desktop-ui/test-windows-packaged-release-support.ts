@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sandbox-host.mjs";
 import { sha256File } from "../../desktop/shell/integrity.mjs";
 import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
-import { codeOssNativeModules, inventoryNativeModules, prepareNativeRuntime } from "../../desktop/shell/prepare-native.mjs";
+import { __nativeRuntime, codeOssNativeBinaries, codeOssNativeModules, inventoryNativeModules, prepareNativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { __testUtils as __packagerTestUtils, buildCodeOssTasks } from "../../desktop/shell/package-macos.mjs";
 import {
   disposeWindowsEnvironmentReader,
@@ -581,12 +581,42 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
     "native-watchdog",
     "node-pty",
   ];
+  const WINDOWS_BINARIES = [
+    "@parcel/watcher/build/Release/watcher.node",
+    "@vscode/deviceid/build/Release/windows.node",
+    "@vscode/policy-watcher/build/Release/vscode-policy-watcher.node",
+    "@vscode/spdlog/build/Release/spdlog.node",
+    "@vscode/sqlite3/build/Release/vscode-sqlite3.node",
+    "@vscode/windows-ca-certs/build/Release/crypt32.node",
+    "@vscode/windows-mutex/build/Release/CreateMutex.node",
+    "@vscode/windows-process-tree/build/Release/windows_process_tree.node",
+    "@vscode/windows-registry/build/Release/winregistry.node",
+    "kerberos/build/Release/kerberos.node",
+    "native-is-elevated/build/Release/iselevated.node",
+    "native-keymap/build/Release/keymapping.node",
+    "native-watchdog/build/Release/watchdog.node",
+    "node-pty/build/Release/pty.node",
+    "node-pty/build/Release/conpty.node",
+    "node-pty/build/Release/conpty_console_list.node",
+    "windows-foreground-love/build/Release/foreground_love.node",
+  ];
+  const MACOS_BINARIES = [
+    "@parcel/watcher/build/Release/watcher.node",
+    "@vscode/deviceid/build/Release/windows.node",
+    "@vscode/spdlog/build/Release/spdlog.node",
+    "@vscode/sqlite3/build/Release/vscode-sqlite3.node",
+    "kerberos/build/Release/kerberos.node",
+    "native-keymap/build/Release/keymapping.node",
+    "native-watchdog/build/Release/watchdog.node",
+    "node-pty/build/Release/pty.node",
+  ];
 
   /** A prepared tree right after `npm ci --ignore-scripts`: every native package present, none compiled. */
   function installedTree() {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-native-modules-"));
     roots.push(root);
-    const tree = join(root, "prepared-code-oss");
+    const cacheDir = join(root, "cache");
+    const tree = join(cacheDir, "vscode-fixture");
     const lockPackages: Record<string, { version: string; dev?: boolean }> = {};
     const nativePackage = (key: string, options: { dev?: boolean } = {}) => {
       write(join(tree, key, "package.json"), JSON.stringify({ name: key.slice(key.lastIndexOf("node_modules/") + 13), version: "1.0.0" }));
@@ -604,11 +634,17 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
     write(join(tree, "node_modules", "host", "test", "fixtures", "addon", "binding.gyp"), "{ 'targets': [] }\n");
     write(join(tree, "node_modules", "host", "test", "fixtures", "addon", "package.json"), "{}\n");
     write(join(tree, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: lockPackages }));
-    return { root, tree };
+    return { root, cacheDir, tree };
   }
 
-  function compile(tree: string, key: string, binary = "addon.node") {
-    write(join(tree, key, "build", "Release", binary), `compiled ${key}\n`);
+  function compile(tree: string, key: string, binary = "build/Release/addon.node") {
+    write(join(tree, key, ...binary.split("/")), `compiled ${key}/${binary}\n`);
+  }
+
+  function compileDeclared(tree: string, platform: string, except?: string) {
+    for (const binary of codeOssNativeBinaries(platform)) {
+      if (binary !== except) write(join(tree, "node_modules", ...binary.split("/")), `compiled ${binary}\n`);
+    }
   }
 
   function inventoryError(tree: string, platform: string): string {
@@ -620,39 +656,63 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
     return "";
   }
 
-  it("names the complete native module list per platform", () => {
+  it("names the complete native module list and the exact runtime binaries per platform", () => {
     expect(codeOssNativeModules("win32").sort()).toEqual([...EVERY_PLATFORM, ...WINDOWS_ONLY].sort());
     expect(codeOssNativeModules("darwin").sort()).toEqual([...EVERY_PLATFORM].sort());
+    expect(codeOssNativeBinaries("win32").sort()).toEqual([...WINDOWS_BINARIES].sort());
+    expect(codeOssNativeBinaries("darwin").sort()).toEqual([...MACOS_BINARIES].sort());
   });
 
-  it.each(["win32", "darwin"])("fails closed on %s naming every unbuilt runtime native package, then accepts the built tree", (platform) => {
+  it.each(["win32", "darwin"])("fails closed on %s naming every missing runtime binary, then accepts the built tree", (platform) => {
     const { tree } = installedTree();
-    const required = platform === "win32" ? [...EVERY_PLATFORM, ...WINDOWS_ONLY] : EVERY_PLATFORM;
+    const declared = codeOssNativeBinaries(platform);
 
     const message = inventoryError(tree, platform);
     expect(message).toMatch(new RegExp(`not built for ${platform}`));
-    for (const name of required) expect(message, name).toContain(`node_modules/${name} (no build/Release/*.node)`);
+    for (const binary of declared) {
+      const name = binary.slice(0, binary.indexOf("/build/"));
+      expect(message, binary).toContain(`node_modules/${name} (missing ${binary.slice(name.length + 1)})`);
+    }
     expect(message).toContain("node_modules/unlisted-native (no build/Release/*.node; not in the Code OSS native module list");
     expect(message).toContain("node_modules/host/node_modules/nested-native (no build/Release/*.node;");
     expect(message).not.toContain("build-tool-native");
     expect(message).not.toContain("fixtures");
     if (platform === "darwin") for (const name of WINDOWS_ONLY) expect(message, name).not.toContain(`node_modules/${name} `);
 
-    // One left unbuilt is still a failure.
-    for (const name of required.slice(1)) compile(tree, `node_modules/${name}`);
+    compileDeclared(tree, platform);
     compile(tree, "node_modules/unlisted-native");
     compile(tree, "node_modules/host/node_modules/nested-native");
-    expect(inventoryError(tree, platform)).toMatch(new RegExp(`not built for ${platform}: node_modules/${required[0].replace("/", "\\/")} \\(no build`));
-
-    compile(tree, `node_modules/${required[0]}`);
     const inventory = inventoryNativeModules(tree, { platform });
-    expect(inventory.binaries).toEqual(expect.arrayContaining(required.map((name) => `node_modules/${name}/build/Release/addon.node`)));
+    expect(inventory.binaries).toEqual(expect.arrayContaining(declared.map((binary) => `node_modules/${binary}`)));
     expect(inventory.binaries).toContain("node_modules/unlisted-native/build/Release/addon.node");
     expect(inventory.skipped).toContainEqual({ package: "node_modules/build-tool-native", reason: "development-only dependency, not part of the Code OSS application" });
     if (platform === "darwin") {
-      for (const name of WINDOWS_ONLY) expect(inventory.skipped).toContainEqual({ package: `node_modules/${name}`, reason: "Code OSS loads it only on win32" });
+      for (const name of WINDOWS_ONLY) expect(inventory.skipped).toContainEqual({ package: `node_modules/${name}`, reason: "Code OSS does not load it on darwin" });
       expect(inventory.binaries.some((binary) => WINDOWS_ONLY.some((name) => binary.includes(name)))).toBe(false);
     }
+  });
+
+  it.each(["win32", "darwin"])("on %s requires each declared binary by name even when another loadable binary of the package remains", (platform) => {
+    for (const binary of codeOssNativeBinaries(platform)) {
+      const { tree } = installedTree();
+      compile(tree, "node_modules/unlisted-native");
+      compile(tree, "node_modules/host/node_modules/nested-native");
+      compileDeclared(tree, platform, binary);
+      const name = binary.slice(0, binary.indexOf("/build/"));
+      // Another binary that would load stays in the same package.
+      compile(tree, `node_modules/${name}`, "build/Release/other-loadable.node");
+      expect(inventoryError(tree, platform), binary).toBe(
+        `Code OSS native modules are not built for ${platform}: node_modules/${name} (missing ${binary.slice(name.length + 1)}).`
+        + " The prepared tree is installed with --ignore-scripts; run desktop:prepare-native --force to rebuild"
+        + " the native module list against the Electron target in the tree's .npmrc.",
+      );
+    }
+  });
+
+  it("reports a required native package that was never installed", () => {
+    const { tree } = installedTree();
+    rmSync(join(tree, "node_modules", "kerberos"), { recursive: true, force: true });
+    expect(inventoryError(tree, process.platform)).toContain("node_modules/kerberos (not installed)");
   });
 
   it("rebuilds one package per npm call so node-gyp configures never race on a shared dependency", () => {
@@ -674,16 +734,10 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
       vi.restoreAllMocks();
       syncBuiltinESMExports();
     }
-    expect(rebuilds).toEqual([...codeOssNativeModules(process.platform), "@vscode/ripgrep"].map((name) => [name]));
+    expect(rebuilds).toEqual([...__nativeRuntime.nativeModulesToBuild(process.platform), "@vscode/ripgrep"].map((name) => [name]));
   });
 
-  it("reports a required native package that was never installed", () => {
-    const { tree } = installedTree();
-    rmSync(join(tree, "node_modules", "kerberos"), { recursive: true, force: true });
-    expect(inventoryError(tree, process.platform)).toContain("node_modules/kerberos (not installed)");
-  });
-
-  it("rebuilds the complete list on this host, loads every binary, and fails closed when a rebuild leaves one unbuilt", () => {
+  it("rebuilds the complete list on this host, loads every declared binary, and fails closed when a rebuild leaves one out", () => {
     const fixedArtifacts = (tree: string) => {
       const release = join(tree, "node_modules", "node-pty", "build", "Release");
       for (const binary of process.platform === "win32" ? ["winpty-agent.exe", "winpty.dll"] : ["spawn-helper"]) {
@@ -694,13 +748,6 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
       write(ripgrep, "rg\n");
       if (process.platform !== "win32") chmodSync(ripgrep, 0o755);
     };
-    const binaryName: Record<string, string[]> = {
-      "@vscode/spdlog": ["spdlog.node"],
-      "@vscode/sqlite3": ["vscode-sqlite3.node"],
-      "native-keymap": ["keymapping.node"],
-      "native-watchdog": ["watchdog.node"],
-      "node-pty": process.platform === "win32" ? ["pty.node", "conpty.node", "conpty_console_list.node"] : ["pty.node"],
-    };
     const setUp = () => {
       const { root, tree } = installedTree();
       rmSync(join(tree, "node_modules", "unlisted-native"), { recursive: true, force: true });
@@ -710,7 +757,7 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
       if (process.platform !== "win32") chmodSync(electron, 0o755);
       return { tree, electron };
     };
-    const expected = codeOssNativeModules(process.platform);
+    const declared = codeOssNativeBinaries(process.platform);
 
     const { tree, electron } = setUp();
     const rebuilt: string[][] = [];
@@ -720,36 +767,28 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
       electronExecutable: electron,
       rebuild: (rebuildTree: string, packages: string[]) => {
         rebuilt.push(packages);
-        for (const name of packages) {
-          if (name === "@vscode/ripgrep") continue;
-          for (const binary of binaryName[name] ?? ["addon.node"]) compile(rebuildTree, `node_modules/${name}`, binary);
-        }
+        compileDeclared(rebuildTree, process.platform);
         fixedArtifacts(rebuildTree);
       },
       smokeNativeRuntime: ({ packages, binaries }: { packages: string[]; binaries: string[] }) => { smoked.push({ packages, binaries }); },
     });
     expect(result.rebuilt).toBe(true);
-    expect(rebuilt).toEqual([[...expected, "@vscode/ripgrep"]]);
+    expect(rebuilt).toEqual([[...__nativeRuntime.nativeModulesToBuild(process.platform), "@vscode/ripgrep"]]);
     expect(smoked).toHaveLength(1);
-    expect(smoked[0].packages).toEqual(expected);
-    for (const name of expected) {
-      expect(smoked[0].binaries.some((binary) => binary.startsWith(`node_modules/${name}/build/Release/`)), name).toBe(true);
-    }
+    expect(smoked[0].packages).toEqual(codeOssNativeModules(process.platform));
+    expect(smoked[0].binaries.sort()).toEqual(declared.map((binary) => `node_modules/${binary}`).sort());
     expect(Object.keys(result.hashes)).toEqual(expect.arrayContaining(smoked[0].binaries));
 
-    // A rebuild that silently leaves one module uncompiled stops the preparation.
+    // A rebuild that silently leaves one binary uncompiled stops the preparation.
     const second = setUp();
     expect(() => prepareNativeRuntime({
       tree: second.tree,
       electronExecutable: second.electron,
-      rebuild: (rebuildTree: string, packages: string[]) => {
-        for (const name of packages) {
-          if (name === "@vscode/ripgrep" || name === "kerberos") continue;
-          for (const binary of binaryName[name] ?? ["addon.node"]) compile(rebuildTree, `node_modules/${name}`, binary);
-        }
+      rebuild: (rebuildTree: string) => {
+        compileDeclared(rebuildTree, process.platform, "kerberos/build/Release/kerberos.node");
         fixedArtifacts(rebuildTree);
       },
       smokeNativeRuntime: () => {},
-    })).toThrow(/not built for .*node_modules\/kerberos \(no build\/Release\/\*\.node\)/);
+    })).toThrow(/not built for .*node_modules\/kerberos \(missing build\/Release\/kerberos\.node\)/);
   });
 });

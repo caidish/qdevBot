@@ -21,28 +21,46 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../..");
 
 /**
- * `only`: the platform on which Code OSS loads the module; elsewhere it is
+ * `binaries[platform]`: the runtime binaries (package-relative) the module
+ * loads on that platform, by exact name. Several packages load theirs lazily,
+ * so importing the package proves nothing; each named binary is required and
+ * loaded. A module without an entry for a platform is not loaded there and is
  * neither rebuilt nor required (the Desktop line's macOS flow never built
  * these, and build/.moduleignore.darwin drops three of them from the App).
  */
 const CODE_OSS_NATIVE_MODULES = [
   // Packaging keeps only build/Release/*.node (build/.moduleignore drops
   // prebuilds/**), so this is compiled even though the tarball has prebuilds.
-  { name: "@parcel/watcher" },
-  { name: "@vscode/deviceid" }, // src/vs/base/node/id.ts:120, every platform
-  { name: "@vscode/policy-watcher", only: "win32" }, // src/vs/code/electron-main/main.ts:201, NativePolicyService only on Windows
-  { name: "@vscode/spdlog" },
-  { name: "@vscode/sqlite3" },
-  { name: "@vscode/windows-ca-certs", only: "win32" }, // lockfile os: win32; loaded by @vscode/proxy-agent on Windows
-  { name: "@vscode/windows-mutex", only: "win32" }, // src/vs/code/electron-main/app.ts:1860, isWindows
-  { name: "@vscode/windows-process-tree", only: "win32" }, // src/vs/base/node/ps.ts and the Windows terminal shell helper
-  { name: "@vscode/windows-registry", only: "win32" }, // src/vs/base/node/id.ts:106, isWindows
-  { name: "kerberos" }, // src/vs/platform/request/node/requestService.ts:134, every platform
-  { name: "native-is-elevated", only: "win32" }, // src/vs/platform/native/electron-main/nativeHostMainService.ts:576, isWindows
-  { name: "native-keymap" },
-  { name: "native-watchdog" },
-  { name: "node-pty" },
-  { name: "windows-foreground-love", only: "win32" }, // src/vs/code/electron-main/main.ts:447, Windows only
+  { name: "@parcel/watcher", binaries: { win32: ["build/Release/watcher.node"], darwin: ["build/Release/watcher.node"] } },
+  // src/vs/base/node/id.ts:120, every platform
+  { name: "@vscode/deviceid", binaries: { win32: ["build/Release/windows.node"], darwin: ["build/Release/windows.node"] } },
+  // src/vs/code/electron-main/main.ts:201, NativePolicyService only on Windows
+  { name: "@vscode/policy-watcher", binaries: { win32: ["build/Release/vscode-policy-watcher.node"] } },
+  { name: "@vscode/spdlog", binaries: { win32: ["build/Release/spdlog.node"], darwin: ["build/Release/spdlog.node"] } },
+  { name: "@vscode/sqlite3", binaries: { win32: ["build/Release/vscode-sqlite3.node"], darwin: ["build/Release/vscode-sqlite3.node"] } },
+  // lockfile os: win32; loaded by @vscode/proxy-agent on Windows
+  { name: "@vscode/windows-ca-certs", binaries: { win32: ["build/Release/crypt32.node"] } },
+  // src/vs/code/electron-main/app.ts:1860, isWindows
+  { name: "@vscode/windows-mutex", binaries: { win32: ["build/Release/CreateMutex.node"] } },
+  // src/vs/base/node/ps.ts and the Windows terminal shell helper
+  { name: "@vscode/windows-process-tree", binaries: { win32: ["build/Release/windows_process_tree.node"] } },
+  // src/vs/base/node/id.ts:106, isWindows
+  { name: "@vscode/windows-registry", binaries: { win32: ["build/Release/winregistry.node"] } },
+  // src/vs/platform/request/node/requestService.ts:134, every platform
+  { name: "kerberos", binaries: { win32: ["build/Release/kerberos.node"], darwin: ["build/Release/kerberos.node"] } },
+  // src/vs/platform/native/electron-main/nativeHostMainService.ts:576, isWindows; loads its binary lazily
+  { name: "native-is-elevated", binaries: { win32: ["build/Release/iselevated.node"] } },
+  { name: "native-keymap", binaries: { win32: ["build/Release/keymapping.node"], darwin: ["build/Release/keymapping.node"] } },
+  { name: "native-watchdog", binaries: { win32: ["build/Release/watchdog.node"], darwin: ["build/Release/watchdog.node"] } },
+  {
+    name: "node-pty",
+    binaries: {
+      win32: ["build/Release/pty.node", "build/Release/conpty.node", "build/Release/conpty_console_list.node"],
+      darwin: ["build/Release/pty.node"],
+    },
+  },
+  // src/vs/code/electron-main/main.ts:447, Windows only; loads its binary lazily
+  { name: "windows-foreground-love", binaries: { win32: ["build/Release/foreground_love.node"] } },
 ];
 
 const NATIVE_ARTIFACTS = [
@@ -55,7 +73,17 @@ const NATIVE_ARTIFACTS = [
 
 /** The native packages Code OSS loads on `platform`. */
 export function codeOssNativeModules(platform = process.platform) {
-  return CODE_OSS_NATIVE_MODULES.filter((module) => !module.only || module.only === platform).map((module) => module.name);
+  return CODE_OSS_NATIVE_MODULES.filter((module) => platform in module.binaries).map((module) => module.name);
+}
+
+/** The exact runtime binaries the packages load on `platform`, as node_modules-relative paths. */
+export function codeOssNativeBinaries(platform = process.platform) {
+  return CODE_OSS_NATIVE_MODULES.flatMap((module) => (module.binaries[platform] ?? []).map((binary) => `${module.name}/${binary}`));
+}
+
+/** The packages with a binary to compile on `platform`. */
+function nativeModulesToBuild(platform) {
+  return CODE_OSS_NATIVE_MODULES.filter((module) => (module.binaries[platform] ?? []).length > 0).map((module) => module.name);
 }
 
 function nativeArtifacts(platform) {
@@ -130,20 +158,24 @@ function packageName(key) {
   return key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
 }
 
+function isFile(path) {
+  return existsSync(path) && lstatSync(path).isFile();
+}
+
 /**
  * Fail closed unless every native package the runtime needs on `platform` has
- * a compiled build/Release binary. Required: every Code OSS native module for
- * the platform, and every other production package with a binding.gyp. Allowed
- * unbuilt, with the reason returned: Code OSS modules loaded only on another
- * platform, and packages the lockfile marks as development-only (not shipped).
+ * its compiled binaries. A Code OSS native module needs each of its declared
+ * runtime binaries by exact name; any other production package with a
+ * binding.gyp needs a build/Release binary. Allowed, with the reason returned:
+ * Code OSS modules not loaded on this platform, and packages the lockfile
+ * marks as development-only (not shipped).
  */
 export function inventoryNativeModules(tree, { platform = process.platform } = {}) {
   const lockPath = join(tree, "package-lock.json");
   const lockPackages = existsSync(lockPath) ? JSON.parse(readFileSync(lockPath, "utf8")).packages ?? {} : {};
-  const required = new Set(codeOssNativeModules(platform));
-  const otherPlatform = new Map(CODE_OSS_NATIVE_MODULES.filter((module) => module.only && module.only !== platform).map((module) => [module.name, module.only]));
+  const known = new Map(CODE_OSS_NATIVE_MODULES.map((module) => [module.name, module]));
   const candidates = new Map();
-  for (const name of required) candidates.set(`node_modules/${name}`, join(tree, "node_modules", ...name.split("/")));
+  for (const name of codeOssNativeModules(platform)) candidates.set(`node_modules/${name}`, join(tree, "node_modules", ...name.split("/")));
   for (const item of installedPackages(tree)) {
     if (existsSync(join(item.directory, "binding.gyp"))) candidates.set(item.key, item.directory);
   }
@@ -152,11 +184,12 @@ export function inventoryNativeModules(tree, { platform = process.platform } = {
   const missing = [];
   for (const [key, directory] of [...candidates].sort(([left], [right]) => left.localeCompare(right))) {
     const name = packageName(key);
-    if (otherPlatform.has(name)) {
-      skipped.push({ package: key, reason: `Code OSS loads it only on ${otherPlatform.get(name)}` });
+    const module = known.get(name);
+    if (module && !(platform in module.binaries)) {
+      skipped.push({ package: key, reason: `Code OSS does not load it on ${platform}` });
       continue;
     }
-    if (!required.has(name) && lockPackages[key]?.dev === true) {
+    if (!module && lockPackages[key]?.dev === true) {
       skipped.push({ package: key, reason: "development-only dependency, not part of the Code OSS application" });
       continue;
     }
@@ -164,9 +197,16 @@ export function inventoryNativeModules(tree, { platform = process.platform } = {
       missing.push(`${key} (not installed)`);
       continue;
     }
+    if (module) {
+      for (const binary of module.binaries[platform]) {
+        if (isFile(join(directory, ...binary.split("/")))) binaries.push(`${key}/${binary}`);
+        else missing.push(`${key} (missing ${binary})`);
+      }
+      continue;
+    }
     const built = compiledBinaries(tree, directory);
     if (built.length === 0) {
-      missing.push(`${key} (no build/Release/*.node${required.has(name) ? "" : "; not in the Code OSS native module list of desktop/shell/prepare-native.mjs"})`);
+      missing.push(`${key} (no build/Release/*.node; not in the Code OSS native module list of desktop/shell/prepare-native.mjs)`);
       continue;
     }
     binaries.push(...built);
@@ -319,7 +359,7 @@ export function prepareNativeRuntime(options = {}) {
       // Rebuild the complete native module list below, then verify through Electron.
     }
   }
-  (options.rebuild ?? rebuildWithPinnedNpm)(tree, [...codeOssNativeModules(platform), "@vscode/ripgrep"]);
+  (options.rebuild ?? rebuildWithPinnedNpm)(tree, [...nativeModulesToBuild(platform), "@vscode/ripgrep"]);
   return { ...verify(), rebuilt: true };
 }
 
@@ -333,4 +373,4 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
 }
 
-export const __nativeRuntime = { CODE_OSS_NATIVE_MODULES, NATIVE_ARTIFACTS, nativeArtifacts };
+export const __nativeRuntime = { CODE_OSS_NATIVE_MODULES, NATIVE_ARTIFACTS, nativeArtifacts, nativeModulesToBuild };
