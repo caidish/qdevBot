@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildWindowsSandboxHost } from "../../desktop/native/build-windows-sandbox-host.mjs";
 import { sha256File } from "../../desktop/shell/integrity.mjs";
 import { runWindowsInstaller } from "../../desktop/shell/run-windows-installer.mjs";
-import { __nativeRuntime, codeOssNativeBinaries, codeOssNativeModules, inventoryNativeModules, prepareNativeRuntime } from "../../desktop/shell/prepare-native.mjs";
+import { __nativeRuntime, codeOssNativeBinaries, codeOssNativeModules, inventoryNativeModules, prepareNativeRuntime, readAsarHeader, verifyPackagedNativeRuntime } from "../../desktop/shell/prepare-native.mjs";
 import { acquireDesktopBuildLock } from "../../desktop/shell/build-lock.mjs";
 import { beginReplacement } from "../../desktop/shell/directory-transaction.mjs";
 import { preparedCacheJournalPath } from "../../desktop/shell/prepare.mjs";
@@ -857,5 +857,160 @@ describe("Code OSS native modules after the --ignore-scripts install", () => {
       },
       smokeNativeRuntime: () => {},
     })).toThrow(/not built for .*node_modules\/kerberos \(missing build\/Release\/kerberos\.node\)/);
+  });
+});
+
+describe("Packaged App native runtime in the layout packaging produced", () => {
+  function pickleUInt32(value: number): Buffer {
+    const buffer = Buffer.alloc(8);
+    buffer.writeUInt32LE(4, 0);
+    buffer.writeUInt32LE(value, 4);
+    return buffer;
+  }
+  function pickleString(text: string): Buffer {
+    const bytes = Buffer.from(text, "utf8");
+    const padded = Math.ceil((4 + bytes.length) / 4) * 4;
+    const buffer = Buffer.alloc(4 + padded);
+    buffer.writeUInt32LE(padded, 0);
+    buffer.writeUInt32LE(bytes.length, 4);
+    bytes.copy(buffer, 8);
+    return buffer;
+  }
+  type ArchiveFile = { contents: string } | { unpacked: string } | { unpackedMissing: true };
+  /** The ASAR format build/lib/asar.js writes: size pickle, header pickle, packed file bodies; unpacked files beside. */
+  function writeAsar(archive: string, files: Record<string, ArchiveFile>) {
+    const header: { files: Record<string, any> } = { files: {} };
+    const bodies: Buffer[] = [];
+    let offset = 0;
+    for (const [path, entry] of Object.entries(files)) {
+      const parts = path.split("/");
+      let node = header;
+      for (const part of parts.slice(0, -1)) node = (node.files[part] ??= { files: {} });
+      if ("contents" in entry) {
+        const body = Buffer.from(entry.contents);
+        node.files[parts.at(-1)!] = { size: body.length, offset: String(offset) };
+        bodies.push(body);
+        offset += body.length;
+      } else {
+        const body = Buffer.from("unpacked" in entry ? entry.unpacked : "");
+        node.files[parts.at(-1)!] = { size: body.length, unpacked: true };
+        if ("unpacked" in entry) write(join(`${archive}.unpacked`, ...parts), entry.unpacked);
+      }
+    }
+    const headerBuffer = pickleString(JSON.stringify(header));
+    mkdirSync(join(archive, ".."), { recursive: true });
+    writeFileSync(archive, Buffer.concat([pickleUInt32(headerBuffer.length), headerBuffer, ...bodies]));
+  }
+
+  const platform = process.platform === "darwin" ? "darwin" : "win32";
+  const helpers = () => __nativeRuntime.nativeArtifacts(platform).map((path: string) => path.slice("node_modules/".length));
+
+  /**
+   * "loose": what Code OSS 1.96.2 packaging actually emits (build/lib/asar.js with
+   * the gulpfile's skip glob "!node_modules/vsda/**" leaves every other file loose;
+   * the archive holds only vsda). "archive": node_modules.asar with every native
+   * file in node_modules.asar.unpacked, as the archive's unpack globs describe.
+   */
+  function packagedApp(layout: "loose" | "archive", change: (files: Record<string, ArchiveFile>) => void = () => {}) {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-packaged-native-"));
+    roots.push(root);
+    const appRoot = join(root, "resources", "app");
+    const electron = join(root, platform === "win32" ? "QDevBot Desktop.exe" : "Electron");
+    write(electron, "electron\n");
+    if (platform !== "win32") chmodSync(electron, 0o755);
+    const files: Record<string, ArchiveFile> = {};
+    for (const name of codeOssNativeModules(platform)) {
+      files[`${name}/package.json`] = { contents: JSON.stringify({ name, main: "index.js" }) };
+      files[`${name}/index.js`] = { contents: "module.exports = {};\n" };
+    }
+    for (const path of [...codeOssNativeBinaries(platform), ...helpers()]) files[path] = { unpacked: `binary ${path}\n` };
+    change(files);
+    if (layout === "loose") {
+      for (const [path, entry] of Object.entries(files)) {
+        if ("contents" in entry) write(join(appRoot, "node_modules", ...path.split("/")), entry.contents);
+        else if ("unpacked" in entry) write(join(appRoot, "node_modules", ...path.split("/")), entry.unpacked);
+        if (platform !== "win32" && (path.endsWith("/spawn-helper") || path.endsWith("/rg"))) chmodSync(join(appRoot, "node_modules", ...path.split("/")), 0o755);
+      }
+      writeAsar(join(appRoot, "node_modules.asar"), { "vsda/index.js": { contents: "module.exports = {};\n" } });
+    } else {
+      writeAsar(join(appRoot, "node_modules.asar"), files);
+      for (const path of helpers()) {
+        const unpacked = join(appRoot, "node_modules.asar.unpacked", ...path.split("/"));
+        if (platform !== "win32" && existsSync(unpacked)) chmodSync(unpacked, 0o755);
+      }
+    }
+    return { appRoot, electron };
+  }
+
+  function verify(app: { appRoot: string; electron: string }) {
+    const smoked: Array<{ packages: Array<{ name: string; kind: string }>; binaries: string[]; ripgrep: string }> = [];
+    const result = verifyPackagedNativeRuntime({
+      appRoot: app.appRoot,
+      platform,
+      electronExecutable: app.electron,
+      smokeNativeRuntime: (plan: { packages: Array<{ name: string; kind: string }>; binaries: string[]; ripgrep: string }) => { smoked.push(plan); },
+    });
+    return { result, smoked };
+  }
+
+  function failure(app: { appRoot: string; electron: string }): string {
+    try {
+      verify(app);
+    } catch (error) {
+      return String((error as Error).message);
+    }
+    return "";
+  }
+
+  it("reads the archive header build/lib/asar.js writes", () => {
+    const { appRoot } = packagedApp("archive");
+    const header = readAsarHeader(join(appRoot, "node_modules.asar"));
+    expect(header.files["node-pty"].files["package.json"]).toEqual({ size: expect.any(Number), offset: expect.any(String) });
+    expect(header.files["node-pty"].files.build.files.Release.files["pty.node"]).toMatchObject({ unpacked: true });
+  });
+
+  it("verifies loose node_modules, the layout Code OSS 1.96.2 packaging emits, resolving packages from the App", () => {
+    const app = packagedApp("loose");
+    const { result, smoked } = verify(app);
+    expect(smoked).toHaveLength(1);
+    expect(smoked[0].packages).toEqual(codeOssNativeModules(platform).map((name) => ({ name, kind: "loose" })));
+    expect(smoked[0].binaries).toEqual(codeOssNativeBinaries(platform).map((path) => join(app.appRoot, "node_modules", ...path.split("/"))));
+    expect(smoked[0].ripgrep).toBe(join(app.appRoot, "node_modules", "@vscode", "ripgrep", "bin", platform === "win32" ? "rg.exe" : "rg"));
+    expect(Object.keys(result.hashes).every((key) => key.startsWith("node_modules/"))).toBe(true);
+  });
+
+  it("verifies an ASAR layout: packages resolved through the archive, binaries inspected in node_modules.asar.unpacked", () => {
+    const app = packagedApp("archive");
+    expect(existsSync(join(app.appRoot, "node_modules"))).toBe(false);
+    const { result, smoked } = verify(app);
+    expect(smoked[0].packages).toEqual(codeOssNativeModules(platform).map((name) => ({ name, kind: "archived" })));
+    expect(smoked[0].binaries).toEqual(codeOssNativeBinaries(platform).map((path) => join(app.appRoot, "node_modules.asar.unpacked", ...path.split("/"))));
+    expect(smoked[0].ripgrep).toBe(join(app.appRoot, "node_modules.asar.unpacked", "@vscode", "ripgrep", "bin", platform === "win32" ? "rg.exe" : "rg"));
+    expect(Object.keys(result.hashes).every((key) => key.startsWith("node_modules.asar.unpacked/"))).toBe(true);
+  });
+
+  it("fails closed on a native binary stored inside the archive instead of unpacked", () => {
+    const binary = codeOssNativeBinaries(platform).find((path) => path.startsWith("kerberos/"))!;
+    const message = failure(packagedApp("archive", (files) => { files[binary] = { contents: "packed binary\n" }; }));
+    expect(message).toContain(`${binary} (stored inside node_modules.asar, not unpacked)`);
+  });
+
+  it("fails closed on a binary the archive marks unpacked that is not on disk", () => {
+    const binary = codeOssNativeBinaries(platform).find((path) => path.startsWith("node-pty/"))!;
+    const message = failure(packagedApp("archive", (files) => { files[binary] = { unpackedMissing: true }; }));
+    expect(message).toMatch(new RegExp(`${binary.replaceAll("/", "\\/").replaceAll(".", "\\.")} \\(marked unpacked but missing`));
+  });
+
+  it.each(["loose", "archive"] as const)("fails closed in the %s layout on a missing package or a missing declared binary, even with another binary left", (layout) => {
+    const name = codeOssNativeModules(platform).find((module) => module === "native-keymap")!;
+    expect(failure(packagedApp(layout, (files) => {
+      delete files[`${name}/package.json`];
+      delete files[`${name}/index.js`];
+    }))).toContain(`${name} (package not in node_modules or node_modules.asar)`);
+    const binary = codeOssNativeBinaries(platform).find((path) => path.startsWith(`${name}/`))!;
+    expect(failure(packagedApp(layout, (files) => {
+      delete files[binary];
+      files[`${name}/build/Release/other-loadable.node`] = { unpacked: "other\n" };
+    }))).toContain(`${binary} (missing)`);
   });
 });

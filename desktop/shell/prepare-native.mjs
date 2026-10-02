@@ -9,10 +9,12 @@
  * for). They are rebuilt here against the Electron target of the tree's .npmrc,
  * and verifyNativeRuntime fails closed when any of them, or any other
  * production binding.gyp package of the tree, has no compiled binary.
+ * verifyPackagedNativeRuntime checks a packaged App in whatever layout
+ * packaging produced (loose node_modules or node_modules.asar + .unpacked).
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sha256File, sha256Text, shellCacheDir } from "./integrity.mjs";
@@ -307,6 +309,160 @@ export function verifyNativeRuntime(options = {}) {
     hashes,
     skipped: inventory.skipped,
     sha256: sha256Text(attested.map((path) => `${path}:${hashes[path]}`).join("\n")),
+  };
+}
+
+/** The JSON header of an ASAR archive (chromium pickle: size pickle, then header pickle). */
+export function readAsarHeader(archivePath) {
+  const descriptor = openSync(archivePath, "r");
+  try {
+    const size = Buffer.alloc(8);
+    if (readSync(descriptor, size, 0, 8, 0) !== 8) throw new Error("truncated size pickle");
+    const headerSize = size.readUInt32LE(4);
+    const header = Buffer.alloc(headerSize);
+    if (readSync(descriptor, header, 0, headerSize, 8) !== headerSize) throw new Error("truncated header pickle");
+    const length = header.readUInt32LE(4);
+    return JSON.parse(header.toString("utf8", 8, 8 + length));
+  } catch (error) {
+    throw new Error(`Packaged node_modules archive is unreadable: ${archivePath} (${error.message})`);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function archiveEntry(header, relativePath) {
+  let node = header;
+  for (const part of relativePath.split("/")) {
+    node = node?.files?.[part];
+    if (!node) return null;
+  }
+  return node;
+}
+
+/**
+ * Where a node_modules-relative file of the packaged App really is. Code OSS
+ * packaging (build/gulpfile.vscode.js:311-325 through build/lib/asar.js) can
+ * leave a file loose in node_modules, store it inside node_modules.asar, or
+ * mark it unpacked into node_modules.asar.unpacked. A native file is usable
+ * only loose or unpacked; one stored inside the archive cannot be dlopen'ed.
+ */
+function packagedLocation(appRoot, header, relativePath) {
+  const loose = join(appRoot, "node_modules", ...relativePath.split("/"));
+  if (isFile(loose)) return { kind: "loose", path: loose };
+  const entry = header ? archiveEntry(header, relativePath) : null;
+  if (!entry || entry.files) return { kind: "missing" };
+  if (!entry.unpacked) return { kind: "archived" };
+  const unpacked = join(appRoot, `${PACKAGED_ARCHIVE}.unpacked`, ...relativePath.split("/"));
+  return isFile(unpacked) ? { kind: "unpacked", path: unpacked } : { kind: "unpacked-missing", path: unpacked };
+}
+
+const PACKAGED_ARCHIVE = "node_modules.asar";
+
+/**
+ * Load packaged native modules under the packaged Electron (ELECTRON_RUN_AS_NODE,
+ * no window). Module search is confined to the App's resources directory with
+ * no global paths, as Electron confines a packaged App, so nothing outside the
+ * package can satisfy a lookup. A loose package is resolved by name from the
+ * App's out/ directory, as the packaged runtime resolves it. An archived
+ * package is resolved through node_modules.asar (Electron reads the archive and
+ * redirects unpacked natives), with the archive searched for the bare
+ * dependencies of modules inside it. Every binary is loaded from where it
+ * really is on disk.
+ */
+function smokePackagedNativeRuntime({ electron, appRoot, platform, packages, binaries, ripgrep }) {
+  const script = [
+    `const Module = require("node:module");`,
+    `const { dirname, join, sep } = require("node:path");`,
+    `const plan = JSON.parse(process.argv[1]);`,
+    `const archive = join(plan.appRoot, ${JSON.stringify(PACKAGED_ARCHIVE)});`,
+    `const resources = dirname(plan.appRoot) + sep;`,
+    `Module.globalPaths.length = 0;`,
+    `const nodeModulePaths = Module._nodeModulePaths;`,
+    `Module._nodeModulePaths = function (from) {`,
+    `  const paths = nodeModulePaths.call(this, from).filter((path) => path.startsWith(resources));`,
+    `  return from === archive || from.startsWith(archive + sep) ? [...paths, archive] : paths;`,
+    `};`,
+    `const fromApp = Module.createRequire(join(plan.appRoot, "out", "main.js"));`,
+    `const failures = [];`,
+    `for (const item of plan.packages) {`,
+    `  try { item.kind === "loose" ? fromApp(item.name) : require(join(archive, ...item.name.split("/"))); }`,
+    `  catch (error) { failures.push(item.name + " (" + item.kind + "): " + String(error && error.message).split("\\n")[0]); }`,
+    `}`,
+    `for (const binary of plan.binaries) {`,
+    `  try { require(binary); } catch (error) { failures.push(binary + ": " + String(error && error.message).split("\\n")[0]); }`,
+    `}`,
+    `if (failures.length > 0) { process.stderr.write(failures.join("\\n")); process.exit(3); }`,
+  ].join("\n");
+  try {
+    execFileSync(electron, ["-e", script, JSON.stringify({ appRoot, packages, binaries })], {
+      cwd: appRoot,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      stdio: "pipe",
+      timeout: 60_000,
+    });
+  } catch (error) {
+    const detail = error?.stderr?.toString().trim() || error?.message;
+    throw new Error(`Packaged Code OSS native modules failed to load under the packaged Electron (${platform}):\n${detail}`);
+  }
+  execFileSync(ripgrep, ["--version"], { cwd: appRoot, stdio: "pipe", timeout: 10_000 });
+}
+
+/**
+ * Verify the native runtime of a packaged App (resources/app) in the layout
+ * packaging actually produced: loose node_modules, node_modules.asar with
+ * node_modules.asar.unpacked, or a mix. Every Code OSS native package must
+ * resolve, every declared runtime binary and native helper must be a real file
+ * loose or unpacked, and all of them must load under the packaged Electron.
+ * `options.smokeNativeRuntime` is an explicit test injection replacing the
+ * Electron load; production never passes it.
+ */
+export function verifyPackagedNativeRuntime(options = {}) {
+  const appRoot = resolve(options.appRoot);
+  const platform = options.platform ?? process.platform;
+  const electron = resolve(options.electronExecutable);
+  assertArtifact(electron, platform !== "win32");
+  const archivePath = join(appRoot, PACKAGED_ARCHIVE);
+  const header = isFile(archivePath) ? readAsarHeader(archivePath) : null;
+  const problems = [];
+  const packages = [];
+  for (const name of codeOssNativeModules(platform)) {
+    const location = packagedLocation(appRoot, header, `${name}/package.json`);
+    if (location.kind === "loose") packages.push({ name, kind: "loose" });
+    else if (location.kind === "archived") packages.push({ name, kind: "archived" });
+    else problems.push(`${name} (package not in node_modules or ${PACKAGED_ARCHIVE})`);
+  }
+  const located = new Map();
+  const helpers = nativeArtifacts(platform).map((path) => path.slice("node_modules/".length));
+  for (const relativePath of [...new Set([...codeOssNativeBinaries(platform), ...helpers])]) {
+    const location = packagedLocation(appRoot, header, relativePath);
+    if (location.kind === "loose" || location.kind === "unpacked") {
+      located.set(relativePath, location.path);
+    } else if (location.kind === "archived") {
+      problems.push(`${relativePath} (stored inside ${PACKAGED_ARCHIVE}, not unpacked)`);
+    } else if (location.kind === "unpacked-missing") {
+      problems.push(`${relativePath} (marked unpacked but missing: ${location.path})`);
+    } else {
+      problems.push(`${relativePath} (missing)`);
+    }
+  }
+  if (problems.length > 0) {
+    throw new Error(`Packaged Code OSS native runtime is incomplete for ${platform} in ${appRoot}: ${problems.join(", ")}.`);
+  }
+  for (const relativePath of helpers) {
+    assertArtifact(located.get(relativePath), platform !== "win32" && (relativePath.endsWith("/spawn-helper") || relativePath.endsWith("/rg")));
+  }
+  const binaries = codeOssNativeBinaries(platform).map((relativePath) => located.get(relativePath));
+  const ripgrep = located.get(`@vscode/ripgrep/bin/rg${platform === "win32" ? ".exe" : ""}`);
+  (options.smokeNativeRuntime ?? smokePackagedNativeRuntime)({ electron, appRoot, platform, packages, binaries, ripgrep });
+  const attested = [...located.entries()]
+    .map(([relativePath, path]) => [portable(relative(appRoot, path)), path])
+    .sort(([left], [right]) => left.localeCompare(right));
+  const hashes = Object.fromEntries(attested.map(([key, path]) => [key, sha256File(path)]));
+  return {
+    appRoot,
+    packages,
+    hashes,
+    sha256: sha256Text(attested.map(([key]) => `${key}:${hashes[key]}`).join("\n")),
   };
 }
 

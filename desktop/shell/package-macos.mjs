@@ -30,7 +30,7 @@ import { preparedSourceSha256, sha256File, sha256Text, sha256Tree, shellCacheDir
 import { attestCompiled } from "./attest-compiled.mjs";
 import { verifyManagedRuntimeBundle } from "../runtime/runtime-bundle.mjs";
 import { readManagedRuntimeBuildLock } from "../runtime/build-managed-runtime.mjs";
-import { prepareNativeRuntime, verifyNativeRuntime } from "./prepare-native.mjs";
+import { prepareNativeRuntime, verifyPackagedNativeRuntime } from "./prepare-native.mjs";
 import { acquireDesktopBuildLock } from "./build-lock.mjs";
 import { beginReplacement, recoverReplacement, rename } from "./directory-transaction.mjs";
 import { recoverPreparedCache } from "./prepare.mjs";
@@ -597,8 +597,8 @@ function packageDesktopUnlocked(options, targetPlatform, buildLock) {
   const resourcesRoot = targetPlatform === "darwin" ? join(appPath, "Contents", "Resources") : join(appPath, "resources");
   const appRoot = join(resourcesRoot, "app");
   const packagedNativeRuntime = options.runBuild === undefined
-    ? verifyNativeRuntime({
-        tree: appRoot,
+    ? verifyPackagedNativeRuntime({
+        appRoot,
         platform: targetPlatform,
         electronExecutable: targetPlatform === "darwin"
           ? join(appPath, "Contents", "MacOS", "Electron")
