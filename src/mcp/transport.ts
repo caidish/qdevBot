@@ -77,6 +77,17 @@ export class MCPTransport implements IMCPTransport {
   }
 
   /**
+   * Send a JSON-RPC notification; there is no response to wait for.
+   */
+  async notify(method: string, params?: Record<string, unknown>): Promise<void> {
+    if (!this.process?.stdin) {
+      throw new Error("Transport not started");
+    }
+    const notification = { jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) };
+    this.process.stdin.write(JSON.stringify(notification) + "\n");
+  }
+
+  /**
    * Stop the subprocess.
    */
   async stop(): Promise<void> {

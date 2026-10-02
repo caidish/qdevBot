@@ -6,7 +6,7 @@
 
 import type { IMCPTransport, MCPToolInfo, MCPResource, ToolAnnotations } from "./types.js";
 import { MCPTransport } from "./transport.js";
-import { HttpMCPTransport } from "./http-transport.js";
+import { HttpMCPTransport, McpSessionNotFoundError } from "./http-transport.js";
 import type { MCPServerConfig } from "../config.js";
 
 /**
@@ -40,6 +40,9 @@ export class InstrMCPManager {
   private resources: MCPResource[] = [];
   private annotations = new Map<string, ToolAnnotations>();
   private connected = false;
+  /** Increments on every completed handshake; tells a failed call whether a re-initialize already happened. */
+  private sessionGeneration = 0;
+  private sessionRecovery: Promise<void> | null = null;
 
   constructor(config: MCPServerConfig) {
     this.transport = createTransportFromConfig(config);
@@ -50,13 +53,28 @@ export class InstrMCPManager {
    */
   async connect(): Promise<void> {
     await this.transport.start();
+    await this.initializeSession();
+    this.connected = true;
+  }
 
-    // MCP initialize handshake
+  /**
+   * MCP handshake, then everything this client derives from the session.
+   *
+   * After a re-initialize the server is a new InstrMCP instance (the
+   * researcher may have changed its mode or options before restarting it),
+   * so the tool list, annotations and resources are read again rather than
+   * carried over. Nothing else is cached per session: consent decisions live
+   * in the InstrMCP server (a restarted server starts with none), and
+   * device-write authority belongs to the control kernel and its attested
+   * frontend, not to the MCP session.
+   */
+  private async initializeSession(): Promise<void> {
     await this.transport.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "qdevbot", version: "0.1.0" },
     });
+    await this.transport.notify("notifications/initialized");
 
     // Discover available tools (annotations included in response)
     const result = (await this.transport.request("tools/list")) as {
@@ -83,8 +101,43 @@ export class InstrMCPManager {
     } catch {
       this.resources = [];
     }
+    this.sessionGeneration += 1;
+  }
 
-    this.connected = true;
+  /**
+   * Send one request; if the server no longer has our session, re-establish
+   * it once and send the request once more.
+   *
+   * The retry cannot run a tool twice: a session-not-found answer (HTTP 404 on
+   * a request that carried the session id) is given before the server
+   * dispatches the request, so the first attempt never ran. Every other
+   * failure, including a connection that broke while the request was in
+   * flight, may have run and is not retried. Bounded: one re-initialize per
+   * failed call, shared with any other call that failed on the same restart;
+   * if the server rejects the new session too, the call fails.
+   */
+  private async request(method: string, params?: Record<string, unknown>): Promise<unknown> {
+    const generation = this.sessionGeneration;
+    try {
+      return await this.transport.request(method, params);
+    } catch (error) {
+      if (!(error instanceof McpSessionNotFoundError)) throw error;
+      if (generation === this.sessionGeneration) {
+        this.sessionRecovery ??= this.initializeSession().finally(() => {
+          this.sessionRecovery = null;
+        });
+        await this.sessionRecovery;
+      }
+    }
+    try {
+      return await this.transport.request(method, params);
+    } catch (error) {
+      if (!(error instanceof McpSessionNotFoundError)) throw error;
+      throw new Error(
+        `${error.message} qdevBot re-established the session once and the server rejected it again, so the call was not retried again.`,
+        { cause: error },
+      );
+    }
   }
 
   /**
@@ -107,7 +160,7 @@ export class InstrMCPManager {
     if (!this.connected) {
       throw new Error("InstrMCPManager not connected");
     }
-    return this.transport.request("tools/call", { name, arguments: args });
+    return this.request("tools/call", { name, arguments: args });
   }
 
   /**
@@ -152,7 +205,7 @@ export class InstrMCPManager {
     if (!this.connected) {
       throw new Error("InstrMCPManager not connected");
     }
-    const result = (await this.transport.request("resources/list")) as {
+    const result = (await this.request("resources/list")) as {
       resources?: MCPResource[];
     };
     return result.resources || [];
@@ -165,7 +218,7 @@ export class InstrMCPManager {
     if (!this.connected) {
       throw new Error("InstrMCPManager not connected");
     }
-    const result = (await this.transport.request("resources/read", { uri })) as {
+    const result = (await this.request("resources/read", { uri })) as {
       contents?: Array<{ text?: string }>;
     };
     return result.contents?.[0]?.text || "";
