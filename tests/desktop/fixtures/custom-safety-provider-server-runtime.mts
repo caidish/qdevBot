@@ -1544,10 +1544,10 @@ async function run(): Promise<void> {
     const { runtime: recoveredRuntime, ...recoveredEvidence } = recovered.payload as Record<string, unknown>;
     assert.deepEqual(recoveredEvidence, {
       safety: { safetyLock: false },
-      runtime: { ...lockedPayload.runtime, safetyLock: false },
       verificationReadbacks: safeVerificationReadbacks,
       verificationEvidence: safeProviderEvidence,
     });
+    assert.deepEqual(recoveredRuntime, { ...lockedPayload.runtime, safetyLock: false });
     const recoveredRuntimeValue = recoveredRuntime as { jupyterLabUrl?: unknown };
     assert.match(String(recoveredRuntimeValue.jupyterLabUrl), /^http:\/\/localhost:\d+\/lab\?token=/);
     assert.deepEqual(recoveredRuntime, {

@@ -1304,9 +1304,9 @@ async function run(): Promise<void> {
     assert.equal(verifiedRecoveryRuntime.safetyLock, false);
     assert.deepEqual(verifiedRecoveryEvidence, {
       safety: { safetyLock: false },
-      runtime: { ...initializedPayload.runtime, safetyLock: false },
       verificationReadbacks: { "demo_gate.dac1": 0 },
     });
+    assert.deepEqual(verifiedRecoveryRuntime, { ...initializedPayload.runtime, safetyLock: false });
     const recoveredStatus: DesktopDeviceWriteBrokerStatus = restartedDriver.getDeviceWriteBrokerStatus();
     assert.equal(recoveredStatus.writesRevoked, false);
     assert.equal(
