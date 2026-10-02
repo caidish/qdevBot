@@ -4,7 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopInstalledPackageDriverAuthority, DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
 import {
   DesktopRuntimeEnvironmentService,
@@ -19,6 +19,14 @@ import {
 import { desktopRuntimeDistributions } from "../../src/desktop/runtime-packages.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
+
+const ownedRoots = new Set<string>();
+function trackedRoot(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  ownedRoots.add(root);
+  return root;
+}
+afterEach(() => { for (const root of ownedRoots) rmSync(root, { recursive: true, force: true }); ownedRoots.clear(); });
 
 /**
  * Builds the layout the host platform actually uses. POSIX puts the interpreter
