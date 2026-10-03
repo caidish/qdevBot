@@ -24,7 +24,7 @@ export const CONSENT_PAGE_NOT_ATTACHED_REFUSAL =
   "JupyterLab consent page is not attached; open the notebook that runs the InstrMCP server in JupyterLab, with the InstrMCP toolbar showing, then try again. This call was not sent.";
 
 export const CONSENT_PAGE_UNKNOWN_REFUSAL =
-  "The InstrMCP server did not report whether a JupyterLab consent page is attached, so nobody may see the consent dialog; open the notebook that runs the InstrMCP server in JupyterLab, with the InstrMCP toolbar showing (InstrMCP 2.5.0 or later reports it), then try again. This call was not sent.";
+  "The InstrMCP server did not report whether a JupyterLab consent page is attached, so nobody may see the consent dialog. Either no page has attached since the server started, or the server is older than InstrMCP 2.5.0 or did not answer. Open the notebook that runs the InstrMCP server in JupyterLab, with the InstrMCP toolbar showing, then try again. This call was not sent.";
 
 /** The kernel variable InstrMCP 2.5.0 publishes its toolbar page liveness in. */
 export const INSTRMCP_PAGE_LIVENESS_VARIABLE = "qdevbot_instrmcp_frontend";

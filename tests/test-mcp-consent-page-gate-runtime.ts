@@ -223,14 +223,14 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("consent-page gat
 
   it("refuses at once on an unsafe-mode server with no page attached, instead of waiting for a dialog nobody sees", async () => {
     const server = await startKernelServer("unsafe");
-    const adapter = new InstrMCPAdapter({ url: `http://127.0.0.1:${server.port}/mcp` });
+    const url = `http://127.0.0.1:${server.port}/mcp`;
+    const adapter = new InstrMCPAdapter({ url });
+    const before = new InstrMCPAdapter({ url }, { consentedCallGate: async () => null });
     try {
       await adapter.connect({ discoverInstruments: false });
+      await before.connect({ discoverInstruments: false });
       expect(text(await adapter.call("notebook_server_status", {}))).toMatchObject({ status: "running", mode: "unsafe" });
-      // InstrMCP 2.3.x has no notebook_execute_code; it runs the page's active cell instead.
-      const [toolName, args] = server.instrmcp?.startsWith("2.3.")
-        ? ["notebook_execute_active_cell", { timeout: 5 }]
-        : ["notebook_execute_code", { code: INCREMENT, timeout: 30 }];
+      const [toolName, args] = consentGatedCall(server);
       const began = Date.now();
       const outcome = await Promise.race([
         adapter.call(toolName, args).then(text),
@@ -238,11 +238,21 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("consent-page gat
       ]);
       expect(outcome).toEqual({ success: false, error: CONSENT_PAGE_UNKNOWN_REFUSAL });
       expect(Date.now() - began).toBeLessThan(5_000);
-      // Nothing ran in the kernel.
+      // The call never reached the server: it opened no consent request, and
+      // (2.5.0, notebook_execute_code) its code did not run.
+      expect(await consentRequests(server)).toBe(0);
       expect(text(await adapter.call("notebook_read_variable", { name: "qdevbot_gate_counter" })).error)
         .toMatch(/not found/);
+      // Control: the same call sent without the gate does open one, and waits on it.
+      const pending = before.call(toolName, args).then(text, (error: unknown) => String(error));
+      const ungated = await Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve("still waiting after 8 s"), 8_000))]);
+      const open = await consentRequests(server);
+      console.info(`D7 InstrMCP ${String(server.instrmcp)}: gated ${toolName} opened 0 consent requests; ungated -> ${JSON.stringify(ungated)}, consent requests open: ${open}`);
+      expect(ungated).toBe("still waiting after 8 s");
+      expect(open).toBe(1);
     } finally {
       await adapter.disconnect().catch(() => undefined);
+      await before.disconnect().catch(() => undefined);
     }
   });
 

@@ -192,6 +192,8 @@ describe("consent-page gate for CLI, STDIO and subagent InstrMCP clients", () =>
   });
 
   it("refuses when the server cannot report its page or its mode, failing closed", async () => {
+    // The usual cause on InstrMCP 2.5.0 is a page that never attached, not the version.
+    expect(CONSENT_PAGE_UNKNOWN_REFUSAL).toContain("no page has attached since the server started");
     server.page = "absent";
     expect(text(await adapter.call("notebook_execute_code", { code: "dac.ch1(1)" })))
       .toEqual({ success: false, error: CONSENT_PAGE_UNKNOWN_REFUSAL });
