@@ -1,0 +1,27 @@
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -88,6 +88,10 @@ function createConfirmationDialog(
+ 	const dialog = document.createElement('dialog');
+ 	dialog.setAttribute(attribute, 'true');
+ 	dialog.setAttribute('aria-modal', 'true');
++	// Advanced Terminal mode sets pointer-events:none on the primary root so the
++	// terminal beneath it gets the mouse. These dialogs are children of that root
++	// and would inherit it, leaving Stop and Emergency Stop keyboard-only.
++	dialog.style.pointerEvents = 'auto';
+ 	const form = document.createElement('form');
+ 	form.method = 'dialog';
+ 	const heading = document.createElement('h3');
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -311,7 +311,8 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		const fatal = document.createElement('div');
+ 		fatal.setAttribute('data-qdevbot-fatal', 'true');
+ 		fatal.setAttribute('role', 'alert');
+-		fatal.style.cssText = 'position:absolute;inset:44px 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
++		// pointer-events:auto: Advanced Terminal mode disables pointer events on the root this panel sits on.
++		fatal.style.cssText = 'position:absolute;inset:44px 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;pointer-events:auto;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
+ 		const heading = document.createElement('h2');
+ 		heading.textContent = 'QDevBot workspace needs attention';
+ 		const summary = document.createElement('p');

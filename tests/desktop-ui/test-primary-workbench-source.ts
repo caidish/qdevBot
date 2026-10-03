@@ -595,6 +595,27 @@ describe("primary Workbench executable source architecture", () => {
     expect(sourceFile(safetyClientPath).getText()).toContain("navigator.userAgent.includes('Macintosh') ? '84px' : '16px'");
   });
 
+  it("WB-SAFE-POINTER-SRC-01 keeps the native safety dialogs and fatal actions clickable in Advanced Terminal mode", () => {
+    const host = sourceFile(hostPath);
+    expect(host.getText(), "Advanced Terminal passes the mouse through the primary root").toContain("root.style.pointerEvents = 'none'");
+    const safetyClient = sourceFile(safetyClientPath);
+    const factory = walk(safetyClient).find((node): node is ts.FunctionDeclaration => (
+      ts.isFunctionDeclaration(node) && node.name?.text === "createConfirmationDialog"
+    ));
+    const optsIn = factory && walk(factory).some((node) => (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && node.left.getText(safetyClient) === "dialog.style.pointerEvents"
+      && ts.isStringLiteral(node.right) && node.right.text === "auto"
+    ));
+    expect(optsIn, "Stop and Emergency Stop confirmations opt back in to pointer events").toBe(true);
+    const fatalStyle = walk(host).find((node): node is ts.BinaryExpression => (
+      ts.isBinaryExpression(node) && node.left.getText(host) === "fatal.style.cssText"
+    ));
+    expect(fatalStyle && ts.isStringLiteral(fatalStyle.right) ? fatalStyle.right.text.split(";") : [], "the fatal panel's Retry/Diagnostics/Quit stay clickable")
+      .toContain("pointer-events:auto");
+  });
+
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {
     const application = sourceFile(applicationPath);
     const inputListeners = calls(application, "on").filter((call) => (

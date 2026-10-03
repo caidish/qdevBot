@@ -40,6 +40,7 @@ const EXPECTED_PATCHES = [
   "0020-qdevbot-main-supervisor-windows-pipe-proxy.patch",
   "0021-qdevbot-native-navigation-state.patch",
   "0022-qdevbot-window-controls-overlay.patch",
+  "0023-qdevbot-terminal-mode-safety-pointer.patch",
 ] as const;
 
 const AUDITED_PRE_0005 = {
@@ -127,7 +128,7 @@ export function realPreparedTree(): string {
   const seriesPath = join(shell, "patches", "series");
   const patches = readFileSync(seriesPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
   if (JSON.stringify(patches) !== JSON.stringify(EXPECTED_PATCHES) || JSON.stringify(stamp.patches) !== JSON.stringify(EXPECTED_PATCHES)) {
-    throw new Error("Prepared Code OSS patch queue must be the exact ordered twenty-two-patch release queue");
+    throw new Error("Prepared Code OSS patch queue must be the exact ordered twenty-three-patch release queue");
   }
   const patchHash = sha256Text(patches.map((patch) => `${patch}:${sha256File(join(dirname(seriesPath), patch))}`).join("\n"));
   if (patchHash !== stamp.patchesHash) throw new Error("Prepared Code OSS patch bytes do not match PREPARED.json");

@@ -23,3 +23,4 @@
 0020-qdevbot-main-supervisor-windows-pipe-proxy.patch
 0021-qdevbot-native-navigation-state.patch
 0022-qdevbot-window-controls-overlay.patch
+0023-qdevbot-terminal-mode-safety-pointer.patch
