@@ -62,6 +62,38 @@ function literalStrings(file: ts.SourceFile): string[] {
   });
 }
 
+/** Rules of the literal style sheet assigned to `<element>.textContent`, keyed by selector; at-rule blocks are skipped. */
+function styleRules(file: ts.SourceFile, element: string): Map<string, Map<string, string>> {
+  const assignment = walk(file).find((node): node is ts.BinaryExpression => (
+    ts.isBinaryExpression(node)
+    && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    && node.left.getText(file) === `${element}.textContent`
+  ));
+  if (!assignment || !ts.isNoSubstitutionTemplateLiteral(assignment.right)) throw new Error(`${element}.textContent is not a literal style sheet`);
+  const rules = new Map<string, Map<string, string>>();
+  let depth = 0;
+  let selector = "";
+  let body = "";
+  for (const character of assignment.right.text) {
+    if (character === "{" && ++depth === 1) continue;
+    if (character === "}" && --depth === 0) {
+      const name = selector.trim().split(/\s+/).join(" ");
+      if (!name.startsWith("@")) {
+        rules.set(name, new Map(body.split(";").map((part) => part.trim()).filter(Boolean).map((declaration): [string, string] => {
+          const colon = declaration.indexOf(":");
+          return [declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim()];
+        })));
+      }
+      selector = "";
+      body = "";
+      continue;
+    }
+    if (depth === 0) selector += character;
+    else body += character;
+  }
+  return rules;
+}
+
 function importGraph(entryPaths: string[]): Map<string, ts.SourceFile> {
   const graph = new Map<string, ts.SourceFile>();
   const pending = [...entryPaths];
@@ -526,6 +558,41 @@ describe("primary Workbench executable source architecture", () => {
     const safetyClient = sourceFile(safetyClientPath).getText();
     expect(safetyClient).toContain("dialog.setAttribute('aria-modal', 'true')");
     expect(safetyClient).toContain("requestAnimationFrame(focusAnnouncement)");
+  });
+
+  it("WB-WINCTRL-SRC-01 keeps the native window controls clear and makes the bar the drag region off macOS", () => {
+    const host = sourceFile(hostPath);
+    const marks = calls(host, "setAttribute").filter((call) => (
+      ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "data-qdevbot-window-controls"
+    ));
+    expect(marks, "the native bar is marked once as hosting the window controls").toHaveLength(1);
+    let guard: ts.Node | undefined = marks[0].parent;
+    while (guard && !ts.isIfStatement(guard)) guard = guard.parent;
+    expect(guard && ts.isIfStatement(guard) ? guard.expression.getText(host) : undefined).toBe("!navigator.userAgent.includes('Macintosh')");
+
+    const rules = styleRules(host, "terminalStyle");
+    const bar = "[data-qdevbot-safety-chrome][data-qdevbot-window-controls]";
+    const reservesOverlay = (value: string | undefined) => (value ?? "").includes("+ 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))")
+      && (value ?? "").endsWith("!important");
+    expect(rules.get(bar)?.get("-webkit-app-region")).toBe("drag");
+    expect(reservesOverlay(rules.get(bar)?.get("padding-right")), "the bar's right padding reserves the overlay").toBe(true);
+    // The compact rule's own !important padding must not drop the reservation.
+    expect(reservesOverlay(rules.get(`${bar}[data-qdevbot-compact]`)?.get("padding-right")), "compact padding reserves the overlay").toBe(true);
+    const noDrag = [...rules].find(([selector, declarations]) => selector.startsWith(`${bar} `) && declarations.get("-webkit-app-region") === "no-drag");
+    for (const interactive of ["button", "[role=\"status\"]", "[data-qdevbot-terminal-context]"]) {
+      expect(noDrag?.[0], `${interactive} stays clickable inside the drag region`).toContain(interactive);
+    }
+
+    const compact = walk(host).find((node): node is ts.VariableDeclaration => (
+      ts.isVariableDeclaration(node) && node.name.getText(host) === "updateCompactSafetyChrome"
+    ));
+    const compactSource = compact?.getText(host) ?? "";
+    expect(compactSource, "labels compact by the width left beside the controls").toContain("windowControlsOverlay.getTitlebarAreaRect()");
+    expect(compactSource).toContain("toggleAttribute('data-qdevbot-compact', width <= 520)");
+    expect(compactSource).toContain("toggleAttribute('data-qdevbot-ultracompact', width <= 360)");
+    expect(host.getText()).toContain("windowControlsOverlay?.addEventListener('geometrychange', updateCompactSafetyChrome)");
+    // macOS keeps its traffic-light inset.
+    expect(sourceFile(safetyClientPath).getText()).toContain("navigator.userAgent.includes('Macintosh') ? '84px' : '16px'");
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {

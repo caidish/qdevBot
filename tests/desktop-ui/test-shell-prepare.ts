@@ -44,6 +44,7 @@ const expectedSeries = [
   "0019-qdevbot-ultracompact-safety-labels.patch",
   "0020-qdevbot-main-supervisor-windows-pipe-proxy.patch",
   "0021-qdevbot-native-navigation-state.patch",
+  "0022-qdevbot-window-controls-overlay.patch",
 ];
 
 const auditedAnchors = {
@@ -448,7 +449,7 @@ describe("tiny fixture covers preparation mechanics without impersonating real C
     expect(treeSnapshot(cacheDir)).toEqual(before);
   });
 
-  test("WB-PATCH-01 uses exactly the ordered twenty-one-patch queue", async () => {
+  test("WB-PATCH-01 uses exactly the ordered twenty-two-patch queue", async () => {
     await steppedTest.step("the release queue and every patch file are exact", () => {
       expect(seriesEntries()).toEqual(expectedSeries);
       for (const entry of expectedSeries) {

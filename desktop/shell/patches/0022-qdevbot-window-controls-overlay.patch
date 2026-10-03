@@ -1,0 +1,46 @@
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -136,6 +136,12 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 	nativeChrome.insertBefore(terminalContext, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
+ 	nativeChrome.insertBefore(terminalLauncher, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
+ 	nativeChrome.insertBefore(terminalBack, terminalLauncher);
++	// Off macOS the frameless window draws its native minimize/maximize/close
++	// buttons over its top right (Electron's window controls overlay), and with
++	// the stock title bar hidden this bar is the only title bar. It keeps the
++	// overlay's area free and is the window's drag region; macOS keeps its
++	// traffic-light inset.
++	if (!navigator.userAgent.includes('Macintosh')) nativeChrome.setAttribute('data-qdevbot-window-controls', 'overlay');
+ 	const terminalStyle = document.createElement('style');
+ 	terminalStyle.textContent = `
+ 		[data-qdevbot-native-stop]:focus-visible,
+@@ -151,6 +157,9 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-native-estop]::after { content:'Emergency'; font-size:12px; }
+ 		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-advanced-terminal]::after { content:'Term'; }
+ 		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-native-estop]::after { content:'E-Stop'; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] { -webkit-app-region:drag; padding-right:calc(16px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-compact] { padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] :is(button, [role="status"], [data-qdevbot-terminal-context]) { -webkit-app-region:no-drag; }
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.titlebar,
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.activitybar,
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.sidebar,
+@@ -163,12 +172,17 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:0s!important; animation-delay:0s!important; transition-duration:0s!important; scroll-behavior:auto!important; } }
+ 	`;
+ 	document.head.appendChild(terminalStyle);
++	// Labels compact by the width left beside the native window controls.
++	const windowControlsOverlay = (navigator as Navigator & { windowControlsOverlay?: EventTarget & { visible: boolean; getTitlebarAreaRect(): DOMRect } }).windowControlsOverlay;
+ 	const updateCompactSafetyChrome = () => {
+-		nativeChrome.toggleAttribute('data-qdevbot-compact', window.innerWidth <= 520);
+-		nativeChrome.toggleAttribute('data-qdevbot-ultracompact', window.innerWidth <= 360);
++		const area = nativeChrome.hasAttribute('data-qdevbot-window-controls') && windowControlsOverlay?.visible ? windowControlsOverlay.getTitlebarAreaRect() : undefined;
++		const width = area && area.width > 0 ? area.width : window.innerWidth;
++		nativeChrome.toggleAttribute('data-qdevbot-compact', width <= 520);
++		nativeChrome.toggleAttribute('data-qdevbot-ultracompact', width <= 360);
+ 	};
+ 	updateCompactSafetyChrome();
+ 	window.addEventListener('resize', updateCompactSafetyChrome, { passive: true });
++	windowControlsOverlay?.addEventListener('geometrychange', updateCompactSafetyChrome);
+ 	let activeTerminalProjectPath: string | undefined;
+ 	terminalLauncher.addEventListener('click', () => {
+ 		void (async () => {
