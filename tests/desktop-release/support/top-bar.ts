@@ -22,6 +22,10 @@ export type TopBarProbe = {
     hitsItself: boolean;
     flexShrink: string;
     labelClipped: boolean;
+    disabled: boolean;
+    cursor: string;
+    background: string;
+    labelColor: string;
   }>;
 };
 
@@ -60,10 +64,56 @@ export async function probeTopBar(page: Page): Promise<TopBarProbe> {
           hitsItself: hit !== null && (hit === control || control.contains(hit)),
           flexShrink: style.flexShrink,
           labelClipped: control.scrollWidth > control.clientWidth + 1 || ellipsized,
+          disabled: (control as HTMLButtonElement).disabled === true,
+          cursor: style.cursor,
+          background: style.backgroundColor,
+          // Compact tiers draw the label as ::after text; it inherits the button's colour unless it sets one.
+          labelColor: getComputedStyle(control, "::after").content !== "none" ? getComputedStyle(control, "::after").color : style.color,
         };
       }),
     };
   });
+}
+
+/** The live colours of Stop and Emergency Stop (patch 0005); a disabled one must not show them. */
+export const LIVE_SAFETY_BACKGROUNDS: Record<string, string> = {
+  "Stop Experiment": "rgb(39, 52, 73)",
+  "Emergency Stop": "rgb(180, 35, 24)",
+};
+
+/** WCAG contrast ratio of two computed `rgb(...)` colours (alpha ignored). */
+export function contrastRatio(foreground: string, background: string): number {
+  const luminance = (color: string): number => {
+    const channels = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/.exec(color);
+    if (!channels) throw new Error(`not an rgb() colour: ${color}`);
+    const [r, g, b] = channels.slice(1, 4).map((part) => {
+      const channel = Number(part) / 255;
+      return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/**
+ * A disabled Stop or Emergency Stop must look inactive (not its live colour, not-allowed cursor) and stay
+ * legible; an enabled one keeps its live colour.
+ */
+export function safetyActionStyleViolations(control: TopBarProbe["controls"][number]): string[] {
+  const live = LIVE_SAFETY_BACKGROUNDS[control.name];
+  if (!live) return [];
+  const violations: string[] = [];
+  if (control.disabled) {
+    if (control.cursor !== "not-allowed") violations.push(`${control.name}: disabled but cursor ${control.cursor}`);
+    if (control.background === live) violations.push(`${control.name}: disabled but shows its live colour ${live}`);
+    const ratio = contrastRatio(control.labelColor, control.background);
+    if (ratio < 4.5) violations.push(`${control.name}: disabled label contrast ${ratio.toFixed(2)} below 4.5`);
+  } else {
+    if (control.background !== live) violations.push(`${control.name}: enabled but background ${control.background}, not ${live}`);
+    if (control.cursor === "not-allowed") violations.push(`${control.name}: enabled but cursor not-allowed`);
+  }
+  return violations;
 }
 
 /**
@@ -96,6 +146,7 @@ export function topBarViolations(probe: TopBarProbe, options: { statusReadable?:
   for (const safety of probe.controls.filter((control) => control.name === "Stop Experiment" || control.name === "Emergency Stop")) {
     if (safety.flexShrink !== "0") violations.push(`${safety.name}: can shrink (flex-shrink ${safety.flexShrink})`);
     if (safety.labelClipped) violations.push(`${safety.name}: label clipped`);
+    violations.push(...safetyActionStyleViolations(safety));
   }
   // With room to spare, the safety status is never the text that gives way.
   if (options.statusReadable && probe.controls.some((control) => control.name === "status" && control.labelClipped)) {
@@ -144,5 +195,6 @@ export async function assertMacTopBar(page: Page): Promise<void> {
     expect(control.hitsItself, `${control.name}: elementFromPoint at its centre`).toBe(true);
     expect(control.left, `${control.name}: right of the traffic lights`).toBeGreaterThanOrEqual(84 - 0.5);
     expect(control.right, `${control.name}: inside the viewport`).toBeLessThanOrEqual(probe.viewport.width + 0.5);
+    expect(safetyActionStyleViolations(control), `${control.name}: inactive/live look`).toEqual([]);
   }
 }

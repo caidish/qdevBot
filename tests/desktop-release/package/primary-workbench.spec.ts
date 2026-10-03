@@ -13,8 +13,9 @@ import {
   assertNoStockQdevbotSurface,
   assertNormalMonacoIsInert,
   assertPrimaryWorkbenchTopology,
+  NATIVE_SAFETY_SELECTORS,
 } from "../support/primary-workbench.js";
-import { assertMacTopBar, assertTopBarMatrix } from "../support/top-bar.js";
+import { LIVE_SAFETY_BACKGROUNDS, assertMacTopBar, assertTopBarMatrix, contrastRatio } from "../support/top-bar.js";
 import { windowsShellExecuteApplication } from "../support/windows-shell.js";
 
 async function sha256File(path: string): Promise<string> {
@@ -110,21 +111,24 @@ test("WB-PKG-WINCTRL-01 keeps every top-bar control clear of the native window c
 
 test("WB-PKG-SAFETY-UI-01 makes inactive safety actions visibly and accessibly unavailable", async ({ appWindow, qdevbotWebview }) => {
   await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+  await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveText("idle");
   for (const [selector, name] of [
-    ["[data-qdevbot-native-stop]", "Stop Experiment"],
-    ["[data-qdevbot-native-estop]", "Emergency Stop"],
+    [NATIVE_SAFETY_SELECTORS.stop, "Stop Experiment"],
+    [NATIVE_SAFETY_SELECTORS.estop, "Emergency Stop"],
   ] as const) {
     const button = appWindow.locator(selector);
     await expect(button).toBeDisabled();
-    await expect(button).toHaveAccessibleName(new RegExp(`${name} unavailable: No Experiment holds control`));
-    await expect(button).toHaveAttribute("title", `${name} unavailable: No Experiment holds control`);
+    // The name stays; the reason is the hover tooltip and the accessible description.
+    await expect(button).toHaveAccessibleName(name);
+    await expect(button).toHaveAccessibleDescription("No Experiment holds control");
+    await expect(button).toHaveAttribute("title", "No Experiment holds control");
     const style = await button.evaluate((node) => {
       const computed = getComputedStyle(node);
-      return { opacity: computed.opacity, cursor: computed.cursor, background: computed.backgroundColor };
+      return { cursor: computed.cursor, background: computed.backgroundColor, color: computed.color };
     });
-    expect(style.opacity, `${name} opacity`).toBe("0.65");
     expect(style.cursor, `${name} cursor`).toBe("not-allowed");
-    expect(style.background, `${name} inactive background`).toBe("rgb(71, 85, 105)");
+    expect(style.background, `${name} must not show its live colour while disabled`).not.toBe(LIVE_SAFETY_BACKGROUNDS[name]);
+    expect(contrastRatio(style.color, style.background), `${name} label contrast`).toBeGreaterThanOrEqual(4.5);
   }
 });
 

@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { findIsolatedProjectRoot } from "../support/native-faults.js";
 import { test, expect } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../support/primary-workbench.js";
+import { LIVE_SAFETY_BACKGROUNDS } from "../support/top-bar.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
 
 const TERMINAL = ".monaco-workbench .terminal-outer-container .xterm";
@@ -43,18 +44,34 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
   });
 
   test("WB-PKG-SAFETY-UI-02 enables both safety actions after Tutorial control and opens their confirmations", async ({ appWindow, qdevbotWebview }) => {
+    await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+    const styleOf = (selector: string) => appWindow.locator(selector).evaluate((node) => {
+      const computed = getComputedStyle(node);
+      return { background: computed.backgroundColor, color: computed.color, cursor: computed.cursor };
+    });
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.estop)).toBeDisabled();
+    const inactive = { stop: await styleOf(NATIVE_SAFETY_SELECTORS.stop), estop: await styleOf(NATIVE_SAFETY_SELECTORS.estop) };
     await ensureActiveTutorialControl(qdevbotWebview);
-    for (const [selector, dialogSelector] of [
-      [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.stopDialog],
-      [NATIVE_SAFETY_SELECTORS.estop, NATIVE_SAFETY_SELECTORS.estopDialog],
+    for (const [key, selector, dialogSelector, name] of [
+      ["stop", NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.stopDialog, "Stop Experiment"],
+      ["estop", NATIVE_SAFETY_SELECTORS.estop, NATIVE_SAFETY_SELECTORS.estopDialog, "Emergency Stop"],
     ] as const) {
       const button = appWindow.locator(selector);
       await expect(button).toBeEnabled();
-      await expect(button).toHaveAccessibleName(selector === NATIVE_SAFETY_SELECTORS.stop ? "Stop Experiment" : "Emergency Stop");
-      await button.click();
+      await expect(button).toHaveAccessibleName(name);
+      await expect(button).not.toHaveAttribute("title");
+      const live = await styleOf(selector);
+      expect(live.background, `${name} shows its live colour`).toBe(LIVE_SAFETY_BACKGROUNDS[name]);
+      expect(live, `${name} looks different once it can act`).not.toEqual(inactive[key]);
+      expect(inactive[key].cursor).toBe("not-allowed");
+      expect(live.cursor).not.toBe("not-allowed");
+      const box = await button.boundingBox();
+      expect(box).not.toBeNull();
+      await appWindow.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
       await expect(appWindow.locator(dialogSelector)).toBeVisible();
       await appWindow.locator(dialogSelector).getByRole("button", { name: "Cancel", exact: true }).click();
       await expect(appWindow.locator(dialogSelector)).toBeHidden();
+      await expect(button).toBeEnabled();
     }
   });
 

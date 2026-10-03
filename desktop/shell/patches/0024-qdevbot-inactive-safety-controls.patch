@@ -1,28 +1,35 @@
 diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
-@@ -155,8 +155,24 @@
- 		state.setAttribute('data-qdevbot-safety-state', snapshot.state);
- 		if (snapshot.experimentId || snapshot.state === 'checking' || snapshot.state === 'degraded') terminalAnnouncement = null;
- 		state.textContent = terminalAnnouncement ?? (snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state);
- 		owner.setAttribute('data-qdevbot-control-owner', snapshot.experimentId ?? 'none');
+@@ -136,6 +136,17 @@ export function createQdevbotSafetyChrome(root: HTMLElement, client: QdevbotSafe
+ 	estop.textContent = 'Emergency Stop';
+ 	estop.style.cssText = 'background:#b42318;color:white;border:0;border-radius:6px;padding:7px 11px;font-weight:650';
+ 	stop.style.cssText = 'background:#273449;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:6px 11px';
++	// Without this a disabled Stop or Emergency Stop looks exactly like a live one (Emergency Stop stays solid
++	// red). Muted but legible (#94a3b8 on #1f2937 is about 5.7:1), not-allowed cursor, and the same box size,
++	// so the bar layout does not move when control starts or ends. Applies whenever they are disabled.
++	const inactiveStyle = document.createElement('style');
++	inactiveStyle.textContent = `
++		[data-qdevbot-native-stop]:disabled,
++		[data-qdevbot-native-estop]:disabled { background:#1f2937!important; color:#94a3b8!important; cursor:not-allowed!important; }
++		[data-qdevbot-native-stop]:disabled { border-color:#334155!important; }
++		[data-qdevbot-native-estop]:disabled { box-shadow:inset 0 0 0 1px #334155; }
++	`;
++	document.head.appendChild(inactiveStyle);
+ 
+ 	const stopDialog = createConfirmationDialog(
+ 		'data-qdevbot-native-stop-dialog',
+@@ -159,6 +170,13 @@ export function createQdevbotSafetyChrome(root: HTMLElement, client: QdevbotSafe
  		owner.textContent = snapshot.experimentId ? `Control owner: ${snapshot.experimentId}` : 'No active control Experiment';
  		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
  		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
-+		const stopReason = !snapshot.experimentId ? 'No Experiment holds control' : snapshot.state === 'stopping' ? 'Experiment is stopping' : snapshot.state === 'estopping' ? 'Emergency Stop is in progress' : undefined;
-+		const estopReason = !snapshot.experimentId ? 'No Experiment holds control' : snapshot.state === 'estopping' ? 'Emergency Stop is already in progress' : undefined;
-+		stop.setAttribute('aria-label', stop.disabled ? `Stop Experiment unavailable: ${stopReason}` : 'Stop Experiment');
-+		stop.title = stop.disabled ? String(stopReason) : 'Stop Experiment';
-+		estop.setAttribute('aria-label', estop.disabled ? `Emergency Stop unavailable: ${estopReason}` : 'Emergency Stop');
-+		estop.title = estop.disabled ? String(estopReason) : 'Emergency Stop';
-+		stop.style.opacity = stop.disabled ? '0.65' : '1';
-+		stop.style.cursor = stop.disabled ? 'not-allowed' : '';
-+		stop.style.background = stop.disabled ? '#475569' : '#273449';
-+		stop.style.borderColor = stop.disabled ? '#64748b' : '#475569';
-+		stop.style.color = stop.disabled ? '#cbd5e1' : '#f8fafc';
-+		estop.style.opacity = estop.disabled ? '0.65' : '1';
-+		estop.style.cursor = estop.disabled ? 'not-allowed' : '';
-+		estop.style.background = estop.disabled ? '#475569' : '#b42318';
-+		estop.style.borderColor = estop.disabled ? '#64748b' : '';
-+		estop.style.color = estop.disabled ? '#cbd5e1' : 'white';
++		// A disabled action says why on hover; the title is also its accessible description, while its
++		// accessible name stays "Stop Experiment" / "Emergency Stop".
++		const reason = !snapshot.experimentId ? 'No Experiment holds control' : snapshot.state === 'estopping' ? 'Emergency Stop is in progress' : snapshot.state === 'stopping' ? 'The Experiment is stopping' : undefined;
++		for (const button of [stop, estop]) {
++			if (button.disabled && reason) button.title = reason;
++			else button.removeAttribute('title');
++		}
  	};
+ 	const completeSafetyAction = (snapshot: QdevbotSafetySnapshot, message: string): void => {
+ 		terminalAnnouncement = message;

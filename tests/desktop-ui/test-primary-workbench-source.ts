@@ -94,6 +94,21 @@ function styleRules(file: ts.SourceFile, element: string): Map<string, Map<strin
   return rules;
 }
 
+/** WCAG contrast ratio of two #rrggbb colours. */
+function contrastRatio(foreground: string, background: string): number {
+  const luminance = (hex: string): number => {
+    const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+    if (!match) throw new Error(`not a #rrggbb colour: ${hex}`);
+    const [r, g, b] = match.slice(1).map((part) => {
+      const channel = parseInt(part, 16) / 255;
+      return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [light, dark] = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (light + 0.05) / (dark + 0.05);
+}
+
 function importGraph(entryPaths: string[]): Map<string, ts.SourceFile> {
   const graph = new Map<string, ts.SourceFile>();
   const pending = [...entryPaths];
@@ -706,13 +721,36 @@ describe("primary Workbench executable source architecture", () => {
   });
 
   it("WB-SAFE-INACTIVE-SRC-01 explains and visibly de-emphasizes unavailable safety actions", () => {
-    const safetyClient = sourceFile(safetyClientPath).getText();
-    expect(safetyClient).toContain("No Experiment holds control");
-    expect(safetyClient).toContain("Stop Experiment unavailable:");
-    expect(safetyClient).toContain("Emergency Stop unavailable:");
-    expect(safetyClient).toContain("stop.style.cursor = stop.disabled ? 'not-allowed'");
-    expect(safetyClient).toContain("estop.style.background = estop.disabled ? '#475569' : '#b42318'");
-    expect(safetyClient).toContain("stop.style.opacity = stop.disabled ? '0.65' : '1'");
+    const safetyClient = sourceFile(safetyClientPath);
+    // A style rule on :disabled, so it holds whatever disabled the actions (no control, stopping, Emergency Stop).
+    const rules = styleRules(safetyClient, "inactiveStyle");
+    const both = rules.get("[data-qdevbot-native-stop]:disabled, [data-qdevbot-native-estop]:disabled");
+    expect(both?.get("cursor"), "disabled safety actions show the not-allowed cursor").toBe("not-allowed!important");
+    const background = both?.get("background")?.replace("!important", "") ?? "";
+    const color = both?.get("color")?.replace("!important", "") ?? "";
+    for (const live of ["#b42318", "#273449"]) expect(background, "a disabled safety action does not keep its live colour").not.toBe(live);
+    expect(contrastRatio(color, background), "disabled labels stay legible").toBeGreaterThanOrEqual(4.5);
+    // The same box in both states, so starting or ending control does not move the bar.
+    for (const [selector, declarations] of rules) {
+      if (!selector.includes(":disabled")) continue;
+      for (const property of declarations.keys()) {
+        expect(property, `${selector} keeps the size`).not.toMatch(/^(padding.*|margin.*|border|border-width|border-(top|right|bottom|left)(-width)?|font.*|width|height|line-height)$/);
+      }
+    }
+    // They say why (hover tooltip, and the accessible description) and keep their accessible names.
+    expect(literalStrings(safetyClient)).toContain("No Experiment holds control");
+    const titledWithReason = walk(safetyClient).some((node) => (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && node.left.getText(safetyClient) === "button.title"
+      && node.right.getText(safetyClient) === "reason"
+    ));
+    expect(titledWithReason, "a disabled safety action's title is the reason").toBe(true);
+    const nameWrites = calls(safetyClient, "setAttribute").filter((call) => (
+      ["stop", "estop"].includes(expressionName(call.expression).split(".")[0])
+      && ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "aria-label"
+    ));
+    expect(nameWrites.map((call) => call.arguments[1].getText(safetyClient)), "accessible names never change").toEqual(["'Stop Experiment'", "'Emergency Stop'"]);
   });
 
   it("WB-TERM-FEEDBACK-SRC-01 announces Advanced Terminal failures in the visible safety status", () => {
