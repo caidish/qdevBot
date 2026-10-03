@@ -619,11 +619,22 @@ describe("primary Workbench executable source architecture", () => {
       && ts.isStringLiteral(node.right) && node.right.text === "auto"
     ));
     expect(optsIn, "Stop and Emergency Stop confirmations opt back in to pointer events").toBe(true);
+    // Electron cuts window-drag regions by geometry, ignoring stacking: a modal or panel that overlaps the
+    // Windows top bar must be a no-drag hole itself.
+    const noDrag = factory && walk(factory).some((node) => (
+      ts.isCallExpression(node)
+      && node.expression.getText(safetyClient) === "dialog.style.setProperty"
+      && node.arguments.length === 2
+      && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === "-webkit-app-region"
+      && ts.isStringLiteral(node.arguments[1]) && node.arguments[1].text === "no-drag"
+    ));
+    expect(noDrag, "Stop and Emergency Stop confirmations are no-drag").toBe(true);
     const fatalStyle = walk(host).find((node): node is ts.BinaryExpression => (
       ts.isBinaryExpression(node) && node.left.getText(host) === "fatal.style.cssText"
     ));
-    expect(fatalStyle && ts.isStringLiteral(fatalStyle.right) ? fatalStyle.right.text.split(";") : [], "the fatal panel's Retry/Diagnostics/Quit stay clickable")
-      .toContain("pointer-events:auto");
+    const fatalDeclarations = fatalStyle && ts.isStringLiteral(fatalStyle.right) ? fatalStyle.right.text.split(";") : [];
+    expect(fatalDeclarations, "the fatal panel's Retry/Diagnostics/Quit stay clickable").toContain("pointer-events:auto");
+    expect(fatalDeclarations, "the fatal panel is no-drag").toContain("-webkit-app-region:no-drag");
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {

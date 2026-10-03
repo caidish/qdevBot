@@ -476,7 +476,7 @@ Planned fast files:
 | `WB-SAFE-SRC-01` | Outer safety host is built before webview/extension work and imports only the typed main safety client. |
 | `WB-SAFE-CHROME-SRC-01` | Native safety chrome refreshes only from real control-ready and runtime-recovered lifecycle events. |
 | `WB-WINCTRL-SRC-01` | On Windows (gated on `isWindows`) the native bar reserves the window-controls overlay (`env(titlebar-area-*)`, also in compact mode), is the drag region with buttons, status and terminal context `no-drag`, and compacts by the width beside the controls; macOS keeps its 84px inset. |
-| `WB-SAFE-POINTER-SRC-01` | Advanced Terminal mode disables pointer events on the primary root; the Stop/Emergency Stop confirmation dialogs and the fatal Retry/Diagnostics/Quit panel set `pointer-events:auto` so they stay clickable by mouse. |
+| `WB-SAFE-POINTER-SRC-01` | Advanced Terminal mode disables pointer events on the primary root; the Stop/Emergency Stop confirmation dialogs and the fatal Retry/Diagnostics/Quit panel set `pointer-events:auto` so they stay clickable by mouse, and are `-webkit-app-region:no-drag` so where they overlap the Windows top bar they never act as a window-drag area. |
 | `WB-SAFE-MAIN-SRC-01` | Native safety requests cross validated main-frame IPC and dispatch through the direct supervisor socket. |
 | `WB-SAFE-SRC-02` | Hosted WebApp has no inner instrument Stop/E-stop controls; router statically denies the three safety RPCs. |
 | `WB-SAFE-UNIT-01` | Wrong sender, stale owner/revision, expired preview, replay, and unattested supervisor cause zero dispatch; valid duplicate operation ID dispatches once. |
