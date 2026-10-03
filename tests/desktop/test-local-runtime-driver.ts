@@ -2029,7 +2029,21 @@ function writeSyntheticPywin32Layout(
  * counts the consent-gated calls that actually reached it.
  */
 async function bindFakeControlMcp(options: { frontendMode?: "attested" | "safety-only" } = {}) {
-  const fake = { connected: true, nonce: "frontend-nonce", executeRuns: 0, patchRuns: 0, calls: [] as string[] };
+  const fake = {
+    connected: true,
+    nonce: "frontend-nonce",
+    executeRuns: 0,
+    patchRuns: 0,
+    calls: [] as string[],
+    /** Tool calls answered "session not found" (HTTP 404) before dispatch. */
+    notFound: [] as string[],
+    /** The server restarts (forgets every session) right after the next attestation read. */
+    restartAfterNextAttestationRead: false,
+    /** The page detaches when the client re-establishes its session. */
+    detachOnReinitialize: false,
+  };
+  const sessions = new Set<string>();
+  let nextSession = 1;
   const tools = [
     "notebook_server_status",
     "notebook_kernel_status",
@@ -2056,11 +2070,18 @@ async function bindFakeControlMcp(options: { frontendMode?: "attested" | "safety
     };
     if (request.method === "DELETE") return reply(200);
     if (body.method === "initialize") {
+      if (nextSession > 1 && fake.detachOnReinitialize) fake.connected = false;
+      const session = `control-session-${nextSession++}`;
+      sessions.add(session);
       return reply(200, {
         jsonrpc: "2.0",
         id: body.id,
         result: { protocolVersion: "2024-11-05", capabilities: {} },
-      }, { "mcp-session-id": "control-session" });
+      }, { "mcp-session-id": session });
+    }
+    if (!sessions.has(String(request.headers["mcp-session-id"]))) {
+      if (body.method === "tools/call") fake.notFound.push(body.params?.name ?? "");
+      return reply(404, { jsonrpc: "2.0", id: "server-error", error: { code: -32600, message: "Session not found" } });
     }
     if (body.id === undefined) return reply(202);
     if (body.method === "tools/list") {
@@ -2072,6 +2093,10 @@ async function bindFakeControlMcp(options: { frontendMode?: "attested" | "safety
     fake.calls.push(name);
     let payload: unknown = { success: true };
     if (name === "notebook_read_variable") {
+      if (fake.restartAfterNextAttestationRead) {
+        fake.restartAfterNextAttestationRead = false;
+        sessions.clear();
+      }
       payload = {
         type: "dict",
         repr_truncated: false,
@@ -2450,6 +2475,40 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
         "normal-writes-suspended",
         "normal-writes-authorized",
       ]);
+    } finally {
+      await control.close();
+    }
+  });
+
+  it("checks the consent page again before resending a consent-gated call on a re-established session", async () => {
+    const control = await bindFakeControlMcp();
+    try {
+      const { agent, driver, fake } = control;
+      // The server restarts between the page check and the send, so the send
+      // is answered "session not found" before dispatch and would be resent
+      // on a new session; the page detaches while that session is set up.
+      // The resend is refused like any detached call: nothing runs.
+      fake.restartAfterNextAttestationRead = true;
+      fake.detachOnReinitialize = true;
+      let mark = fake.calls.length;
+      const refused = mcpText(await agent.call("notebook_execute_code", { code: "dac.ch1(1)" }));
+      expect(fake.executeRuns).toBe(0);
+      expect(refused).toEqual({ success: false, error: CONSENT_PAGE_DETACHED_REFUSAL });
+      expect(fake.notFound).toEqual(["notebook_execute_code"]);
+      expect(fake.calls.slice(mark)).toEqual(["notebook_read_variable", "notebook_read_variable"]);
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+
+      // Same restart with the page attached throughout: the resend is
+      // checked, allowed, and the call runs exactly once.
+      fake.connected = true;
+      fake.detachOnReinitialize = false;
+      fake.restartAfterNextAttestationRead = true;
+      mark = fake.calls.length;
+      expect(mcpText(await agent.call("notebook_execute_code", { code: "dac.ch1(2)" }))).toEqual({ success: true });
+      expect(fake.notFound).toEqual(["notebook_execute_code", "notebook_execute_code"]);
+      expect(fake.calls.slice(mark)).toEqual(["notebook_read_variable", "notebook_read_variable", "notebook_execute_code"]);
+      expect(fake.executeRuns).toBe(1);
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(true);
     } finally {
       await control.close();
     }

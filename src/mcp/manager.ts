@@ -144,8 +144,15 @@ export class InstrMCPManager {
    * flight, may have run and is not retried. Bounded: one re-initialize per
    * failed call, shared with any other call that failed on the same restart;
    * if the server rejects the new session too, the call fails.
+   *
+   * `beforeResend` runs after the session is re-established and before the
+   * request is sent again; if it throws, the request is not sent again.
    */
-  private async request(method: string, params?: Record<string, unknown>): Promise<unknown> {
+  private async request(
+    method: string,
+    params?: Record<string, unknown>,
+    beforeResend?: () => Promise<void>,
+  ): Promise<unknown> {
     const generation = this.sessionGeneration;
     try {
       return await this.transport.request(method, params);
@@ -158,6 +165,7 @@ export class InstrMCPManager {
         await this.sessionRecovery;
       }
     }
+    await beforeResend?.();
     try {
       return await this.transport.request(method, params);
     } catch (error) {
@@ -184,12 +192,13 @@ export class InstrMCPManager {
    */
   async callTool(
     name: string,
-    args: Record<string, unknown> = {}
+    args: Record<string, unknown> = {},
+    options: { beforeResend?: () => Promise<void> } = {},
   ): Promise<unknown> {
     if (!this.connected) {
       throw new Error("InstrMCPManager not connected");
     }
-    return this.request("tools/call", { name, arguments: args });
+    return this.request("tools/call", { name, arguments: args }, options.beforeResend);
   }
 
   /**

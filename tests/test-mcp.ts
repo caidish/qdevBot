@@ -1240,7 +1240,8 @@ describe("InstrMCPAdapter consent-page gate", () => {
     await expect(dispatch("notebook_apply_patch")).resolves.toEqual({
       content: [{ type: "text", text: '{"success":true}' }],
     });
-    expect(manager.callTool).toHaveBeenCalledWith("notebook_apply_patch", {});
+    // A consent-gated call carries the check to run again before any resend.
+    expect(manager.callTool).toHaveBeenCalledWith("notebook_apply_patch", {}, { beforeResend: expect.any(Function) });
   });
 });
 

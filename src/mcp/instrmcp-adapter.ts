@@ -68,6 +68,9 @@ export interface InstrMCPAdapterOptions {
   consentedCallGate?: (toolName: string) => Promise<string | null>;
 }
 
+/** The consent gate declined a resend; the call was not sent again. */
+class ConsentedCallRefused extends Error {}
+
 /** InstrMCP tools that wait for the researcher's JupyterLab consent decision. */
 export const INSTRMCP_CONSENTED_TOOLS: ReadonlySet<string> = new Set([
   "notebook_execute_code",
@@ -338,21 +341,39 @@ export class InstrMCPAdapter {
   }
 
   private async dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
-    if (this.consentedCallGate && INSTRMCP_CONSENTED_TOOLS.has(toolName)) {
-      const refusal = await this.consentedCallGate(toolName);
-      if (refusal !== null) {
-        return { content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }] };
-      }
+    const gate = this.consentedCallGate && INSTRMCP_CONSENTED_TOOLS.has(toolName)
+      ? this.consentedCallGate
+      : null;
+    const refused = (refusal: string) => ({
+      content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }],
+    });
+    if (gate) {
+      const refusal = await gate(toolName);
+      if (refusal !== null) return refused(refusal);
     }
+    // A consent-gated call is checked before every send: also before the
+    // resend on a session re-established after a server restart, because
+    // the page may have detached in between.
+    const beforeResend = gate
+      ? async () => {
+        const refusal = await gate(toolName);
+        if (refusal !== null) throw new ConsentedCallRefused(refusal);
+      }
+      : undefined;
     const safeArgs = sideEffectFreeInstrMcpArgs(toolName, args);
     const source = instrMcpDeviceWriteSource(toolName);
-    const result = !source || !this.normalWriteLease
-      ? await this.manager.callTool(toolName, safeArgs)
-      : await this.normalWriteLease.dispatch(
-        () => this.manager.callTool(toolName, safeArgs),
-        source,
-      );
-    return normalizeDesktopInstrMcpGuidance(result);
+    const send = () => beforeResend
+      ? this.manager.callTool(toolName, safeArgs, { beforeResend })
+      : this.manager.callTool(toolName, safeArgs);
+    try {
+      const result = !source || !this.normalWriteLease
+        ? await send()
+        : await this.normalWriteLease.dispatch(send, source);
+      return normalizeDesktopInstrMcpGuidance(result);
+    } catch (error) {
+      if (error instanceof ConsentedCallRefused) return refused(error.message);
+      throw error;
+    }
   }
 
   /**

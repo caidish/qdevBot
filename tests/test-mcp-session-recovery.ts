@@ -344,6 +344,45 @@ describe("Agent tool calls through InstrMCPAdapter after a server restart", () =
     await adapter.disconnect();
   });
 
+  it("runs the consent gate again before resending a consent-gated call, and sends nothing when it refuses", async () => {
+    const answers: Array<string | null> = [];
+    const gateCalls: string[] = [];
+    const adapter = new InstrMCPAdapter(
+      { url: server.url },
+      {
+        ignoreConfiguredDisabledTools: true,
+        consentedCallGate: async (toolName) => {
+          gateCalls.push(toolName);
+          return answers.shift() ?? null;
+        },
+      },
+    );
+    await adapter.connect({ discoverInstruments: false });
+
+    // Allowed on the first check, refused on the check before the resend.
+    answers.push(null, "consent page is not attached");
+    server.restart();
+    const mark = server.log.length;
+    await expect(adapter.callUnfiltered("notebook_execute_code", { code: "counter += 1" })).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify({ success: false, error: "consent page is not attached" }) }],
+    });
+    expect(gateCalls).toEqual(["notebook_execute_code", "notebook_execute_code"]);
+    expect(server.log.slice(mark).map((entry) => [entry.rpc, entry.status])).toEqual([
+      ["tools/call:notebook_execute_code", 404],
+      ["initialize", 200],
+      ["notifications/initialized", 202],
+      ["tools/list", 200],
+      ["resources/list", 200],
+    ]);
+    expect(server.incrementRuns).toBe(0);
+
+    // A call that is not consent-gated is resent without asking the gate.
+    server.restart();
+    await adapter.callUnfiltered("read_only");
+    expect(gateCalls).toHaveLength(2);
+    await adapter.disconnect();
+  });
+
   it("grants nothing new: a suspended device-write authority still refuses before any request reaches the restarted server", async () => {
     const broker = new DesktopDeviceWriteBroker({ ledgerPath: join(root, "device-writes.jsonl") });
     await broker.bindRuntime({ kernelId: "kernel-1", mcpEndpoint: server.url });
