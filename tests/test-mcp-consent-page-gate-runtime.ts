@@ -153,6 +153,30 @@ function text(result: unknown): Record<string, unknown> {
 
 const INCREMENT = "qdevbot_gate_counter = globals().get('qdevbot_gate_counter', 0) + 1\nprint('qdevbot gate counter', qdevbot_gate_counter)";
 
+/** Runs code in the server's kernel, through the helper. */
+async function kernelExec(server: KernelServer, code: string): Promise<HelperEvent> {
+  server.child.stdin.write(`${JSON.stringify({ exec: code })}\n`);
+  return server.next("exec", 90_000);
+}
+
+/** Consent requests InstrMCP has opened in the kernel; it opens one `mcp:capcall` comm per request. */
+async function consentRequests(server: KernelServer): Promise<number> {
+  const result = await kernelExec(server, [
+    "qdevbot_comms = list(get_ipython().kernel.comm_manager.comms.values())",
+    "print('QDEVBOT_CONSENT_REQUESTS', sum(1 for qdevbot_comm in qdevbot_comms if getattr(qdevbot_comm, 'target_name', None) == 'mcp:capcall'))",
+  ].join("\n"));
+  const count = /QDEVBOT_CONSENT_REQUESTS (\d+)/.exec(String(result.output))?.[1];
+  if (count === undefined) throw new Error(`Could not count consent requests: ${JSON.stringify(result)}`);
+  return Number(count);
+}
+
+/** A consent-gated call this server has: InstrMCP 2.3.x has no notebook_execute_code and runs the page's active cell instead. */
+function consentGatedCall(server: KernelServer): [string, Record<string, unknown>] {
+  return server.instrmcp?.startsWith("2.3.")
+    ? ["notebook_execute_active_cell", { timeout: 5 }]
+    : ["notebook_execute_code", { code: INCREMENT, timeout: 30 }];
+}
+
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("consent-page gate against a real InstrMCP server", () => {
   it("sends consent-gated calls to a dangerous-mode server with no page attached exactly as before, as the Docker E2E sidecar is configured", async () => {
     const server = await startKernelServer("dangerous");
@@ -217,6 +241,75 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("consent-page gat
       // Nothing ran in the kernel.
       expect(text(await adapter.call("notebook_read_variable", { name: "qdevbot_gate_counter" })).error)
         .toMatch(/not found/);
+    } finally {
+      await adapter.disconnect().catch(() => undefined);
+    }
+  });
+
+  // A mode switched on a running server without a restart (%mcp_restart):
+  // InstrMCP keeps reporting, and enforcing, the mode the server was built with.
+  it("refuses on an unsafe server switched to dangerous without a restart: it still reports unsafe and still asks for consent", async () => {
+    const server = await startKernelServer("unsafe");
+    const url = `http://127.0.0.1:${server.port}/mcp`;
+    const adapter = new InstrMCPAdapter({ url });
+    const before = new InstrMCPAdapter({ url }, { consentedCallGate: async () => null });
+    try {
+      await adapter.connect({ discoverInstruments: false });
+      await before.connect({ discoverInstruments: false });
+      const switched = await kernelExec(server, "%mcp_dangerous");
+      const status = text(await adapter.call("notebook_server_status", {}));
+      console.info(`D1 InstrMCP ${String(server.instrmcp)}: unsafe server, %mcp_dangerous without restart -> ${String(switched.status)}; notebook_server_status mode=${String(status.mode)}`);
+      expect(switched.status).toBe("ok");
+      expect(status).toMatchObject({ status: "running", mode: "unsafe" });
+
+      const [toolName, args] = consentGatedCall(server);
+      const began = Date.now();
+      const outcome = await Promise.race([
+        adapter.call(toolName, args).then(text),
+        new Promise((resolve) => setTimeout(() => resolve("still waiting after 20 s"), 20_000)),
+      ]);
+      console.info(`D1 InstrMCP ${String(server.instrmcp)}: gated ${toolName} -> ${JSON.stringify(outcome)} after ${Date.now() - began} ms`);
+      expect(outcome).toEqual({ success: false, error: CONSENT_PAGE_UNKNOWN_REFUSAL });
+      expect(Date.now() - began).toBeLessThan(5_000);
+      expect(await consentRequests(server)).toBe(0);
+
+      // Sent without the gate, the same call opens a consent request that nobody can answer.
+      const pending = before.call(toolName, args).then(text, (error: unknown) => String(error));
+      const ungated = await Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve("still waiting after 8 s"), 8_000))]);
+      const open = await consentRequests(server);
+      console.info(`D1 InstrMCP ${String(server.instrmcp)}: ungated ${toolName} -> ${JSON.stringify(ungated)}; consent requests open: ${open}`);
+      expect(ungated).toBe("still waiting after 8 s");
+      expect(open).toBe(1);
+    } finally {
+      await adapter.disconnect().catch(() => undefined);
+      await before.disconnect().catch(() => undefined);
+    }
+  });
+
+  it("sends on a dangerous server switched to unsafe without a restart: it still reports dangerous and still approves by itself", async () => {
+    const server = await startKernelServer("dangerous");
+    const adapter = new InstrMCPAdapter({ url: `http://127.0.0.1:${server.port}/mcp` });
+    try {
+      await adapter.connect({ discoverInstruments: false });
+      const switched = await kernelExec(server, "%mcp_unsafe");
+      const status = text(await adapter.call("notebook_server_status", {}));
+      console.info(`D1 InstrMCP ${String(server.instrmcp)}: dangerous server, %mcp_unsafe without restart -> ${String(switched.status)}; notebook_server_status mode=${String(status.mode)}`);
+      expect(switched.status).toBe("ok");
+      expect(status).toMatchObject({ status: "running", mode: "dangerous" });
+
+      const [toolName, args] = consentGatedCall(server);
+      const outcome = text(await adapter.call(toolName, args));
+      console.info(`D1 InstrMCP ${String(server.instrmcp)}: gated ${toolName} -> ${JSON.stringify(outcome)}`);
+      expect(JSON.stringify(outcome)).not.toContain("This call was not sent");
+      if (toolName === "notebook_execute_code") {
+        expect(outcome).toMatchObject({ success: true, status: "completed" });
+        expect(String(outcome.stdout)).toContain("qdevbot gate counter 1");
+      } else {
+        // The server's own answer: it approved, then found no page to run the active cell in.
+        expect(String(outcome.error_message)).toMatch(/No active frontend connection/);
+      }
+      // Approved without asking anybody.
+      expect(await consentRequests(server)).toBe(0);
     } finally {
       await adapter.disconnect().catch(() => undefined);
     }
