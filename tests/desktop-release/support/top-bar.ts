@@ -65,7 +65,7 @@ export async function probeTopBar(page: Page): Promise<TopBarProbe> {
  * below them, stay inside the viewport, be a no-drag hole in the bar's drag region, and be the element hit
  * at its centre. Stop and Emergency Stop never shrink.
  */
-export function topBarViolations(probe: TopBarProbe): string[] {
+export function topBarViolations(probe: TopBarProbe, options: { statusReadable?: boolean } = {}): string[] {
   const violations: string[] = [];
   if (probe.marked !== "overlay") violations.push(`the bar is not marked as hosting the window controls (${String(probe.marked)})`);
   if (probe.barRegion !== "drag") violations.push(`the bar's app region is ${probe.barRegion}, not drag`);
@@ -89,6 +89,10 @@ export function topBarViolations(probe: TopBarProbe): string[] {
   for (const safety of probe.controls.filter((control) => control.name === "Stop Experiment" || control.name === "Emergency Stop")) {
     if (safety.flexShrink !== "0") violations.push(`${safety.name}: can shrink (flex-shrink ${safety.flexShrink})`);
     if (safety.labelClipped) violations.push(`${safety.name}: label clipped`);
+  }
+  // With room to spare, the safety status is never the text that gives way.
+  if (options.statusReadable && probe.controls.some((control) => control.name === "status" && control.labelClipped)) {
+    violations.push("status: text clipped although the window has its default width");
   }
   return violations;
 }
@@ -116,7 +120,8 @@ export async function assertTopBarMatrix(nativeApp: ElectronApplication, page: P
   for (const zoom of TOP_BAR_ZOOMS) {
     for (const width of TOP_BAR_WIDTHS) {
       const actual = await setTopBarGeometry(nativeApp, page, width, zoom);
-      expect.soft(topBarViolations(await probeTopBar(page)), `${state}, ${actual} DIP (requested ${width}) at ${zoom * 100}%`).toEqual([]);
+      const statusReadable = width >= 1024 && zoom === 1;
+      expect.soft(topBarViolations(await probeTopBar(page), { statusReadable }), `${state}, ${actual} DIP (requested ${width}) at ${zoom * 100}%`).toEqual([]);
     }
   }
   await setTopBarGeometry(nativeApp, page, 1024, 1);

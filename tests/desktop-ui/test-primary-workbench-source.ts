@@ -638,6 +638,10 @@ describe("primary Workbench executable source architecture", () => {
     expect(stateRule?.get("min-width"), "the status text can shrink").toBe("0");
     expect(stateRule?.get("overflow")).toBe("hidden");
     expect(stateRule?.get("white-space")).toBe("nowrap");
+    // In Advanced Terminal mode the title and path give way first; the safety status shrinks only after them.
+    const stateShrink = Number(stateRule?.get("flex")?.split(/\s+/)[1] ?? "1");
+    const contextShrink = Number(windowsRule("[data-qdevbot-terminal-context]").map((declarations) => declarations.get("flex-shrink")).find(Boolean) ?? "1");
+    expect(contextShrink, "the terminal context shrinks before the status").toBeGreaterThan(stateShrink);
     const fixedRule = windowsRule("[data-qdevbot-native-estop]").find((declarations) => declarations.get("flex-shrink") === "0");
     expect(fixedRule, "Stop and Emergency Stop never shrink").toBeDefined();
     expect(fixedRule?.get("white-space")).toBe("nowrap");
