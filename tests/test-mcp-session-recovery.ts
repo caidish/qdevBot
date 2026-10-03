@@ -329,7 +329,8 @@ describe("Agent tool calls through InstrMCPAdapter after a server restart", () =
     await broker.setNormalWritesAuthorized(true, { expectedEpoch: broker.getStatus().epoch, expectedKernelId: "kernel-1" });
     const adapter = new InstrMCPAdapter(
       { url: server.url },
-      { ignoreConfiguredDisabledTools: true, normalWriteLease: broker.acquireNormalWriteLease("instrmcp") },
+      // A Desktop client: its own gate (here: page attached) and its write lease.
+      { ignoreConfiguredDisabledTools: true, normalWriteLease: broker.acquireNormalWriteLease("instrmcp"), consentedCallGate: async () => null },
     );
     await adapter.connect({ discoverInstruments: false });
     const acceptedWrites = () => readFileSync(broker.ledgerPath, "utf8").split("\n").filter(Boolean)
@@ -389,7 +390,8 @@ describe("Agent tool calls through InstrMCPAdapter after a server restart", () =
     await broker.setNormalWritesAuthorized(true, { expectedEpoch: broker.getStatus().epoch, expectedKernelId: "kernel-1" });
     const adapter = new InstrMCPAdapter(
       { url: server.url },
-      { ignoreConfiguredDisabledTools: true, normalWriteLease: broker.acquireNormalWriteLease("instrmcp") },
+      // A Desktop client: its own gate (here: page attached) and its write lease.
+      { ignoreConfiguredDisabledTools: true, normalWriteLease: broker.acquireNormalWriteLease("instrmcp"), consentedCallGate: async () => null },
     );
     await adapter.connect({ discoverInstruments: false });
     await broker.setNormalWritesAuthorized(false);

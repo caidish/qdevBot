@@ -8,6 +8,7 @@ import { join } from "path";
 import { qdevbotHome } from "../qdevbot-home.js";
 import { InstrMCPManager } from "./manager.js";
 import { ToolMetadataCache } from "./tool-cache.js";
+import { createInstrMcpConsentPageGate } from "./consent-page-gate.js";
 import {
   loadParamFilter,
   saveParamFilter,
@@ -62,8 +63,11 @@ export interface InstrMCPAdapterOptions {
   /** A caller-issued lease permits composition without silently minting one. */
   normalWriteLease?: DesktopDeviceWriteLease;
   /**
-   * Consulted before every consent-gated call. A returned message declines
-   * the call without sending it; null lets it proceed.
+   * Consulted before every send of a consent-gated call, resends included.
+   * A returned message declines the call without sending it; null lets it
+   * proceed. The Desktop passes its nonce-bound gate; every other client
+   * gets the gate on InstrMCP's own consent-page report
+   * (createInstrMcpConsentPageGate). There is no way to have none.
    */
   consentedCallGate?: (toolName: string) => Promise<string | null>;
 }
@@ -107,7 +111,7 @@ export class InstrMCPAdapter {
   private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
   private readonly normalWriteLease?: DesktopDeviceWriteLease;
-  private readonly consentedCallGate?: (toolName: string) => Promise<string | null>;
+  private readonly consentedCallGate: (toolName: string) => Promise<string | null>;
 
   constructor(config: MCPServerConfig, options: InstrMCPAdapterOptions = {}) {
     this.config = config;
@@ -125,7 +129,9 @@ export class InstrMCPAdapter {
     ]);
     this.normalWriteLease = options.normalWriteLease
       ?? options.deviceWriteBroker?.acquireNormalWriteLease("instrmcp");
-    this.consentedCallGate = options.consentedCallGate;
+    this.consentedCallGate = options.consentedCallGate ?? createInstrMcpConsentPageGate(
+      async (toolName, args) => unwrapMCPResult(await this.manager.callTool(toolName, args)),
+    );
   }
 
   /**
@@ -341,9 +347,7 @@ export class InstrMCPAdapter {
   }
 
   private async dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
-    const gate = this.consentedCallGate && INSTRMCP_CONSENTED_TOOLS.has(toolName)
-      ? this.consentedCallGate
-      : null;
+    const gate = INSTRMCP_CONSENTED_TOOLS.has(toolName) ? this.consentedCallGate : null;
     const refused = (refusal: string) => ({
       content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }],
     });
