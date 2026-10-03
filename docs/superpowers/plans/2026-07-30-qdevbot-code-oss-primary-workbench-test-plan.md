@@ -529,6 +529,7 @@ Planned support and spec locations:
 |---|---|
 | `WB-PKG-IDENT-01` | Launch actual packaged executable; bundle ID, product identity, Code OSS commit, twenty-three patches, built-in allowlist, module hashes, managed runtime, and WebApp/extension/adapter hashes match the manifest. |
 | `WB-PKG-DOM-01` | One body-direct primary root, one slot, one genuine internal webview iframe outside Monaco, no QDevBot editor/tab/view/panel, and no duplicate bridge/router. |
+| `WB-PKG-WINCTRL-01` | Windows, idle bar, at the minimum window width (Code OSS enforces 400 DIP), 480 and 1024 DIP x 100/125/200% zoom: every bar control lies beside the native window controls (inside `getTitlebarAreaRect()`) or below them, inside the viewport, computed `-webkit-app-region` is `drag` on the bar and `no-drag` on every control, `elementFromPoint` at each control centre returns it, Stop/Emergency Stop never shrink. macOS: no overlay marking or drag region, controls right of the 84px traffic-light inset. |
 | `WB-PKG-FIRSTFRAME-01` | NSWindow/compositor recording contains zero blank or stock-splash frames before branded skeleton; fatal injection never reveals stock Welcome/editor. |
 | `WB-PKG-STOCK-01` | All prohibited shortcuts, menu inspection, argv corpora, restore corpora, and drag/drop/open-file attempts fail to expose stock UI or open external content. |
 | `WB-PKG-PICK-01` | Real macOS open panels select Open/New Project, import, Station, runtime, and export paths; cancellation and malicious symlink/path cases leave state unchanged. |
@@ -540,12 +541,14 @@ Planned support and spec locations:
 | `WB-PKG-NOTIFY-01` | With zero windows, real supervisor events create redacted native approval/completion/failure/safety notifications; activation reopens the same app/session and navigates once. |
 | `WB-PKG-JUPYTER-01` | Real frame chain is primary QDevBot internal webview → attested loopback JupyterLab; managed server, kernel, InstrMCP extension/comm, consent dialog, and notebook execution are genuine. |
 | `WB-PKG-TERM-01` | Advanced Terminal shows only the real terminal with outer Back/safety; cwd is the canonical Project, secret environment is absent, Back preserves the PTY and restores normal inertness/focus. |
+| `WB-PKG-TERM-SAFETY-01` | In Advanced Terminal mode both safety confirmations are `no-drag`, `elementFromPoint` at Confirm and Cancel returns the button, and a real mouse click on Cancel closes the dialog. |
 | `WB-SAFE-PKG-01` | With an already-running simulated control Session, outer owner/status appears before iframe-live; Stop can complete before mount with one finalization and stopped audit event. |
 | `WB-SAFE-PKG-02` | Parameterized missing iframe, infinite-loop iframe, crashed webview renderer, and killed extension host × graceful Stop and E-stop: all eight cases retain native controls, target the authoritative owner, dispatch once, and reach a terminal audit result. |
 | `WB-SAFE-PKG-03` | Malicious raw iframe calls to the three denied safety RPCs return `HOST_SAFETY_AUTHORITY`, dispatch zero supervisor operations, and do not impair the outer controls. |
 | `WB-SAFE-PKG-04` | Rapid double activation, Enter+click, and retry after renderer response loss create one operation-ledger entry, one provider abort/finalization, and one terminal result. |
 | `WB-SAFE-PKG-05` | Outer safety dialog inerts iframe/background; Escape dispatches zero; confirmation restores invoking-control focus and announces the terminal state. |
 | `WB-SAFE-PKG-06` | With iframe and extension dead, Tab/Shift+Tab and macOS AX still reach named enabled native Stop/E-stop controls; the dead slot never captures focus. |
+| `WB-PKG-WINCTRL-02` | The WB-PKG-WINCTRL-01 matrix with simulated control active, in Advanced Terminal mode, and after an Emergency Stop (the deterministic model provider this needs is allowed only in the simulated suites). |
 | `WB-CSP-PKG-01` | All seven dynamic visuals update under the shipped CSP with zero unexpected violation. |
 | `WB-CSP-PKG-02` | All fifteen forms work by button and implicit Enter, issue one expected mutation/RPC, and do not change top/frame URL, document identity, history, or trigger unload. |
 | `WB-CSP-PKG-03` | Injected forms targeting HTTPS, loopback, file, custom scheme, `_top`, and `_blank`, using `requestSubmit` and `submit`, produce zero navigation/window-open and preserve sentinel state. |

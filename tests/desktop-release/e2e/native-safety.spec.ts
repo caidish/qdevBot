@@ -29,6 +29,7 @@ import {
   waitForZeroWindows,
 } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS } from "../support/primary-workbench.js";
+import { assertMacTopBar, assertTopBarMatrix } from "../support/top-bar.js";
 import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
 import { simulatedSafetyTestBarrierPaths } from "../../../src/desktop/simulated-station-provider.js";
 
@@ -347,6 +348,29 @@ test.describe.serial("independent native safety authority", () => {
       });
     }
   });
+});
+
+test("WB-PKG-WINCTRL-02 keeps the top bar clear of the native window controls with control active, in Advanced Terminal, and after Emergency Stop", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  await ensureActiveTutorialControl(qdevbotWebview);
+  if (process.platform !== "win32") {
+    await assertMacTopBar(appWindow);
+    return;
+  }
+  await test.step("control active", () => assertTopBarMatrix(nativeApp, appWindow, "control active"));
+  const root = appWindow.locator(PRIMARY_ROOT_SELECTOR);
+  await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+  await expect(root).toHaveAttribute("data-qdevbot-state", "terminal");
+  await test.step("Advanced Terminal", () => assertTopBarMatrix(nativeApp, appWindow, "Advanced Terminal"));
+  await appWindow.locator("[data-qdevbot-terminal-back]").click();
+  await expect(root).toHaveAttribute("data-qdevbot-state", "live");
+  await appWindow.locator(NATIVE_SAFETY_SELECTORS.estop).click();
+  await appWindow.locator(NATIVE_SAFETY_SELECTORS.estopDialog).getByRole("button", { name: /Emergency Stop now/i }).click();
+  // The simulated Station leaves the safety state unknown after an Emergency Stop (it needs a reconcile), so the
+  // bar shows either message; the layout must hold for both.
+  const state = appWindow.locator(NATIVE_SAFETY_SELECTORS.state);
+  await expect(state).not.toHaveAttribute("data-qdevbot-safety-state", /^(control|estopping)$/, { timeout: 120_000 });
+  await expect(state).toHaveText(/Emergency Stop complete|Safety state unknown/i);
+  await test.step("after Emergency Stop", () => assertTopBarMatrix(nativeApp, appWindow, "after Emergency Stop"));
 });
 
 test("WB-SAFE-PKG-01 restores authoritative owner before iframe mount and stops pre-live", async ({ nativeApp, appWindow, qdevbotWebview, releaseHome }) => {

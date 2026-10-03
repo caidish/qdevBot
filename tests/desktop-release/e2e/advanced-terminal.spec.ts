@@ -72,6 +72,37 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     await expect(appWindow.locator("[data-qdevbot-terminal-title]")).toContainText(basename(projectRoot));
   });
 
+  test("WB-PKG-TERM-SAFETY-01 keeps the Stop and Emergency Stop confirmations clickable by mouse in Advanced Terminal mode", async ({ appWindow, qdevbotWebview }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
+    await appWindow.locator("[data-qdevbot-advanced-terminal]").click();
+    await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "terminal");
+    for (const [control, dialogSelector, confirmName] of [
+      [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.stopDialog, /Stop and run safety finalization/i],
+      [NATIVE_SAFETY_SELECTORS.estop, NATIVE_SAFETY_SELECTORS.estopDialog, /Emergency Stop now/i],
+    ] as const) {
+      await appWindow.locator(control).click();
+      const dialog = appWindow.locator(dialogSelector);
+      await expect(dialog).toBeVisible();
+      // The terminal mode passes the mouse through the primary root; the dialog must take it back, and must
+      // not be part of the bar's window-drag region either.
+      await expect.poll(() => dialog.evaluate((node) => getComputedStyle(node).getPropertyValue("-webkit-app-region"))).toBe("no-drag");
+      for (const button of [dialog.getByRole("button", { name: confirmName }), dialog.getByRole("button", { name: "Cancel", exact: true })]) {
+        const hitsItself = await button.evaluate((node) => {
+          const rect = node.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          return hit !== null && (hit === node || node.contains(hit));
+        });
+        expect(hitsItself, `${await button.innerText()}: elementFromPoint at its centre`).toBe(true);
+      }
+      const cancel = await dialog.getByRole("button", { name: "Cancel", exact: true }).boundingBox();
+      expect(cancel).not.toBeNull();
+      await appWindow.mouse.click(cancel!.x + cancel!.width / 2, cancel!.y + cancel!.height / 2);
+      await expect(dialog).toBeHidden();
+    }
+    await appWindow.locator("[data-qdevbot-terminal-back]").click();
+    await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "live");
+  });
+
   test("removes secrets from PTY environment and preserves the PTY across Back", async ({ appWindow, qdevbotWebview, releaseHome }) => {
     await ensureActiveTutorialControl(qdevbotWebview);
     const projectRoot = findIsolatedProjectRoot(releaseHome);

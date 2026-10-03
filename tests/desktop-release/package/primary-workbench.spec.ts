@@ -14,6 +14,7 @@ import {
   assertNormalMonacoIsInert,
   assertPrimaryWorkbenchTopology,
 } from "../support/primary-workbench.js";
+import { assertMacTopBar, assertTopBarMatrix } from "../support/top-bar.js";
 import { windowsShellExecuteApplication } from "../support/windows-shell.js";
 
 async function sha256File(path: string): Promise<string> {
@@ -94,6 +95,18 @@ function seedMaliciousExtension(extensionRoot: string, sentinel: string, id: str
     "",
   ].join("\n"), { mode: 0o600 });
 }
+
+test("WB-PKG-WINCTRL-01 keeps every top-bar control clear of the native window controls, hit-testable, and the bar draggable", async ({ nativeApp, appWindow, qdevbotWebview }) => {
+  // The window stays hidden until the branded workbench is live.
+  await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+  if (process.platform !== "win32") {
+    await assertMacTopBar(appWindow);
+    return;
+  }
+  // The idle bar; the control-active, Advanced Terminal and post-Emergency-Stop states need a model provider,
+  // which this suite may not use, and are covered by WB-PKG-WINCTRL-02 in the simulated-Station suite.
+  await assertTopBarMatrix(nativeApp, appWindow, "idle");
+});
 
 test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", async ({ appWindow, qdevbotWebview }) => {
   await expect(appWindow).toHaveTitle("QDevBot Desktop");

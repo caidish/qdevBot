@@ -599,7 +599,8 @@ describe("primary Workbench executable source architecture", () => {
 
     const rules = styleRules(host, "terminalStyle");
     const bar = "[data-qdevbot-safety-chrome][data-qdevbot-window-controls]";
-    const reservesOverlay = (value: string | undefined) => (value ?? "").includes("+ 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))")
+    // The right padding is the overlay's width (from the window-controls-overlay environment) plus a margin.
+    const reservesOverlay = (value: string | undefined) => ["env(titlebar-area-x", "env(titlebar-area-width", "100vw"].every((part) => (value ?? "").includes(part))
       && (value ?? "").endsWith("!important");
     expect(rules.get(bar)?.get("-webkit-app-region")).toBe("drag");
     // The window's top resize border takes about 7 DIP at the top of a frameless Windows window; the bar's
@@ -616,11 +617,14 @@ describe("primary Workbench executable source architecture", () => {
     const compact = walk(host).find((node): node is ts.VariableDeclaration => (
       ts.isVariableDeclaration(node) && node.name.getText(host) === "updateCompactSafetyChrome"
     ));
-    const compactSource = compact?.getText(host) ?? "";
-    expect(compactSource, "labels compact by the width left beside the controls").toContain("windowControlsOverlay.getTitlebarAreaRect()");
-    expect(compactSource).toContain("toggleAttribute('data-qdevbot-compact', width <= 520)");
-    expect(compactSource).toContain("toggleAttribute('data-qdevbot-ultracompact', width <= 360)");
-    expect(host.getText()).toContain("windowControlsOverlay?.addEventListener('geometrychange', updateCompactSafetyChrome)");
+    const compactCalls = compact?.initializer ? walk(compact.initializer).filter((node): node is ts.CallExpression => ts.isCallExpression(node)) : [];
+    const calledName = (call: ts.CallExpression) => expressionName(call.expression).split(".").at(-1);
+    const toggled = compactCalls.filter((call) => calledName(call) === "toggleAttribute" && ts.isStringLiteral(call.arguments[0])).map((call) => (call.arguments[0] as ts.StringLiteral).text);
+    expect(compactCalls.some((call) => calledName(call) === "getTitlebarAreaRect"), "labels compact by the width left beside the controls").toBe(true);
+    expect(toggled).toEqual(expect.arrayContaining(["data-qdevbot-compact", "data-qdevbot-ultracompact", "data-qdevbot-stacked"]));
+    expect(calls(host, "addEventListener").some((call) => (
+      ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "geometrychange" && call.arguments[1]?.getText(host) === "updateCompactSafetyChrome"
+    )), "the tiers follow window-controls geometry changes").toBe(true);
 
     // Nothing but the status text gives way: it ellipsizes, while the safety controls and the terminal
     // launcher never shrink or wrap.
@@ -637,24 +641,25 @@ describe("primary Workbench executable source architecture", () => {
     const stacked = windowsRule("[data-qdevbot-stacked]").find((declarations) => declarations.has("flex-wrap"));
     expect(stacked?.get("flex-wrap")).toBe("wrap");
     expect(stacked?.get("padding-top"), "stacked content starts below the window controls").toContain("env(titlebar-area-height");
-    expect(compact?.initializer && walk(compact.initializer).some((node) => (
-      ts.isCallExpression(node) && expressionName(node.expression).endsWith("toggleAttribute")
-      && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === "data-qdevbot-stacked"
-    )), "stacking is decided by measuring the unstacked bar").toBe(true);
-    expect(compactSource).toContain("getBoundingClientRect()");
+    expect(compactCalls.some((call) => calledName(call) === "getBoundingClientRect"), "stacking is decided by measuring the unstacked bar").toBe(true);
     // Panels placed below the bar follow its measured height.
-    expect(host.getText()).toContain("ResizeObserver");
-    expect(host.getText()).toContain("'--qdevbot-safety-chrome-height'");
+    expect(walk(host).some((node) => ts.isNewExpression(node) && node.expression.getText(host) === "ResizeObserver"), "the bar height is observed").toBe(true);
+    expect(calls(host, "setProperty").some((call) => ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "--qdevbot-safety-chrome-height")).toBe(true);
     const panelRule = [...rules].find(([selector]) => selector.endsWith(".part.panel"));
-    expect(panelRule?.[1].get("inset"), "the Advanced Terminal panel starts below the bar").toContain("var(--qdevbot-safety-chrome-height, 44px)");
+    expect(panelRule?.[1].get("inset"), "the Advanced Terminal panel starts below the bar").toContain("var(--qdevbot-safety-chrome-height");
     const fatal = walk(host).find((node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && node.left.getText(host) === "fatal.style.cssText");
-    expect(fatal && ts.isStringLiteral(fatal.right) ? fatal.right.text.split(";") : [], "the fatal panel starts below the bar")
-      .toContain("inset:var(--qdevbot-safety-chrome-height, 44px) 0 0");
+    expect((fatal && ts.isStringLiteral(fatal.right) ? fatal.right.text.split(";") : []).find((declaration) => declaration.startsWith("inset:")), "the fatal panel starts below the bar")
+      .toContain("var(--qdevbot-safety-chrome-height");
     // The launcher collapses to an icon at the narrowest tier and keeps its name and a tooltip.
     expect(windowsRule("[data-qdevbot-advanced-terminal]::after").some((declarations) => declarations.get("content") === "'>_'")).toBe(true);
-    expect(host.getText()).toContain("terminalLauncher.title = 'Advanced Terminal'");
-    // macOS keeps its traffic-light inset.
-    expect(sourceFile(safetyClientPath).getText()).toContain("navigator.userAgent.includes('Macintosh') ? '84px' : '16px'");
+    expect(walk(host).some((node) => (
+      ts.isBinaryExpression(node) && node.left.getText(host) === "terminalLauncher.title" && ts.isStringLiteral(node.right) && node.right.text === "Advanced Terminal"
+    )), "the launcher has a tooltip").toBe(true);
+    // macOS keeps its traffic-light inset: the bar's left padding is still chosen for macOS in the safety chrome.
+    const chromeStyle = walk(sourceFile(safetyClientPath)).find((node): node is ts.BinaryExpression => (
+      ts.isBinaryExpression(node) && node.left.getText() === "chrome.style.cssText"
+    ));
+    expect(chromeStyle?.right.getText()).toMatch(/Macintosh[\s\S]*84px/);
   });
 
   it("WB-SAFE-POINTER-SRC-01 keeps the native safety dialogs and fatal actions clickable in Advanced Terminal mode", () => {
