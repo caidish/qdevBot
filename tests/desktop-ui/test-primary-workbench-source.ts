@@ -705,6 +705,16 @@ describe("primary Workbench executable source architecture", () => {
     expect(fatalDeclarations, "the fatal panel is no-drag").toContain("-webkit-app-region:no-drag");
   });
 
+  it("WB-SAFE-INACTIVE-SRC-01 explains and visibly de-emphasizes unavailable safety actions", () => {
+    const safetyClient = sourceFile(safetyClientPath).getText();
+    expect(safetyClient).toContain("No Experiment holds control");
+    expect(safetyClient).toContain("Stop Experiment unavailable:");
+    expect(safetyClient).toContain("Emergency Stop unavailable:");
+    expect(safetyClient).toContain("stop.style.cursor = stop.disabled ? 'not-allowed'");
+    expect(safetyClient).toContain("estop.style.background = estop.disabled ? '#475569' : '#b42318'");
+    expect(safetyClient).toContain("stop.style.opacity = stop.disabled ? '0.65' : '1'");
+  });
+
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {
     const application = sourceFile(applicationPath);
     const inputListeners = calls(application, "on").filter((call) => (

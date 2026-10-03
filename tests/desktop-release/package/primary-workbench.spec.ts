@@ -108,6 +108,26 @@ test("WB-PKG-WINCTRL-01 keeps every top-bar control clear of the native window c
   await assertTopBarMatrix(nativeApp, appWindow, "idle");
 });
 
+test("WB-PKG-SAFETY-UI-01 makes inactive safety actions visibly and accessibly unavailable", async ({ appWindow, qdevbotWebview }) => {
+  await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+  for (const [selector, name] of [
+    ["[data-qdevbot-native-stop]", "Stop Experiment"],
+    ["[data-qdevbot-native-estop]", "Emergency Stop"],
+  ] as const) {
+    const button = appWindow.locator(selector);
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleName(new RegExp(`${name} unavailable: No Experiment holds control`));
+    await expect(button).toHaveAttribute("title", `${name} unavailable: No Experiment holds control`);
+    const style = await button.evaluate((node) => {
+      const computed = getComputedStyle(node);
+      return { opacity: computed.opacity, cursor: computed.cursor, background: computed.backgroundColor };
+    });
+    expect(style.opacity, `${name} opacity`).toBe("0.65");
+    expect(style.cursor, `${name} cursor`).toBe("not-allowed");
+    expect(style.background, `${name} inactive background`).toBe("rgb(71, 85, 105)");
+  }
+});
+
 test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", async ({ appWindow, qdevbotWebview }) => {
   await expect(appWindow).toHaveTitle("QDevBot Desktop");
   await assertPrimaryWorkbenchTopology(appWindow, qdevbotWebview);
@@ -423,6 +443,7 @@ test("WB-PKG-IDENT-01 attests the twenty-three-patch host, safety, notification,
     "0021-qdevbot-native-navigation-state.patch",
     "0022-qdevbot-window-controls-overlay.patch",
     "0023-qdevbot-terminal-mode-safety-pointer.patch",
+    "0024-qdevbot-inactive-safety-controls.patch",
   ]);
   for (const field of [
     "primaryWorkbenchSha256",

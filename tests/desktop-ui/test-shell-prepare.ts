@@ -46,6 +46,7 @@ const expectedSeries = [
   "0021-qdevbot-native-navigation-state.patch",
   "0022-qdevbot-window-controls-overlay.patch",
   "0023-qdevbot-terminal-mode-safety-pointer.patch",
+  "0024-qdevbot-inactive-safety-controls.patch",
 ];
 
 const auditedAnchors = {
