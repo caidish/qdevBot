@@ -585,6 +585,9 @@ describe("primary Workbench executable source architecture", () => {
     const reservesOverlay = (value: string | undefined) => (value ?? "").includes("+ 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))")
       && (value ?? "").endsWith("!important");
     expect(rules.get(bar)?.get("-webkit-app-region")).toBe("drag");
+    // The window's top resize border takes about 7 DIP at the top of a frameless Windows window; the bar's
+    // controls start below it instead of losing their top pixels to window resizing.
+    expect(Number.parseFloat(rules.get(bar)?.get("padding-top") ?? "0"), "controls start below the top resize band").toBeGreaterThanOrEqual(4);
     expect(reservesOverlay(rules.get(bar)?.get("padding-right")), "the bar's right padding reserves the overlay").toBe(true);
     // The compact rule's own !important padding must not drop the reservation.
     expect(reservesOverlay(rules.get(`${bar}[data-qdevbot-compact]`)?.get("padding-right")), "compact padding reserves the overlay").toBe(true);

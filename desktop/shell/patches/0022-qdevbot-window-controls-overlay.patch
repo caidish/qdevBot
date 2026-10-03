@@ -32,7 +32,7 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-native-estop]::after { content:'Emergency'; font-size:12px; }
  		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-advanced-terminal]::after { content:'Term'; }
  		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-native-estop]::after { content:'E-Stop'; }
-+		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] { -webkit-app-region:drag; padding-right:calc(16px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] { -webkit-app-region:drag; padding-top:6px!important; padding-right:calc(16px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-compact] { padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] :is(button, [role="status"], [data-qdevbot-terminal-context]) { -webkit-app-region:no-drag; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] [data-qdevbot-safety-state] { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
