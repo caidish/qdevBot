@@ -29,7 +29,6 @@ internal static class QDevBotWindowsFrameCapture
     private static long AccessibilityWindow;
     private static Thread AccessibilitySampler;
     private static volatile AccessibilitySample LatestAccessibilitySample = new AccessibilitySample { text = String.Empty };
-    private static volatile AccessibilitySample LastCompletedAccessibilityWalk;
     private static readonly AutoResetEvent AccessibilityWalkRequested = new AutoResetEvent(false);
     private static volatile bool AccessibilitySamplerStopping;
     private static bool PrintWindowAvailable = true;
@@ -296,7 +295,10 @@ internal static class QDevBotWindowsFrameCapture
     }
 
     // outerDocumentOnly reads the window and its own document but does not descend into nested
-    // documents (the QDevBot webview iframes), whose UI Automation calls are the slow ones.
+    // documents (the QDevBot webview iframes), nor into the window's other children (panes hosting
+    // the webview's widgets, the caption buttons). Listing the children of those nested documents and
+    // panes is what blocks: traced on the fatal app, a walk stalled for seconds, or past the whole
+    // capture, in GetFirstChild/GetNextSibling under them, while every property read took under 2 ms.
     private static string AccessibilityText(IntPtr window, Action<string> progress, bool outerDocumentOnly = false)
     {
         try
@@ -329,7 +331,7 @@ internal static class QDevBotWindowsFrameCapture
                 visited++;
                 try { add(node); } catch { }
                 try { if (node.Current.ControlType == ControlType.Document) documents++; } catch { }
-                if (outerDocumentOnly && documents > 1) continue;
+                if (outerDocumentOnly && (documents > 1 || (documents == 0 && visited > 1))) continue;
                 AutomationElement child = null;
                 try { child = walker.GetFirstChild(node); } catch { }
                 while (child != null && queued < 512)
@@ -351,9 +353,13 @@ internal static class QDevBotWindowsFrameCapture
     // frame capture past the helper's own deadline. Walk on a background thread
     // instead, publish labels as they are read, and give each frame the latest.
     // A frame's text can therefore be a whole walk older than the frame. Each
-    // sample says when its labels were read and when its walk began, and every
-    // completed walk is kept, so the capture can demand one full walk that began
-    // after the last frame.
+    // sample says when its labels were read and when its walk began, and after
+    // the last frame the capture runs one full walk (FinalAccessibilityWalk).
+    // The sampler reads the window and its own document
+    // only (see AccessibilityText), where a stock Code OSS surface, the startup
+    // text and the fatal panel all are. A walk that also listed the webview's
+    // subtrees could stall past the whole capture and miss the fatal panel that
+    // appeared after it began.
     private static AccessibilitySample SampleAccessibilityText(IntPtr window)
     {
         Interlocked.Exchange(ref AccessibilityWindow, window.ToInt64());
@@ -365,11 +371,10 @@ internal static class QDevBotWindowsFrameCapture
                 {
                     var target = new IntPtr(Interlocked.Read(ref AccessibilityWindow));
                     var started = MonotonicNs();
-                    var text = AccessibilityText(target, delegate(string labels)
+                    AccessibilityText(target, delegate(string labels)
                     {
                         LatestAccessibilitySample = new AccessibilitySample { text = labels, walkStartedAtMonotonicNs = started, sampledAtMonotonicNs = MonotonicNs() };
-                    });
-                    LastCompletedAccessibilityWalk = new AccessibilitySample { text = text, walkStartedAtMonotonicNs = started, sampledAtMonotonicNs = MonotonicNs() };
+                    }, true);
                     AccessibilityWalkRequested.WaitOne(2000);
                 }
             });
@@ -381,10 +386,10 @@ internal static class QDevBotWindowsFrameCapture
 
     // One complete walk of the window, begun after the last captured frame, on its own thread so a slow
     // sampler walk cannot hold it up. It covers the window and its outer document, where a stock Code OSS
-    // surface (Welcome, Explorer, editor) would appear; nested webview documents are not descended into,
-    // because their calls take seconds each and a full walk of them can take minutes. Even so, touching the
-    // webview's host nodes costs seconds each while the app is busy: a complete walk measured 117 s on the
-    // Windows release host. Bounded; null when the walk did not complete or found no label.
+    // surface (Welcome, Explorer, editor) would appear (see AccessibilityText for what it skips). Measured
+    // on the Windows release host: under a second for the normal and the fatal app (it took 117 s, and did
+    // not finish for the fatal app, while it still listed the window's other panes). Bounded; null when the
+    // walk did not complete or found no label.
     private static AccessibilitySample FinalAccessibilityWalk(IntPtr window, long budgetMs)
     {
         AccessibilitySamplerStopping = true;
@@ -655,8 +660,7 @@ internal static class QDevBotWindowsFrameCapture
         if (frameCount == 0) return 68;
         // The per-frame text cannot prove the window's last state: require one
         // complete accessibility walk that began after the last frame.
-        // A budget of 0 skips the final walk (see the caller for when that is used).
-        var finalWalk = process.HasExited || finalWalkBudgetMs <= 0 ? null : FinalAccessibilityWalk(window, finalWalkBudgetMs);
+        var finalWalk = process.HasExited ? null : FinalAccessibilityWalk(window, finalWalkBudgetMs);
         if (finalWalk != null) Emit(new {
             kind = "accessibility-final",
             walkStartedAtMonotonicNs = finalWalk.walkStartedAtMonotonicNs,

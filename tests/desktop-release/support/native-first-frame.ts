@@ -379,8 +379,6 @@ export async function captureEarliestNativeFrames(input: {
   maxFrames?: number;
   timeoutMs?: number;
   minimumCaptureMs?: number;
-  /** Windows only: budget for the final accessibility walk; 0 skips it. */
-  finalAccessibilityWalkMs?: number;
 }): Promise<NativeFrameCapture> {
   if (process.platform === "win32") {
     return captureEarliestWindowsFrames({
@@ -391,7 +389,6 @@ export async function captureEarliestNativeFrames(input: {
       maxFrames: input.maxFrames,
       timeoutMs: input.timeoutMs,
       minimumCaptureMs: input.minimumCaptureMs,
-      finalAccessibilityWalkMs: input.finalAccessibilityWalkMs,
     });
   }
   const directory = mkdtempSync(join(tmpdir(), "qdevbot-first-frame-observer-"));
