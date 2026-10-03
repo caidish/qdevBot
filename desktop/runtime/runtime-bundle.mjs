@@ -282,6 +282,22 @@ function verifyExtractedTree(root, expected) {
 }
 
 /**
+ * Remove a temporary tree a runtime interpreter just used. Windows briefly
+ * refuses to delete such files (EBUSY/EPERM): the interpreter behind a venv's
+ * Scripts\python.exe is a separate process that can outlive the launcher, and
+ * a scanner reads new files and DLLs right after they are closed. Retry, and
+ * when the work itself already failed never let a cleanup failure replace
+ * that error.
+ */
+export function removeAfterRuntimeUse(path, succeeded) {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    if (succeeded) throw error;
+  }
+}
+
+/**
  * The probe runs against a runtime that was just installed or just extracted,
  * so it imports InstrMCP cold: no bytecode (-B), and on Windows every new
  * .pyd/.dll is scanned on its first load. On Windows a cold probe of the
@@ -311,6 +327,7 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
   ].join("\n");
   const probeHome = mkdtempSync(join(tmpdir(), "qdevbot-runtime-probe-"));
   let output;
+  let probed = false;
   try {
     output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
       encoding: "utf8",
@@ -323,8 +340,9 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
         PYTHONDONTWRITEBYTECODE: "1",
       },
     });
+    probed = true;
   } finally {
-    rmSync(probeHome, { recursive: true, force: true });
+    removeAfterRuntimeUse(probeHome, probed);
   }
   const result = JSON.parse(output.trim());
   if (!within(canonicalRuntimeRoot, result.executable)) {
@@ -367,6 +385,7 @@ export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
   validateArchiveEntries(archivePath, tarExecutable);
 
   const extractionRoot = mkdtempSync(join(tmpdir(), "qdevbot-runtime-verify-"));
+  let verified = false;
   try {
     execFileSync(tarExecutable, ["-xzf", archivePath, "-C", extractionRoot], {
       stdio: "pipe",
@@ -391,8 +410,9 @@ export function verifyManagedRuntimeBundle(bundlePath, options = {}) {
         throw new Error(`Managed runtime ${name} version mismatch: expected ${manifest.versions[name]}, received ${probe.packages?.[name] ?? "missing"}.`);
       }
     }
+    verified = true;
   } finally {
-    rmSync(extractionRoot, { recursive: true, force: true });
+    removeAfterRuntimeUse(extractionRoot, verified);
   }
 
   return {

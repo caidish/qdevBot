@@ -14,7 +14,6 @@ import {
   realpathSync,
   readdirSync,
   renameSync,
-  rmSync,
   symlinkSync,
   statSync,
   unlinkSync,
@@ -28,6 +27,7 @@ import {
   probeRuntimePython,
   RELOCATABLE_VENV_CONFIG,
   relocateVenvConfig,
+  removeAfterRuntimeUse,
   validateRuntimeRelativePath,
   venvConfigFields,
   verifyManagedRuntimeBundle,
@@ -349,6 +349,7 @@ export function buildManagedRuntime(options = {}) {
   const buildRoot = mkdtempSync(join(dirname(outputPath), ".build-"));
   const runtimeRoot = join(buildRoot, "runtime");
   const bundleRoot = join(buildRoot, "bundle");
+  let built = false;
 
   try {
     const lockedSourceRoot = join(buildRoot, "sources");
@@ -453,9 +454,10 @@ export function buildManagedRuntime(options = {}) {
     writeFileSync(join(bundleRoot, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     verifyManagedRuntimeBundle(bundleRoot);
     renameSync(bundleRoot, outputPath);
+    built = true;
     return { outputPath, manifest };
   } finally {
-    rmSync(buildRoot, { recursive: true, force: true });
+    removeAfterRuntimeUse(buildRoot, built);
   }
 }
 
