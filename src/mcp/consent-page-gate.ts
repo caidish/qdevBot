@@ -36,6 +36,44 @@ function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/** InstrMCP's toolbar page attestation, read from INSTRMCP_PAGE_LIVENESS_VARIABLE. */
+export interface ToolbarAttestation {
+  /** The page is connected and InstrMCP has counted at least one connection. */
+  attached: boolean;
+  /** InstrMCP reports the page disconnected. */
+  detached: boolean;
+  /** The whole Python repr, for checks a caller adds (the Desktop's launch nonce). */
+  repr: string;
+}
+
+/**
+ * Parses a `notebook_read_variable(INSTRMCP_PAGE_LIVENESS_VARIABLE, detailed: true)`
+ * result. Returns null unless it is the whole repr of a schemaVersion 1
+ * toolbar attestation whose `connected` flag can be read. The one parser for
+ * both the Desktop gate (which adds its nonce check) and the gate for other
+ * clients.
+ */
+export function parseToolbarAttestation(value: unknown): ToolbarAttestation | null {
+  const variable = record(value);
+  if (!variable || variable.type !== "dict" || variable.repr_truncated !== false || typeof variable.repr !== "string") {
+    return null;
+  }
+  const repr = variable.repr;
+  // Each value must end at the next key or the end of the dict: schemaVersion 10 is not 1.
+  if (
+    !/['"]schemaVersion['"]\s*:\s*1\s*[,}]/.test(repr)
+    || !/['"]target['"]\s*:\s*['"]mcp:toolbar_control['"]\s*[,}]/.test(repr)
+  ) return null;
+  const connected = /['"]connected['"]\s*:\s*(True|False)\s*[,}]/.exec(repr)?.[1];
+  if (connected === undefined) return null;
+  const connectionCount = Number(/['"]connectionCount['"]\s*:\s*(\d+)\s*[,}]/.exec(repr)?.[1] ?? 0);
+  return {
+    attached: connected === "True" && connectionCount >= 1,
+    detached: connected === "False",
+    repr,
+  };
+}
+
 /**
  * The toolbar page state in a `notebook_read_variable` result for
  * INSTRMCP_PAGE_LIVENESS_VARIABLE: "attached", "detached", or "unknown" when
@@ -43,21 +81,9 @@ function record(value: unknown): Record<string, unknown> | null {
  * an InstrMCP older than 2.5.0) or does not have the expected shape.
  */
 export function instrMcpConsentPageState(value: unknown): "attached" | "detached" | "unknown" {
-  const variable = record(value);
-  if (!variable || variable.type !== "dict" || variable.repr_truncated !== false || typeof variable.repr !== "string") {
-    return "unknown";
-  }
-  const repr = variable.repr;
-  if (
-    !/['"]schemaVersion['"]\s*:\s*1\b/.test(repr)
-    || !/['"]target['"]\s*:\s*['"]mcp:toolbar_control['"]/.test(repr)
-  ) return "unknown";
-  if (/['"]connected['"]\s*:\s*False\b/.test(repr)) return "detached";
-  if (
-    /['"]connected['"]\s*:\s*True\b/.test(repr)
-    && /['"]connectionCount['"]\s*:\s*[1-9]\d*/.test(repr)
-  ) return "attached";
-  return "unknown";
+  const attestation = parseToolbarAttestation(value);
+  if (attestation?.attached) return "attached";
+  return attestation?.detached ? "detached" : "unknown";
 }
 
 /**

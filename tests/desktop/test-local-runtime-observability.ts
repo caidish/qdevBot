@@ -13,6 +13,7 @@ import {
   validateControlToolNames,
   validateFreshReadbacks,
 } from "../../src/desktop/local-runtime-driver.js";
+import { instrMcpConsentPageState } from "../../src/mcp/consent-page-gate.js";
 
 describe("Local Desktop runtime observability normalization", () => {
   it("reports error outputs as non-successful notebook evidence", () => {
@@ -242,5 +243,23 @@ describe("Local Desktop runtime observability normalization", () => {
     expect(matchesFrontendAttestation({ ...record, repr_truncated: true }, "nonce-123")).toBe(false);
     expect(matchesFrontendAttestation({ ...record, repr: record.repr.slice(0, 80) }, "nonce-123")).toBe(false);
     expect(matchesFrontendAttestation({ ...record, type: "str" }, "nonce-123")).toBe(false);
+  });
+
+  it("reads the toolbar attestation with one parser in the Desktop gate and the gate for other clients: schemaVersion 10 is not 1", () => {
+    const attestation = (schemaVersion: string, connected: "True" | "False") => ({
+      type: "dict",
+      repr_truncated: false,
+      repr: `{'schemaVersion': ${schemaVersion}, 'connected': ${connected}, 'target': 'mcp:toolbar_control', 'connectedAt': '2026-10-03T00:00:00Z', 'connectionCount': ${connected === "True" ? 1 : 0}, 'nonce': 'nonce-123', 'package': {'name': 'instrmcp', 'version': '2.5.0'}}`,
+    });
+    // The current schema: the Desktop (with its nonce) and other clients agree.
+    expect(matchesFrontendAttestation(attestation("1", "True"), "nonce-123")).toBe(true);
+    expect(instrMcpConsentPageState(attestation("1", "True"))).toBe("attached");
+    expect(instrMcpConsentPageState(attestation("1", "False"))).toBe("detached");
+    // Any other schema version is not an attestation either gate understands.
+    for (const other of ["10", "12", "1.5", "'1'", "2"]) {
+      expect(matchesFrontendAttestation(attestation(other, "True"), "nonce-123")).toBe(false);
+      expect(instrMcpConsentPageState(attestation(other, "True"))).toBe("unknown");
+      expect(instrMcpConsentPageState(attestation(other, "False"))).toBe("unknown");
+    }
   });
 });

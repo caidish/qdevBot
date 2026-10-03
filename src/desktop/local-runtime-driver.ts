@@ -26,6 +26,7 @@ import {
   InstrMCPAdapter,
   unwrapMCPResult,
 } from "../mcp/instrmcp-adapter.js";
+import { parseToolbarAttestation } from "../mcp/consent-page-gate.js";
 import type {
   DesktopMcpEndpoint,
   DesktopIdentityQueryConsentReceipt,
@@ -1331,16 +1332,10 @@ export function validateControlToolNames(toolNames: readonly string[]): string[]
 // The per-launch nonce binds the attestation to this control kernel launch;
 // the Station snapshot is checked separately through `qdevbot_binding`.
 export function matchesFrontendAttestation(value: unknown, expectedNonce: string): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  if (record.type !== "dict" || record.repr_truncated !== false || typeof record.repr !== "string") return false;
-  const repr = record.repr;
+  const attestation = parseToolbarAttestation(value);
+  if (!attestation?.attached) return false;
   const escapedNonce = expectedNonce.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return /['\"]schemaVersion['\"]\s*:\s*1/.test(repr)
-    && /['\"]connected['\"]\s*:\s*True/.test(repr)
-    && /['\"]target['\"]\s*:\s*['\"]mcp:toolbar_control['\"]/.test(repr)
-    && /['\"]connectionCount['\"]\s*:\s*[1-9]\d*/.test(repr)
-    && new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(repr);
+  return new RegExp(`['\"]nonce['\"]\\s*:\\s*['\"]${escapedNonce}['\"]`).test(attestation.repr);
 }
 
 function measurementStatus(value: unknown): DesktopLiveObservabilitySnapshot["measurements"][number]["status"] {
