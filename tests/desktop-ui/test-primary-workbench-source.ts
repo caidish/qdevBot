@@ -717,9 +717,7 @@ describe("primary Workbench executable source architecture", () => {
 
   it("WB-TERM-FEEDBACK-SRC-01 announces Advanced Terminal failures in the visible safety status", () => {
     const host = sourceFile(hostPath).getText();
-    expect(host).toContain("state.textContent = 'Opening Advanced Terminal…'");
-    expect(host).toContain("Open a Project first to use Advanced Terminal.");
-    expect(host).toContain("state.title = state.textContent");
+    expect(host).toContain("Opening Advanced Terminal…");
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {

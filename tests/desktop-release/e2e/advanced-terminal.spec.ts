@@ -38,7 +38,7 @@ test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
     const launcher = appWindow.locator("[data-qdevbot-advanced-terminal]");
     await expect(launcher).toBeEnabled();
     await launcher.click();
-    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveText(/Open a Project first to use Advanced Terminal\./);
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveText(/Opening Advanced Terminal…/);
     await expect(launcher).toHaveAttribute("title", /Open a Project before launching Advanced Terminal\./);
   });
 

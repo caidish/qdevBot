@@ -1,24 +1,15 @@
 diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 --- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
 +++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
-@@ -211,7 +211,8 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -206,9 +206,11 @@
+ 	if (nativeChrome.hasAttribute('data-qdevbot-window-controls')) {
+ 		// Panels placed below the bar follow its height, which grows when stacked.
+ 		new ResizeObserver(() => document.documentElement.style.setProperty('--qdevbot-safety-chrome-height', `${nativeChrome.offsetHeight}px`)).observe(nativeChrome);
+ 	}
+ 	let activeTerminalProjectPath: string | undefined;
++	const safetyState = nativeChrome.querySelector<HTMLElement>('[data-qdevbot-safety-state]');
  	terminalLauncher.addEventListener('click', () => {
  		void (async () => {
  			terminalLauncher.disabled = true;
-+			state.textContent = 'Opening Advanced Terminal…';
++			safetyState?.replaceChildren(document.createTextNode('Opening Advanced Terminal…'));
  			try {
- 				const state = await request('desktop.state.get', {});
- 				const project = (state.payload as { project?: { path?: unknown } | null } | undefined)?.project;
- 				if (typeof project?.path !== 'string' || !project.path) throw new Error('Open a Project before launching Advanced Terminal.');
-@@ -236,7 +238,10 @@ async function startQdevbotWorkbench(): Promise<void> {
- 					activeTerminalProjectPath = project.path;
- 				}
- 			} catch (error) {
- 				root.setAttribute('data-qdevbot-terminal-error', String((error as Error).message ?? error));
--				terminalLauncher.title = String((error as Error).message ?? error);
-+				const message = String((error as Error).message ?? error);
-+				state.textContent = message.includes('Open a Project') ? 'Open a Project first to use Advanced Terminal.' : `Advanced Terminal unavailable: ${message}`;
-+				state.title = state.textContent;
-+				terminalLauncher.title = message;
- 				terminalLauncher.disabled = false;
- 				terminalLauncher.focus();
