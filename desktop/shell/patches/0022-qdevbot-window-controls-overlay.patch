@@ -7,7 +7,15 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
  import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
  import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
-@@ -136,6 +137,12 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -124,6 +125,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 	const terminalLauncher = document.createElement('button');
+ 	terminalLauncher.setAttribute('data-qdevbot-advanced-terminal', 'true');
+ 	terminalLauncher.setAttribute('aria-label', 'Advanced Terminal');
++	terminalLauncher.title = 'Advanced Terminal';
+ 	terminalLauncher.textContent = 'Advanced Terminal';
+ 	terminalLauncher.disabled = true;
+ 	terminalLauncher.style.cssText = 'background:transparent;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:6px 10px';
+@@ -136,6 +138,12 @@ async function startQdevbotWorkbench(): Promise<void> {
  	nativeChrome.insertBefore(terminalContext, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
  	nativeChrome.insertBefore(terminalLauncher, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
  	nativeChrome.insertBefore(terminalBack, terminalLauncher);
@@ -20,17 +28,30 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  	const terminalStyle = document.createElement('style');
  	terminalStyle.textContent = `
  		[data-qdevbot-native-stop]:focus-visible,
-@@ -151,6 +158,9 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -151,24 +159,52 @@ async function startQdevbotWorkbench(): Promise<void> {
  		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-native-estop]::after { content:'Emergency'; font-size:12px; }
  		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-advanced-terminal]::after { content:'Term'; }
  		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-native-estop]::after { content:'E-Stop'; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] { -webkit-app-region:drag; padding-right:calc(16px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-compact] { padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] :is(button, [role="status"], [data-qdevbot-terminal-context]) { -webkit-app-region:no-drag; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] [data-qdevbot-safety-state] { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] :is([data-qdevbot-advanced-terminal], [data-qdevbot-terminal-back], [data-qdevbot-native-stop], [data-qdevbot-native-estop]) { flex-shrink:0; white-space:nowrap; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-ultracompact] { gap:4px!important; padding-left:8px!important; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-ultracompact] [data-qdevbot-advanced-terminal]::after { content:'>_'; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-stacked] { height:auto!important; min-height:44px; flex-wrap:wrap; row-gap:6px; padding-top:calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 0px) + 6px)!important; padding-bottom:6px; padding-right:8px!important; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-stacked] [data-qdevbot-safety-state] { flex:1 0 100%; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-stacked] :is([data-qdevbot-control-owner], [data-qdevbot-terminal-context]) { flex:1 1 0; }
  		body.qdevbot-terminal-mode .monaco-workbench .part.titlebar,
  		body.qdevbot-terminal-mode .monaco-workbench .part.activitybar,
  		body.qdevbot-terminal-mode .monaco-workbench .part.sidebar,
-@@ -163,12 +173,17 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.editor,
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.auxiliarybar,
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.statusbar { display:none !important; }
+-		body.qdevbot-terminal-mode .monaco-workbench .part.panel { display:flex !important; flex-direction:column !important; position:fixed !important; inset:44px 0 0 !important; width:auto !important; height:auto !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel { display:flex !important; flex-direction:column !important; position:fixed !important; inset:var(--qdevbot-safety-chrome-height, 44px) 0 0 !important; width:auto !important; height:auto !important; }
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .composite.title { display:none !important; }
+ 		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .content { position:absolute !important; inset:0 !important; width:auto !important; height:auto !important; }
  		@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:0s!important; animation-delay:0s!important; transition-duration:0s!important; scroll-behavior:auto!important; } }
  	`;
  	document.head.appendChild(terminalStyle);
@@ -43,10 +64,48 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
 +		const width = area && area.width > 0 ? area.width : window.innerWidth;
 +		nativeChrome.toggleAttribute('data-qdevbot-compact', width <= 520);
 +		nativeChrome.toggleAttribute('data-qdevbot-ultracompact', width <= 360);
++		if (!nativeChrome.hasAttribute('data-qdevbot-window-controls')) return;
++		// When even the shortest labels do not fit beside the native window
++		// controls (small window, high zoom), the bar's content moves below them
++		// instead of running under them. Measured with the bar unstacked.
++		nativeChrome.removeAttribute('data-qdevbot-stacked');
++		const contentRight = nativeChrome.getBoundingClientRect().right - parseFloat(getComputedStyle(nativeChrome).paddingRight);
++		const overruns = [...nativeChrome.children].some(child => child.getClientRects().length > 0 && child.getBoundingClientRect().right > contentRight + 0.5);
++		nativeChrome.toggleAttribute('data-qdevbot-stacked', overruns);
  	};
  	updateCompactSafetyChrome();
  	window.addEventListener('resize', updateCompactSafetyChrome, { passive: true });
 +	windowControlsOverlay?.addEventListener('geometrychange', updateCompactSafetyChrome);
++	void document.fonts.ready.then(updateCompactSafetyChrome);
++	if (nativeChrome.hasAttribute('data-qdevbot-window-controls')) {
++		// Panels placed below the bar follow its height, which grows when stacked.
++		new ResizeObserver(() => document.documentElement.style.setProperty('--qdevbot-safety-chrome-height', `${nativeChrome.offsetHeight}px`)).observe(nativeChrome);
++	}
  	let activeTerminalProjectPath: string | undefined;
  	terminalLauncher.addEventListener('click', () => {
  		void (async () => {
+@@ -191,6 +227,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 				terminalProjectPath.title = project.path;
+ 				terminalContext.hidden = false;
+ 				root.setAttribute('data-qdevbot-state', 'terminal');
++				updateCompactSafetyChrome();
+ 				if (activeTerminalProjectPath === project.path) await services.focusAdvancedTerminal();
+ 				else {
+ 					await services.launchAdvancedTerminal(project.path);
+@@ -219,6 +256,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		terminalLauncher.hidden = false;
+ 		terminalLauncher.disabled = false;
+ 		root.setAttribute('data-qdevbot-state', 'live');
++		updateCompactSafetyChrome();
+ 		terminalLauncher.focus();
+ 	};
+ 	terminalBack.addEventListener('click', leaveTerminal);
+@@ -297,7 +335,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		const fatal = document.createElement('div');
+ 		fatal.setAttribute('data-qdevbot-fatal', 'true');
+ 		fatal.setAttribute('role', 'alert');
+-		fatal.style.cssText = 'position:absolute;inset:44px 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
++		fatal.style.cssText = 'position:absolute;inset:var(--qdevbot-safety-chrome-height, 44px) 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
+ 		const heading = document.createElement('h2');
+ 		heading.textContent = 'QDevBot workspace needs attention';
+ 		const summary = document.createElement('p');

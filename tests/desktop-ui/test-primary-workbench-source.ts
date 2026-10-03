@@ -601,6 +601,38 @@ describe("primary Workbench executable source architecture", () => {
     expect(compactSource).toContain("toggleAttribute('data-qdevbot-compact', width <= 520)");
     expect(compactSource).toContain("toggleAttribute('data-qdevbot-ultracompact', width <= 360)");
     expect(host.getText()).toContain("windowControlsOverlay?.addEventListener('geometrychange', updateCompactSafetyChrome)");
+
+    // Nothing but the status text gives way: it ellipsizes, while the safety controls and the terminal
+    // launcher never shrink or wrap.
+    const windowsRule = (part: string) => [...rules].filter(([selector]) => selector.startsWith(bar) && selector.includes(part)).map(([, declarations]) => declarations);
+    const stateRule = windowsRule("[data-qdevbot-safety-state]").find((declarations) => declarations.get("text-overflow") === "ellipsis");
+    expect(stateRule?.get("min-width"), "the status text can shrink").toBe("0");
+    expect(stateRule?.get("overflow")).toBe("hidden");
+    expect(stateRule?.get("white-space")).toBe("nowrap");
+    const fixedRule = windowsRule("[data-qdevbot-native-estop]").find((declarations) => declarations.get("flex-shrink") === "0");
+    expect(fixedRule, "Stop and Emergency Stop never shrink").toBeDefined();
+    expect(fixedRule?.get("white-space")).toBe("nowrap");
+    expect([...rules].find(([selector, declarations]) => declarations === fixedRule)?.[0]).toContain("[data-qdevbot-native-stop]");
+    // When even the shortest labels do not fit beside the window controls, the content moves below them.
+    const stacked = windowsRule("[data-qdevbot-stacked]").find((declarations) => declarations.has("flex-wrap"));
+    expect(stacked?.get("flex-wrap")).toBe("wrap");
+    expect(stacked?.get("padding-top"), "stacked content starts below the window controls").toContain("env(titlebar-area-height");
+    expect(compact?.initializer && walk(compact.initializer).some((node) => (
+      ts.isCallExpression(node) && expressionName(node.expression).endsWith("toggleAttribute")
+      && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === "data-qdevbot-stacked"
+    )), "stacking is decided by measuring the unstacked bar").toBe(true);
+    expect(compactSource).toContain("getBoundingClientRect()");
+    // Panels placed below the bar follow its measured height.
+    expect(host.getText()).toContain("ResizeObserver");
+    expect(host.getText()).toContain("'--qdevbot-safety-chrome-height'");
+    const panelRule = [...rules].find(([selector]) => selector.endsWith(".part.panel"));
+    expect(panelRule?.[1].get("inset"), "the Advanced Terminal panel starts below the bar").toContain("var(--qdevbot-safety-chrome-height, 44px)");
+    const fatal = walk(host).find((node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && node.left.getText(host) === "fatal.style.cssText");
+    expect(fatal && ts.isStringLiteral(fatal.right) ? fatal.right.text.split(";") : [], "the fatal panel starts below the bar")
+      .toContain("inset:var(--qdevbot-safety-chrome-height, 44px) 0 0");
+    // The launcher collapses to an icon at the narrowest tier and keeps its name and a tooltip.
+    expect(windowsRule("[data-qdevbot-advanced-terminal]::after").some((declarations) => declarations.get("content") === "'>_'")).toBe(true);
+    expect(host.getText()).toContain("terminalLauncher.title = 'Advanced Terminal'");
     // macOS keeps its traffic-light inset.
     expect(sourceFile(safetyClientPath).getText()).toContain("navigator.userAgent.includes('Macintosh') ? '84px' : '16px'");
   });
