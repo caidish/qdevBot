@@ -5324,6 +5324,164 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(third.events.map((event) => [event.phase, event.decision])).toEqual([["pending", undefined], ["resolved", "allowed"]]);
   });
 
+  it("runs no hardware action for a consent request that expired, nor for a click on its dialog afterwards", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-consent-side-effect-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    const pythonPath = suitePython();
+    writeKernelSpec(
+      join(root, "jupyter-path"),
+      "qdevbot-consent-side-effect",
+      pythonPath,
+      "control",
+      [],
+      snapshot,
+      captureFrozenStationExecutionPayload(snapshot),
+      "a".repeat(32),
+      join(root, "status.json"),
+      join(root, "qcodes.db"),
+      join(root, "observability.json"),
+      join(root, "consent.json"),
+      {},
+      root,
+    );
+    const startup = readFileSync(
+      join(root, "jupyter-path", "kernels", "qdevbot-consent-side-effect", "qdevbot_startup.py"),
+      "utf8",
+    );
+    const start = startup.indexOf("    __qdb_consent_module = importlib.import_module(");
+    const endMarker = "    __qdb_consent_class.request_consent = __qdb_request_consent\n";
+    const end = startup.indexOf(endMarker, start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const wrapper = startup
+      .slice(start, end + endMarker.length)
+      .split("\n")
+      .map((line) => line.startsWith("    ") ? line.slice(4) : line)
+      .join("\n");
+    // InstrMCP's real notebook_execute_code tool and real ConsentManager,
+    // with the generated consent wrapper installed. The tool's kernel
+    // backend is a counter, so every hardware action that would have run is
+    // counted. The kernel Comm is a stand-in whose frontend answers only
+    // when the test clicks.
+    const probe = [
+      "import asyncio, hashlib, importlib, json, logging, secrets, sys, time, types",
+      "logging.disable(logging.CRITICAL)",
+      "from datetime import datetime, timezone",
+      "from instrmcp.servers.jupyter_qcodes.core.notebook_unsafe_tools import UnsafeToolRegistrar",
+      "from instrmcp.servers.jupyter_qcodes.security import consent as consent_module",
+      "__QDB_CONSENT_DECISION_TIMEOUT_S = 0.6",
+      "__QDB_CONSENT_DECISION_SERVER_MARGIN_S = 0.2",
+      "comms = []",
+      "class Comm:",
+      "    def __init__(self, target_name):",
+      "        self.sent, self.closed, self.callback = [], False, None",
+      "        comms.append(self)",
+      "    def on_msg(self, callback):",
+      "        self.callback = callback",
+      "    def send(self, message):",
+      "        self.sent.append(message['type'])",
+      "    def close(self):",
+      "        self.closed = True",
+      "    def click(self, approved, always_allow):",
+      "        self.callback({'content': {'data': {'type': 'consent_response', 'approved': approved, 'always_allow': always_allow, 'reason': 'clicked'}}})",
+      "ipykernel = types.ModuleType('ipykernel')",
+      "ipykernel.comm = types.ModuleType('ipykernel.comm')",
+      "ipykernel.comm.Comm = Comm",
+      "sys.modules['ipykernel'] = ipykernel",
+      "sys.modules['ipykernel.comm'] = ipykernel.comm",
+      "events = []",
+      "def __qdb_write_consent_event(event):",
+      "    events.append(event)",
+      `exec(${JSON.stringify(wrapper)})`,
+      "class Mcp:",
+      "    def __init__(self):",
+      "        self.tools = {}",
+      "    def tool(self, name=None, **kwargs):",
+      "        def register(function):",
+      "            self.tools[name] = function",
+      "            return function",
+      "        return register",
+      "class Kernel:",
+      "    def __init__(self):",
+      "        self.executed = []",
+      "    async def execute_code(self, code, timeout=30.0):",
+      "        self.executed.append(code)",
+      "        return {'success': True, 'status': 'completed'}",
+      "mcp, kernel = Mcp(), Kernel()",
+      "manager = consent_module.ConsentManager(ipython=object(), timeout_seconds=None)",
+      "UnsafeToolRegistrar(mcp, kernel, manager).register_all()",
+      "execute_code = mcp.tools['notebook_execute_code']",
+      "def decisions(since):",
+      "    return [event.get('decision', event['phase']) for event in events[since:]]",
+      "async def main():",
+      "    out = {}",
+      "    # Nobody answers: declined at the bound.",
+      "    mark = len(events)",
+      "    reply = await execute_code(code='dac.ch1(1)')",
+      "    out['unanswered'] = {'reply': json.loads(reply[0].text), 'executed': len(kernel.executed), 'decisions': decisions(mark), 'commClosed': comms[-1].closed}",
+      "    # The researcher then clicks Always Allow on that expired dialog.",
+      "    comms[-1].click(True, True)",
+      "    await asyncio.sleep(0.2)",
+      "    out['lateClick'] = {'executed': len(kernel.executed), 'alwaysAllowCached': manager.check_always_allow('MCP Server', 'execute_code'), 'decisions': decisions(mark)}",
+      "    # The late click granted nothing: the next request waits for its own decision.",
+      "    mark = len(events)",
+      "    reply = await execute_code(code='dac.ch1(2)')",
+      "    out['nextRequest'] = {'reply': json.loads(reply[0].text), 'executed': len(kernel.executed), 'decisions': decisions(mark)}",
+      "    # Answered in time with Allow: runs exactly once.",
+      "    mark = len(events)",
+      "    call = asyncio.ensure_future(execute_code(code='dac.ch1(3)'))",
+      "    while len(comms) < 3 or not comms[-1].sent:",
+      "        await asyncio.sleep(0.01)",
+      "    comms[-1].click(True, False)",
+      "    reply = await call",
+      "    out['answered'] = {'reply': json.loads(reply[0].text), 'executed': len(kernel.executed), 'decisions': decisions(mark)}",
+      "    # A consent wait that ignores both its timeout and cancellation and",
+      "    # answers Allow after the bound: declined at the bound, nothing runs.",
+      "    async def stubborn(*args):",
+      "        answer_at = time.monotonic() + 1.0",
+      "        while time.monotonic() < answer_at:",
+      "            try:",
+      "                await asyncio.sleep(answer_at - time.monotonic())",
+      "            except asyncio.CancelledError:",
+      "                pass",
+      "        return {'approved': True, 'always_allow': False, 'reason': 'answered late'}",
+      "    manager._send_consent_request = stubborn",
+      "    mark = len(events)",
+      "    reply = await execute_code(code='dac.ch1(4)')",
+      "    await asyncio.sleep(0.8)",
+      "    out['stubbornLateAnswer'] = {'reply': json.loads(reply[0].text), 'executed': len(kernel.executed), 'decisions': decisions(mark)}",
+      "    out['executedCode'] = kernel.executed",
+      "    return out",
+      "print(json.dumps(asyncio.run(main())))",
+    ].join("\n");
+    const result = spawnSync(pythonPath, ["-I", "-B", "-c", probe], {
+      encoding: "utf8",
+      timeout: 120_000,
+      env: { ...process.env, MEASUREIT_HOME: join(root, "measureit") },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const out = JSON.parse(result.stdout.trim().split("\n").at(-1)!) as Record<string, {
+      reply: { success: boolean; error?: string };
+      executed: number;
+      decisions: string[];
+      commClosed?: boolean;
+      alwaysAllowCached?: boolean;
+    }> & { executedCode: string[] };
+    const declined = "Execution declined: Consent was not answered within 0.6 s; the JupyterLab consent dialog may be hidden behind another dialog, or the control notebook page was closed. The action did not run.";
+    expect(out.unanswered).toEqual({
+      reply: { success: false, error: declined },
+      executed: 0,
+      decisions: ["pending", "expired"],
+      commClosed: true,
+    });
+    expect(out.lateClick).toEqual({ executed: 0, alwaysAllowCached: false, decisions: ["pending", "expired"] });
+    expect(out.nextRequest).toEqual({ reply: { success: false, error: declined }, executed: 0, decisions: ["pending", "expired"] });
+    expect(out.answered).toMatchObject({ reply: { success: true }, executed: 1, decisions: ["pending", "allowed"] });
+    expect(out.stubbornLateAnswer).toEqual({ reply: { success: false, error: declined }, executed: 1, decisions: ["pending", "expired"] });
+    expect(out.executedCode).toEqual(["dac.ch1(3)"]);
+  });
+
   it("binds the requested loopback MCP endpoint with both current and legacy InstrMCP start signatures", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-instrmcp-start-signature-"));
     roots.push(root);
