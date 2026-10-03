@@ -5095,7 +5095,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(result.stdout.trim()).toBe(process.platform === "win32" ? "True" : "None");
   });
 
-  it("publishes observability one call at a time so a retried older snapshot cannot overwrite a newer one", () => {
+  it("keeps the newest observability snapshot whatever order concurrent publishers get the lock in", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-observability-order-"));
     roots.push(root);
     const snapshot = frozenSimulatorSnapshot(root);
@@ -5120,24 +5120,36 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       join(root, "jupyter-path", "kernels", "qdevbot-observability-order", "qdevbot_startup.py"),
       "utf8",
     );
-    const start = startup.indexOf("def qdevbot_publish_observability(");
+    const lockLine = "__qdb_observability_lock = threading.Lock()\n";
+    const start = startup.indexOf(lockLine);
     const end = startup.indexOf("\n__qdb_write_status('starting', __qdb_phase)\n", start);
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
-    const lockLine = "__qdb_observability_lock = threading.Lock()\n";
-    const publisher = (startup.includes(lockLine) ? lockLine : "") + startup.slice(start, end);
-    // The older snapshot's replace is held back, as a Windows sharing
-    // refusal makes it retry, while a newer snapshot is published.
-    const probe = [
-      "import json, os, secrets, sys, threading, time",
+    const publisher = startup.slice(start, end);
+    const prelude = [
+      "import itertools, json, os, secrets, sys, threading, time",
       "from datetime import datetime, timezone",
       "__qdb_binding = 'snapshot:nonce'",
       "__qdb_observability_path = os.path.join(sys.argv[1], 'observability.json')",
+      "writes = []",
       "def __qdb_validate_observability(payload):",
       "    return payload['measurements'], []",
+    ];
+    const run = (lines: string[]) => {
+      const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", [...prelude, ...lines].join("\n"), root], { encoding: "utf8", timeout: 20_000 });
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      return JSON.parse(result.stdout.trim()) as { published: string; writes: string[]; superseded?: string[] };
+    };
+
+    // The older snapshot's replace is held back, as a Windows sharing
+    // refusal makes it retry, while a newer snapshot is published.
+    expect(run([
       "def __qdb_replace_file(source, target):",
-      "    if b'\"older\"' in open(source, 'rb').read():",
+      "    snapshot = json.load(open(source))['measurements'][0]['measurementId']",
+      "    if snapshot == 'older':",
       "        time.sleep(0.5)",
+      "    writes.append(snapshot)",
       "    os.replace(source, target)",
       publisher,
       "older = threading.Thread(target=qdevbot_publish_observability, args=({'measurements': [{'measurementId': 'older'}], 'outputs': []},))",
@@ -5145,12 +5157,48 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       "time.sleep(0.15)",
       "qdevbot_publish_observability({'measurements': [{'measurementId': 'newer'}], 'outputs': []})",
       "older.join()",
-      "print(json.load(open(__qdb_observability_path))['measurements'][0]['measurementId'])",
-    ].join("\n");
-    const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", probe, root], { encoding: "utf8", timeout: 20_000 });
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe("newer");
+      "print(json.dumps({'published': json.load(open(__qdb_observability_path))['measurements'][0]['measurementId'], 'writes': writes}))",
+    ])).toEqual({ published: "newer", writes: ["older", "newer"] });
+
+    // Three publishers call in order 1, 2, 3 while the lock is busy, and the
+    // lock then hands out its turns in the reverse order, 3, 2, 1 (a Python
+    // lock promises no order). The newest call wins; the older two skip.
+    expect(run([
+      "class ReversedLock:",
+      "    def __init__(self):",
+      "        self.condition, self.arrivals, self.turns, self.held = threading.Condition(), [], None, False",
+      "    def __enter__(self):",
+      "        me = threading.get_ident()",
+      "        with self.condition:",
+      "            self.arrivals.append(me)",
+      "            if len(self.arrivals) == 3:",
+      "                self.turns = list(reversed(self.arrivals))",
+      "                self.condition.notify_all()",
+      "            while self.turns is None or self.held or self.turns[0] != me:",
+      "                self.condition.wait()",
+      "            self.turns.pop(0)",
+      "            self.held = True",
+      "    def __exit__(self, *exc):",
+      "        with self.condition:",
+      "            self.held = False",
+      "            self.condition.notify_all()",
+      "def __qdb_replace_file(source, target):",
+      "    writes.append(json.load(open(source))['measurements'][0]['measurementId'])",
+      "    os.replace(source, target)",
+      publisher.replace("threading.Lock()", "ReversedLock()"),
+      "results = {}",
+      "def publish(name):",
+      "    results[name] = qdevbot_publish_observability({'measurements': [{'measurementId': name}], 'outputs': []})",
+      "threads = []",
+      "for name in ('first', 'second', 'third'):",
+      "    thread = threading.Thread(target=publish, args=(name,))",
+      "    thread.start()",
+      "    threads.append(thread)",
+      "    time.sleep(0.1)",
+      "for thread in threads:",
+      "    thread.join(10)",
+      "print(json.dumps({'published': json.load(open(__qdb_observability_path))['measurements'][0]['measurementId'], 'writes': writes, 'superseded': sorted(name for name, result in results.items() if result.get('superseded'))}))",
+    ])).toEqual({ published: "third", writes: ["third"], superseded: ["first", "second"] });
   });
 
   it("declines and audits a consent request the researcher never answers, no later than the named bound", () => {

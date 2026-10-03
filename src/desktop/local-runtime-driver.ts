@@ -1809,6 +1809,7 @@ export function writeKernelSpec(
     "import functools",
     "import io",
     "import inspect",
+    "import itertools",
     "from datetime import datetime, timezone",
     "import json",
     "import math",
@@ -2401,11 +2402,22 @@ export function writeKernelSpec(
     "    return measurements, normalized_outputs",
     // Measurement code may publish from MeasureIt or other worker threads.
     // One publish at a time, so a replace that Windows makes retry cannot
-    // land an older snapshot over a newer one.
+    // land mid-way through another. A call takes its sequence number when it
+    // is made; the lock does not hand out turns in call order, so a call
+    // that gets the lock after a later call has already published skips
+    // its write, and the file always holds the newest snapshot.
     "__qdb_observability_lock = threading.Lock()",
-    "def qdevbot_publish_observability(payload, os=os, json=json, secrets=secrets, datetime=datetime, timezone=timezone, __qdb_replace_file=__qdb_replace_file, __qdb_observability_lock=__qdb_observability_lock):",
+    "__qdb_observability_sequence = itertools.count(1)",
+    "__qdb_observability_published = [0]",
+    "def qdevbot_publish_observability(payload, os=os, json=json, secrets=secrets, datetime=datetime, timezone=timezone, __qdb_replace_file=__qdb_replace_file, __qdb_observability_lock=__qdb_observability_lock, __qdb_observability_sequence=__qdb_observability_sequence, __qdb_observability_published=__qdb_observability_published):",
+    "    sequence = next(__qdb_observability_sequence)",
     "    with __qdb_observability_lock:",
-    "        return __qdb_publish_observability_locked(payload, os, json, secrets, datetime, timezone, __qdb_replace_file)",
+    "        if sequence < __qdb_observability_published[0]:",
+    "            measurements, outputs = __qdb_validate_observability(payload)",
+    "            return {'superseded': True, 'measurements': len(measurements), 'outputs': len(outputs)}",
+    "        result = __qdb_publish_observability_locked(payload, os, json, secrets, datetime, timezone, __qdb_replace_file)",
+    "        __qdb_observability_published[0] = sequence",
+    "        return result",
     "def __qdb_publish_observability_locked(payload, os, json, secrets, datetime, timezone, __qdb_replace_file):",
     "    measurements, outputs = __qdb_validate_observability(payload)",
     `    envelope = {'schemaVersion': ${JSON.stringify(RUNTIME_OBSERVABILITY_SCHEMA)}, 'binding': __qdb_binding, 'updatedAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'), 'measurements': measurements, 'outputs': outputs}`,
