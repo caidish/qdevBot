@@ -281,6 +281,16 @@ function verifyExtractedTree(root, expected) {
   if (missing) throw new Error(`Managed runtime manifest file is missing: ${missing}.`);
 }
 
+/**
+ * The probe runs against a runtime that was just installed or just extracted,
+ * so it imports InstrMCP cold: no bytecode (-B), and on Windows every new
+ * .pyd/.dll is scanned on its first load. On Windows a cold probe of the
+ * freshly built runtime overran 30 s (the build failed on it every time); the
+ * same tree took 17 s once warm. The limit is there to catch a hung
+ * interpreter, not to bound a slow first import.
+ */
+export const RUNTIME_PROBE_TIMEOUT_MS = 180_000;
+
 export function probeRuntimePython(pythonPath, runtimeRoot) {
   const canonicalRuntimeRoot = realpathSync(runtimeRoot);
   const script = [
@@ -304,7 +314,7 @@ export function probeRuntimePython(pythonPath, runtimeRoot) {
   try {
     output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: RUNTIME_PROBE_TIMEOUT_MS,
       env: {
         ...platformSystemEnvironment(probeHome),
         HOME: probeHome,
