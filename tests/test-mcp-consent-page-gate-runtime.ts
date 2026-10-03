@@ -8,12 +8,13 @@
  *   %mcp_dangerous
  *   %mcp_start <station.yaml>
  * and the agent container runs the CLI (`qdevbot -m`) against it. The kernel
- * here is configured the same way, except that the server takes an
- * OS-assigned port instead of 8123 and loads no Station.
+ * here (tests/fixtures/instrmcp-kernel-server.py) is configured the same way,
+ * except that the server takes a free port instead of 8123 and loads no
+ * Station.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,97 +23,129 @@ import { CONSENT_PAGE_UNKNOWN_REFUSAL, createInstrMcpConsentPageGate } from "../
 import { createInstrMCPProxyTool } from "../src/tools/instrmcp.js";
 import { suitePython } from "./desktop/suite-python.js";
 
-const KERNEL_SERVER = [
-  "import json, os, sys",
-  "root, mode = sys.argv[1], sys.argv[2]",
-  "for key, name in (('JUPYTER_RUNTIME_DIR', 'jupyter-runtime'), ('JUPYTER_DATA_DIR', 'jupyter-data'), ('JUPYTER_CONFIG_DIR', 'jupyter-config'), ('IPYTHONDIR', 'ipython'), ('MEASUREIT_HOME', 'measureit'), ('MPLCONFIGDIR', 'matplotlib')):",
-  "    os.makedirs(os.path.join(root, name), exist_ok=True)",
-  "    os.environ[key] = os.path.join(root, name)",
-  "from jupyter_client.manager import start_new_kernel",
-  "km, kc = start_new_kernel(kernel_name='python3', cwd=root)",
-  "code = '\\n'.join([",
-  "    '%load_ext instrmcp.extensions',",
-  "    '%mcp_option add measureit database',",
-  "    '%mcp_' + mode,",
-  "    'import functools, inspect, socket',",
-  "    'from instrmcp.servers.jupyter_qcodes import jupyter_mcp_extension as qdevbot_extension',",
-  "    \"if 'port' in inspect.signature(qdevbot_extension._do_start_server).parameters:\",",
-  "    \"    qdevbot_extension._do_start_server(announce=False, host='127.0.0.1', port=0)\",",
-  "    'else:',",
-  "    '    # InstrMCP before 2.5.0 (the Docker sidecar runs v2.3.6) always listens on 8123; take a free port instead.',",
-  "    '    qdevbot_probe = socket.socket()',",
-  "    \"    qdevbot_probe.bind(('127.0.0.1', 0))\",",
-  "    '    qdevbot_free_port = qdevbot_probe.getsockname()[1]',",
-  "    '    qdevbot_probe.close()',",
-  "    \"    qdevbot_extension.JupyterMCPServer = functools.partial(qdevbot_extension.JupyterMCPServer, host='127.0.0.1', port=qdevbot_free_port)\",",
-  "    '    qdevbot_extension._do_start_server(announce=False)',",
-  "    \"print('QDEVBOT_PORT', qdevbot_extension._server.port, flush=True)\",",
-  "    \"import instrmcp; print('QDEVBOT_INSTRMCP', instrmcp.__version__, flush=True)\",",
-  "])",
-  "output = []",
-  "def hook(message):",
-  "    if message['msg_type'] == 'stream':",
-  "        output.append(message['content']['text'])",
-  "    elif message['msg_type'] == 'error':",
-  "        output.append('ERROR ' + message['content']['ename'] + ': ' + message['content']['evalue'] + '\\n')",
-  "reply = kc.execute_interactive(code, timeout=180, output_hook=hook)",
-  "text = ''.join(output)",
-  "port = next((int(line.split()[1]) for line in text.splitlines() if line.startswith('QDEVBOT_PORT')), None)",
-  "version = next((line.split()[1] for line in text.splitlines() if line.startswith('QDEVBOT_INSTRMCP')), None)",
-  "print(json.dumps({'port': port, 'instrmcp': version, 'kernelPid': getattr(km.provisioner, 'pid', None), 'status': reply['content']['status'], 'output': text[-2000:]}), flush=True)",
-  "sys.stdin.readline()",
-  "kc.stop_channels()",
-  "km.shutdown_kernel(now=True)",
-].join("\n");
+const KERNEL_SERVER = join(process.cwd(), "tests", "fixtures", "instrmcp-kernel-server.py");
 
-type KernelServer = { port: number; instrmcp: string | null; kernelPid: number | null; child: ChildProcessWithoutNullStreams };
+type HelperEvent = Record<string, unknown> & { event: string };
 
-const roots: string[] = [];
-const servers: KernelServer[] = [];
-
-async function startKernelServer(mode: "dangerous" | "unsafe"): Promise<KernelServer> {
-  const root = mkdtempSync(join(tmpdir(), `qdevbot-consent-gate-${mode}-`));
-  roots.push(root);
-  const helper = join(root, "kernel-server.py");
-  writeFileSync(helper, KERNEL_SERVER);
-  const child = spawn(suitePython(), ["-B", helper, root, mode], { cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-  let stdout = "";
-  let stderr = "";
-  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-  const started = await new Promise<{ port: number | null; instrmcp: string | null; kernelPid: number | null; status: string; output: string }>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`InstrMCP kernel did not start: ${stderr.slice(-2000)}`)), 150_000);
-    child.stdout.on("data", (chunk) => {
-      stdout += String(chunk);
-      const line = stdout.split("\n").find((candidate) => candidate.trim().startsWith("{\"port\""));
-      if (line) {
-        clearTimeout(timer);
-        resolve(JSON.parse(line));
-      }
-    });
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`InstrMCP kernel helper exited (${String(code)}): ${stderr.slice(-2000)}`));
-    });
-  });
-  if (!started.port) throw new Error(`InstrMCP server did not start: ${started.status} ${started.output}`);
-  const server = { port: started.port, instrmcp: started.instrmcp, kernelPid: started.kernelPid, child };
-  console.info(`InstrMCP ${String(started.instrmcp)} in ${mode} mode on port ${started.port}`);
-  servers.push(server);
-  return server;
+interface KernelServer {
+  root: string;
+  child: ChildProcessWithoutNullStreams;
+  /** Known as soon as the kernel runs, before the server is started. */
+  kernelPid: number | null;
+  port: number;
+  instrmcp: string | null;
+  next(event: string, timeoutMs: number): Promise<HelperEvent>;
 }
 
-afterEach(async () => {
-  for (const server of servers.splice(0)) {
-    const exited = new Promise<void>((resolve) => server.child.once("exit", () => resolve()));
-    server.child.stdin.end();
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 30_000))]);
-    if (server.child.exitCode === null) server.child.kill();
-    if (server.kernelPid) {
-      try { process.kill(server.kernelPid); } catch { /* already gone */ }
+const servers: KernelServer[] = [];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function stopKernelServer(server: KernelServer): Promise<void> {
+  const { child } = server;
+  const running = () => child.exitCode === null && child.signalCode === null;
+  if (running()) {
+    // The helper shuts its kernel down when its stdin ends.
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.stdin.end();
+    await Promise.race([exited, sleep(30_000)]);
+  }
+  if (running() && child.pid) {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: 30_000 });
+    } else {
+      child.kill("SIGKILL");
     }
   }
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-});
+  if (server.kernelPid && alive(server.kernelPid)) {
+    try { process.kill(server.kernelPid, "SIGKILL"); } catch { /* already gone */ }
+  }
+  for (let waited = 0; waited < 10_000 && ((child.pid && alive(child.pid)) || (server.kernelPid && alive(server.kernelPid))); waited += 100) {
+    await sleep(100);
+  }
+  rmSync(server.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
+async function stopKernelServers(): Promise<void> {
+  for (const server of servers.splice(0)) await stopKernelServer(server);
+}
+
+afterEach(stopKernelServers);
+
+async function startKernelServer(mode: string): Promise<KernelServer> {
+  const root = mkdtempSync(join(tmpdir(), `qdevbot-consent-gate-${mode}-`));
+  const child = spawn(suitePython(), ["-B", KERNEL_SERVER, root, mode], { cwd: root, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const events: HelperEvent[] = [];
+  const waiters: Array<() => void> = [];
+  let closed = false;
+  let stderr = "";
+  let buffered = "";
+  const wake = () => { for (const waiter of waiters.splice(0)) waiter(); };
+  const server: KernelServer = {
+    root,
+    child,
+    kernelPid: null,
+    port: 0,
+    instrmcp: null,
+    next: (event, timeoutMs) => new Promise<HelperEvent>((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        done = true;
+        reject(new Error(`No ${event} event from the InstrMCP kernel helper within ${timeoutMs} ms: ${stderr.slice(-2000)}`));
+      }, timeoutMs);
+      const check = (): void => {
+        if (done) return;
+        const index = events.findIndex((candidate) => candidate.event === event);
+        if (index >= 0) {
+          done = true;
+          clearTimeout(timer);
+          resolve(events.splice(index, 1)[0]!);
+        } else if (closed) {
+          done = true;
+          clearTimeout(timer);
+          reject(new Error(`The InstrMCP kernel helper exited (${String(child.exitCode)}) before ${event}: ${stderr.slice(-2000)}`));
+        } else {
+          waiters.push(check);
+        }
+      };
+      check();
+    }),
+  };
+  // Registered for cleanup before anything can fail.
+  servers.push(server);
+  child.on("error", (error) => { stderr += `${String(error)}\n`; });
+  child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+  child.stdout.on("data", (chunk) => {
+    buffered += String(chunk);
+    for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+      const line = buffered.slice(0, newline).trim();
+      buffered = buffered.slice(newline + 1);
+      if (!line.startsWith("{")) continue;
+      const event = JSON.parse(line) as HelperEvent;
+      if (event.event === "kernel" && typeof event.kernelPid === "number") server.kernelPid = event.kernelPid;
+      events.push(event);
+    }
+    wake();
+  });
+  child.once("close", () => { closed = true; wake(); });
+  const started = await server.next("started", 240_000);
+  server.instrmcp = typeof started.instrmcp === "string" ? started.instrmcp : null;
+  if (typeof started.port !== "number") {
+    throw new Error(`InstrMCP server did not start: ${String(started.status)} ${String(started.output)}`);
+  }
+  server.port = started.port;
+  console.info(`InstrMCP ${String(server.instrmcp)} in ${mode} mode on port ${server.port}`);
+  return server;
+}
 
 function text(result: unknown): Record<string, unknown> {
   return JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text) as Record<string, unknown>;
@@ -123,6 +156,8 @@ const INCREMENT = "qdevbot_gate_counter = globals().get('qdevbot_gate_counter', 
 describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("consent-page gate against a real InstrMCP server", () => {
   it("sends consent-gated calls to a dangerous-mode server with no page attached exactly as before, as the Docker E2E sidecar is configured", async () => {
     const server = await startKernelServer("dangerous");
+    // InstrMCP writes its logs under ~/.instrmcp; the helper's HOME is the test root.
+    expect(existsSync(join(server.root, ".instrmcp", "logs"))).toBe(true);
     const url = `http://127.0.0.1:${server.port}/mcp`;
     // The adapter the CLI agent builds (the default gate), the Agent's instrmcp tool on it,
     // and the CLI adapter as it was before the gate existed.
@@ -185,5 +220,18 @@ describe.skipIf(process.env.QDEVBOT_REAL_RUNTIME_TEST !== "1")("consent-page gat
     } finally {
       await adapter.disconnect().catch(() => undefined);
     }
+  });
+
+  it("leaves no process behind when the server fails to start", async () => {
+    await expect(startKernelServer("no-such-mode")).rejects.toThrow(/InstrMCP server did not start/);
+    const failed = servers.at(-1)!;
+    const helperPid = failed.child.pid!;
+    // The helper reported its kernel before it tried to start the server.
+    expect(failed.kernelPid).toBeGreaterThan(0);
+    expect(alive(failed.kernelPid!)).toBe(true);
+    await stopKernelServers();
+    expect(alive(helperPid)).toBe(false);
+    expect(alive(failed.kernelPid!)).toBe(false);
+    expect(existsSync(failed.root)).toBe(false);
   });
 });
