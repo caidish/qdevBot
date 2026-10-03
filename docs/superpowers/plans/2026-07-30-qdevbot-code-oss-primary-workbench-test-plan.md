@@ -475,7 +475,7 @@ Planned fast files:
 | `WB-LIFE-01` | Close-window, quit, reopen, crash, reattach, no-replay, and stale-owner transitions implement section 11 without relying on iframe state. |
 | `WB-SAFE-SRC-01` | Outer safety host is built before webview/extension work and imports only the typed main safety client. |
 | `WB-SAFE-CHROME-SRC-01` | Native safety chrome refreshes only from real control-ready and runtime-recovered lifecycle events. |
-| `WB-WINCTRL-SRC-01` | Off macOS the native bar reserves the window-controls overlay (`env(titlebar-area-*)`, also in compact mode), is the drag region with buttons, status and terminal context `no-drag`, and compacts by the width beside the controls; macOS keeps its 84px inset. |
+| `WB-WINCTRL-SRC-01` | On Windows (gated on `isWindows`) the native bar reserves the window-controls overlay (`env(titlebar-area-*)`, also in compact mode), is the drag region with buttons, status and terminal context `no-drag`, and compacts by the width beside the controls; macOS keeps its 84px inset. |
 | `WB-SAFE-POINTER-SRC-01` | Advanced Terminal mode disables pointer events on the primary root; the Stop/Emergency Stop confirmation dialogs and the fatal Retry/Diagnostics/Quit panel set `pointer-events:auto` so they stay clickable by mouse. |
 | `WB-SAFE-MAIN-SRC-01` | Native safety requests cross validated main-frame IPC and dispatch through the direct supervisor socket. |
 | `WB-SAFE-SRC-02` | Hosted WebApp has no inner instrument Stop/E-stop controls; router statically denies the three safety RPCs. |

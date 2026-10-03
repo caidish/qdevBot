@@ -560,7 +560,7 @@ describe("primary Workbench executable source architecture", () => {
     expect(safetyClient).toContain("requestAnimationFrame(focusAnnouncement)");
   });
 
-  it("WB-WINCTRL-SRC-01 keeps the native window controls clear and makes the bar the drag region off macOS", () => {
+  it("WB-WINCTRL-SRC-01 keeps the native window controls clear and makes the bar the drag region on Windows", () => {
     const host = sourceFile(hostPath);
     const marks = calls(host, "setAttribute").filter((call) => (
       ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "data-qdevbot-window-controls"
@@ -568,7 +568,17 @@ describe("primary Workbench executable source architecture", () => {
     expect(marks, "the native bar is marked once as hosting the window controls").toHaveLength(1);
     let guard: ts.Node | undefined = marks[0].parent;
     while (guard && !ts.isIfStatement(guard)) guard = guard.parent;
-    expect(guard && ts.isIfStatement(guard) ? guard.expression.getText(host) : undefined).toBe("!navigator.userAgent.includes('Macintosh')");
+    // Only Windows draws the controls over the window (Linux is not a product target), and the guard is
+    // Code OSS's own platform flag rather than a user-agent probe.
+    expect(guard && ts.isIfStatement(guard) && ts.isIdentifier(guard.expression) ? guard.expression.text : undefined, "the mark is gated on Windows").toBe("isWindows");
+    const platformImport = host.statements.find((statement): statement is ts.ImportDeclaration => (
+      ts.isImportDeclaration(statement)
+      && ts.isStringLiteral(statement.moduleSpecifier)
+      && statement.moduleSpecifier.text.endsWith("/base/common/platform.js")
+    ));
+    const platformBindings = platformImport?.importClause?.namedBindings;
+    expect(platformBindings && ts.isNamedImports(platformBindings) ? platformBindings.elements.map((element) => element.name.text) : [], "isWindows comes from Code OSS's platform module")
+      .toContain("isWindows");
 
     const rules = styleRules(host, "terminalStyle");
     const bar = "[data-qdevbot-safety-chrome][data-qdevbot-window-controls]";
