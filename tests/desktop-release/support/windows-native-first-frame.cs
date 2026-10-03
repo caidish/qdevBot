@@ -15,6 +15,7 @@ internal static class QDevBotWindowsFrameCapture
 {
     private const uint DwmExtendedFrameBounds = 9;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+    private const uint ProcessQueryLimitedInformation = 0x00001000;
     private const uint SetWindowPositionNoSize = 0x0001;
     private const uint SetWindowPositionNoMove = 0x0002;
     private const uint SetWindowPositionNoActivate = 0x0010;
@@ -134,6 +135,9 @@ internal static class QDevBotWindowsFrameCapture
     private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
 
     [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -245,15 +249,19 @@ internal static class QDevBotWindowsFrameCapture
         GetWindowThreadProcessId(window, out owner);
         if (owner == processId) return true;
         if (owner <= 1 || LifetimeJob == IntPtr.Zero) return false;
+        // This runs for every top-level window on the desktop. A managed Process
+        // per window (GetProcessById, then Handle with full access) cost about
+        // 75 ms each on a desktop with 1,900 windows and 830 processes, so one
+        // window search outlasted the whole capture budget. IsProcessInJob only
+        // needs query-limited access.
+        var candidate = OpenProcess(ProcessQueryLimitedInformation, false, owner);
+        if (candidate == IntPtr.Zero) return false;
         try
         {
-            using (var candidate = Process.GetProcessById((int)owner))
-            {
-                bool belongs;
-                return IsProcessInJob(candidate.Handle, LifetimeJob, out belongs) && belongs;
-            }
+            bool belongs;
+            return IsProcessInJob(candidate, LifetimeJob, out belongs) && belongs;
         }
-        catch { return false; }
+        finally { CloseHandle(candidate); }
     }
 
     private static IntPtr FindWindow(int processId)
