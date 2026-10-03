@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { InstrMCPAdapter, INSTRMCP_CONSENTED_TOOLS } from "../src/mcp/instrmcp-adapter.js";
 import {
+  CONSENT_GATE_READ_TIMEOUT_MS,
   CONSENT_PAGE_NOT_ATTACHED_REFUSAL,
   CONSENT_PAGE_UNKNOWN_REFUSAL,
   INSTRMCP_PAGE_LIVENESS_VARIABLE,
@@ -71,6 +72,8 @@ class FakeInstrMcpHttpServer {
   restartAfterNextPageRead = false;
   /** The page detaches when the client re-establishes its session. */
   detachOnReinitialize = false;
+  /** A read the server never answers. */
+  hang: "notebook_server_status" | "notebook_read_variable" | null = null;
   url = "";
   private sessions = new Set<string>();
   private nextSession = 1;
@@ -133,6 +136,10 @@ class FakeInstrMcpHttpServer {
     if (body.method !== "tools/call") return reply(200, { jsonrpc: "2.0", id: body.id, result: {} });
     const name = body.params?.name ?? "";
     const args = body.params?.arguments ?? {};
+    if (name === this.hang) {
+      this.log.push({ rpc, status: 0 });
+      return;
+    }
     const answer = instrMcpAnswer(this.mode, this.page, name, args);
     if ("error" in answer) return reply(200, { jsonrpc: "2.0", id: body.id, error: answer.error });
     if (answer.executed) this.executions.push(name);
@@ -196,6 +203,23 @@ describe("consent-page gate for CLI, STDIO and subagent InstrMCP clients", () =>
     }
     expect(server.executions).toEqual([]);
   });
+
+  it("refuses when a read of the server does not answer within the gate's time limit", async () => {
+    for (const hang of ["notebook_server_status", "notebook_read_variable"] as const) {
+      server.hang = hang;
+      const began = Date.now();
+      const outcome = await Promise.race([
+        adapter.call("notebook_execute_code", { code: "dac.ch1(1)" }).then(text),
+        new Promise((resolve) => setTimeout(() => resolve(`still waiting for ${hang} after 20 s`), 20_000)),
+      ]);
+      expect(outcome).toEqual({ success: false, error: CONSENT_PAGE_UNKNOWN_REFUSAL });
+      const elapsed = Date.now() - began;
+      expect(elapsed).toBeGreaterThanOrEqual(CONSENT_GATE_READ_TIMEOUT_MS - 50);
+      expect(elapsed).toBeLessThan(CONSENT_GATE_READ_TIMEOUT_MS + 5_000);
+    }
+    expect(server.executions).toEqual([]);
+    expect(server.calls()).not.toContain("notebook_execute_code");
+  }, 60_000);
 
   it("checks the page again before resending a call on a re-established session", async () => {
     // Attached at the first check; the server restarts before the send, and

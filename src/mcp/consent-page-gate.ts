@@ -61,6 +61,30 @@ export function instrMcpConsentPageState(value: unknown): "attached" | "detached
 }
 
 /**
+ * How long the gate waits for one read of the server. A read that has not
+ * answered by then counts as a server that did not report its state, and the
+ * call is refused. The reads have no side effects.
+ */
+export const CONSENT_GATE_READ_TIMEOUT_MS = 10_000;
+
+async function readWithinLimit(read: InstrMcpReader, toolName: string, args: Record<string, unknown>): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read(toolName, args),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${toolName} did not answer within ${CONSENT_GATE_READ_TIMEOUT_MS} ms`)),
+          CONSENT_GATE_READ_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * The consent gate for an InstrMCP adapter outside the Desktop. Returns null
  * when the call may be sent, else the refusal; reads the server fresh on
  * every call.
@@ -69,7 +93,7 @@ export function createInstrMcpConsentPageGate(read: InstrMcpReader): (toolName: 
   return async () => {
     let mode: unknown;
     try {
-      mode = record(await read("notebook_server_status", {}))?.mode;
+      mode = record(await readWithinLimit(read, "notebook_server_status", {}))?.mode;
     } catch {
       return CONSENT_PAGE_UNKNOWN_REFUSAL;
     }
@@ -77,7 +101,7 @@ export function createInstrMcpConsentPageGate(read: InstrMcpReader): (toolName: 
     if (mode !== "unsafe") return CONSENT_PAGE_UNKNOWN_REFUSAL;
     let page: ReturnType<typeof instrMcpConsentPageState>;
     try {
-      page = instrMcpConsentPageState(await read("notebook_read_variable", {
+      page = instrMcpConsentPageState(await readWithinLimit(read, "notebook_read_variable", {
         name: INSTRMCP_PAGE_LIVENESS_VARIABLE,
         detailed: true,
       }));
