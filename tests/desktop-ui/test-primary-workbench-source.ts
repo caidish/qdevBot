@@ -544,6 +544,23 @@ describe("primary Workbench executable source architecture", () => {
     // before the split: on Windows `activeProjectPath` is `C:\\...`, and a bare
     // split on '/' hands the whole path back as the folder name.
     expect(services).toContain("input.activeProjectPath.replace(/\\\\/g, '/').split('/').filter(Boolean).at(-1)");
+    // The visible Advanced Terminal title in the top bar names the same folder, and clips instead of running
+    // under the Back button next to it.
+    const host = sourceFile(hostPath);
+    const title = walk(host).find((node): node is ts.BinaryExpression => (
+      ts.isBinaryExpression(node) && node.left.getText(host) === "terminalTitle.textContent"
+    ));
+    expect(title?.right.getText(host), "the title splits Windows paths too").toContain("project.path.replace(/\\\\/g, '/').split('/').filter(Boolean).at(-1)");
+    const inlineStyle = (element: string) => {
+      const assignment = walk(host).find((node): node is ts.BinaryExpression => (
+        ts.isBinaryExpression(node) && node.left.getText(host) === `${element}.style.cssText` && ts.isStringLiteral(node.right)
+      ));
+      return assignment && ts.isStringLiteral(assignment.right) ? assignment.right.text.split(";") : [];
+    };
+    for (const declaration of ["min-width:0", "overflow:hidden", "text-overflow:ellipsis", "white-space:nowrap"]) {
+      expect(inlineStyle("terminalTitle"), `terminal title ${declaration}`).toContain(declaration);
+    }
+    expect(inlineStyle("terminalContext"), "the terminal context clips its contents").toContain("overflow:hidden");
   });
 
   it("WB-A11Y-SRC-01 preserves a system-color focus boundary on native safety actions", () => {

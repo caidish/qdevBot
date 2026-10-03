@@ -7,7 +7,21 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
  import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
  import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
-@@ -124,6 +125,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -113,17 +114,18 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 	const terminalContext = document.createElement('div');
+ 	terminalContext.setAttribute('data-qdevbot-terminal-context', 'true');
+ 	terminalContext.hidden = true;
+-	terminalContext.style.cssText = 'min-width:0;display:flex;align-items:baseline;gap:8px;color:#cbd5e1';
++	terminalContext.style.cssText = 'min-width:0;overflow:hidden;display:flex;align-items:baseline;gap:8px;color:#cbd5e1';
+ 	const terminalTitle = document.createElement('strong');
+ 	terminalTitle.setAttribute('data-qdevbot-terminal-title', 'true');
+-	terminalTitle.style.cssText = 'color:#f8fafc;font-size:12px;white-space:nowrap';
++	terminalTitle.style.cssText = 'color:#f8fafc;font-size:12px;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis';
+ 	const terminalProjectPath = document.createElement('span');
+ 	terminalProjectPath.setAttribute('data-qdevbot-terminal-project-path', 'true');
+-	terminalProjectPath.style.cssText = 'max-width:48vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px';
++	terminalProjectPath.style.cssText = 'max-width:48vw;min-width:0;flex-shrink:100;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px';
+ 	terminalContext.append(terminalTitle, terminalProjectPath);
  	const terminalLauncher = document.createElement('button');
  	terminalLauncher.setAttribute('data-qdevbot-advanced-terminal', 'true');
  	terminalLauncher.setAttribute('aria-label', 'Advanced Terminal');
@@ -84,7 +98,13 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  	let activeTerminalProjectPath: string | undefined;
  	terminalLauncher.addEventListener('click', () => {
  		void (async () => {
-@@ -191,6 +227,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -186,11 +222,12 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 				nativeChrome.style.pointerEvents = 'auto';
+ 				terminalLauncher.hidden = true;
+ 				terminalBack.hidden = false;
+-				terminalTitle.textContent = `Advanced Terminal · ${project.path.split('/').filter(Boolean).at(-1) ?? 'Project'}`;
++				terminalTitle.textContent = `Advanced Terminal · ${project.path.replace(/\\/g, '/').split('/').filter(Boolean).at(-1) ?? 'Project'}`;
+ 				terminalProjectPath.textContent = project.path;
  				terminalProjectPath.title = project.path;
  				terminalContext.hidden = false;
  				root.setAttribute('data-qdevbot-state', 'terminal');
