@@ -1151,6 +1151,39 @@ describe("InstrMCPAdapter consent-gated connection", () => {
   });
 });
 
+describe("InstrMCPAdapter consent-page gate", () => {
+  it("asks the gate before every consent-gated call and sends nothing it declines", async () => {
+    const { InstrMCPAdapter, INSTRMCP_CONSENTED_TOOLS } = await import("../src/mcp/instrmcp-adapter.js");
+    let refusal: string | null = "JupyterLab consent page is not attached; reopen the control notebook.";
+    const gate = vi.fn(async () => refusal);
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" }, { consentedCallGate: gate });
+    const manager = (adapter as unknown as { manager: { callTool: ReturnType<typeof vi.fn> } }).manager;
+    manager.callTool = vi.fn(async () => ({ content: [{ type: "text", text: '{"success":true}' }] }));
+    const dispatch = (name: string) => (adapter as unknown as {
+      dispatchToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+    }).dispatchToolCall(name, {});
+
+    for (const tool of INSTRMCP_CONSENTED_TOOLS) {
+      await expect(dispatch(tool)).resolves.toEqual({
+        content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }],
+      });
+    }
+    expect(gate).toHaveBeenCalledTimes(INSTRMCP_CONSENTED_TOOLS.size);
+    expect(manager.callTool).not.toHaveBeenCalled();
+
+    // Reads never wait for consent and are not gated.
+    await dispatch("qcodes_get_parameter_values");
+    expect(gate).toHaveBeenCalledTimes(INSTRMCP_CONSENTED_TOOLS.size);
+    expect(manager.callTool).toHaveBeenCalledWith("qcodes_get_parameter_values", {});
+
+    refusal = null;
+    await expect(dispatch("notebook_apply_patch")).resolves.toEqual({
+      content: [{ type: "text", text: '{"success":true}' }],
+    });
+    expect(manager.callTool).toHaveBeenCalledWith("notebook_apply_patch", {});
+  });
+});
+
 describe("InstrMCPAdapter side-effect-free dataset inspection", () => {
   afterEach(() => vi.restoreAllMocks());
 

@@ -130,6 +130,8 @@ const MEASUREIT_STOP_STATUS_CALL_LIMIT = 10;
  * action never runs. Agent-picked default (PM ruling 2026-10-02, F1).
  */
 export const CONSENT_DECISION_TIMEOUT_S = 300;
+export const CONSENT_PAGE_DETACHED_REFUSAL =
+  "JupyterLab consent page is not attached; reopen the control notebook. Hardware writes are suspended until it reattaches, and this call was not sent.";
 const MEASUREIT_STOP_CALL_TIMEOUT_MS = 5_000;
 const SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 5_000;
 const DECLARATIVE_SAFETY_PROVIDER_PHASE_TIMEOUT_MS = 30_000;
@@ -2738,6 +2740,8 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     consentPath: string;
     notebookPath: string;
     frontendMode?: "attested" | "safety-only";
+    /** The broker epoch whose normal writes were suspended because this launch's consent page detached. */
+    writesSuspendedForDetachedFrontendEpoch?: number;
     mcpEndpoint?: string;
     stationHealth?: DesktopStationHealth;
   } | null = null;
@@ -4010,12 +4014,13 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     const deadline = Date.now() + this.startTimeoutMs;
     let lastError: unknown;
     while (Date.now() < deadline) {
-      const adapter = new InstrMCPAdapter(
+      const adapter: InstrMCPAdapter = new InstrMCPAdapter(
         { url: endpoint.url },
         {
           additionalDisabledTools: DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
           deviceWriteBroker: this.getDeviceWriteBroker(),
           normalWriteLease: this.getDeviceWriteBroker().acquireNormalWriteLease("instrmcp"),
+          consentedCallGate: () => this.gateConsentedCall(adapter),
         },
       );
       try {
@@ -4046,6 +4051,63 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     return this.mcp?.isConnected() ? this.mcp : null;
   }
 
+  /**
+   * A consent-gated call is sent only while this launch's JupyterLab consent
+   * page is attached; otherwise nobody could see its dialog and the call
+   * would wait for nothing. The attestation is read fresh for every call.
+   * Without it the call is declined at once and the normal writes this
+   * launch held are suspended. When the page reattaches, writes resume
+   * with no Session restart, on the next consent-gated call or the next
+   * live-observability poll, whichever comes first (PM ruling 2026-10-02, F3).
+   */
+  private async gateConsentedCall(adapter: InstrMCPAdapter): Promise<string | null> {
+    const binding = this.controlBinding;
+    if (!binding || this.mcp !== adapter) return CONSENT_PAGE_DETACHED_REFUSAL;
+    if (!await this.consentPageAttached(adapter, binding)) {
+      const status = this.getDeviceWriteBroker().getStatus();
+      if (binding.frontendMode === "attested" && status.normalWritesAuthorized && !status.writesRevoked) {
+        binding.writesSuspendedForDetachedFrontendEpoch = status.epoch;
+        await this.getDeviceWriteBroker().setNormalWritesAuthorized(false);
+      }
+      return CONSENT_PAGE_DETACHED_REFUSAL;
+    }
+    await this.resumeWritesForReattachedFrontend(binding);
+    return null;
+  }
+
+  private async consentPageAttached(
+    adapter: InstrMCPAdapter,
+    binding: NonNullable<LocalDesktopRuntimeDriver["controlBinding"]>,
+  ): Promise<boolean> {
+    try {
+      return matchesFrontendAttestation(unwrapMCPResult(await adapter.callUnfiltered("notebook_read_variable", {
+        name: "qdevbot_instrmcp_frontend",
+        detailed: true,
+      })), binding.frontendAttestationNonce);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Re-authorizes only what the detached page suspended: the same epoch,
+   * unrevoked. A safety revocation or recovery in between owns the
+   * authority instead, and is left alone.
+   */
+  private async resumeWritesForReattachedFrontend(
+    binding: NonNullable<LocalDesktopRuntimeDriver["controlBinding"]>,
+  ): Promise<void> {
+    const suspendedEpoch = binding.writesSuspendedForDetachedFrontendEpoch;
+    if (suspendedEpoch === undefined || this.controlBinding !== binding) return;
+    const status = this.getDeviceWriteBroker().getStatus();
+    if (status.epoch === suspendedEpoch && !status.writesRevoked && !status.normalWritesAuthorized) {
+      await this.getDeviceWriteBroker().setNormalWritesAuthorized(true, {
+        expectedEpoch: suspendedEpoch,
+        expectedKernelId: binding.kernelId,
+      });
+    }
+    delete binding.writesSuspendedForDetachedFrontendEpoch;
+  }
   async waitForControlFrontend(
     kernelId: string,
     stationSnapshotId: string,
@@ -4406,6 +4468,10 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
   ): Promise<DesktopLiveObservabilitySnapshot> {
     if (!this.mcp) throw new Error("InstrMCP is not bound to the control kernel.");
     if (!this.projectPath) throw new Error("Project runtime is not bound.");
+    const suspended = this.controlBinding;
+    if (suspended?.writesSuspendedForDetachedFrontendEpoch !== undefined && await this.consentPageAttached(this.mcp, suspended)) {
+      await this.resumeWritesForReattachedFrontend(suspended).catch(() => undefined);
+    }
     const { snapshot, descriptor } = this.parseStationSnapshotAuthority(this.projectPath, stationSnapshotId);
     const declaredQueries = declaredStationHealthQueries(descriptor);
     const { result: readbackResult, failures: freshnessFailures } = await this.readFreshReadbacks(declaredQueries);

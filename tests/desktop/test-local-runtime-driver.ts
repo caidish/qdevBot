@@ -5,6 +5,7 @@ import { channel } from "node:diagnostics_channel";
 import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createServer, type Server } from "node:net";
+import { createServer as createHttpServer } from "node:http";
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
@@ -13,6 +14,7 @@ import {
   classifyReadingsAgainstBounds,
   captureFrozenStationExecutionPayload,
   CONSENT_DECISION_TIMEOUT_S,
+  CONSENT_PAGE_DETACHED_REFUSAL,
   declaredStationHealthQueries,
   isolatedPythonModuleLauncher,
   LocalDesktopRuntimeDriver,
@@ -2021,6 +2023,103 @@ function writeSyntheticPywin32Layout(
   };
 }
 
+/**
+ * A Streamable-HTTP stand-in for the control kernel's InstrMCP server: the
+ * frontend attestation it reports can be detached or reattached, and it
+ * counts the consent-gated calls that actually reached it.
+ */
+async function bindFakeControlMcp(options: { frontendMode?: "attested" | "safety-only" } = {}) {
+  const fake = { connected: true, nonce: "frontend-nonce", executeRuns: 0, patchRuns: 0, calls: [] as string[] };
+  const tools = [
+    "notebook_server_status",
+    "notebook_kernel_status",
+    "notebook_read_variable",
+    "notebook_read_active_cell",
+    "notebook_execute_code",
+    "notebook_apply_patch",
+    "qcodes_instrument_info",
+    "qcodes_get_parameter_info",
+    "qcodes_get_parameter_values",
+    "measureit_get_status",
+  ];
+  const server = createHttpServer((request, response) => void (async () => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+      id?: number;
+      method?: string;
+      params?: { name?: string };
+    };
+    const reply = (status: number, payload?: unknown, headers: Record<string, string> = {}): void => {
+      response.writeHead(status, { "Content-Type": "application/json", ...headers });
+      response.end(payload === undefined ? "" : JSON.stringify(payload));
+    };
+    if (request.method === "DELETE") return reply(200);
+    if (body.method === "initialize") {
+      return reply(200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { protocolVersion: "2024-11-05", capabilities: {} },
+      }, { "mcp-session-id": "control-session" });
+    }
+    if (body.id === undefined) return reply(202);
+    if (body.method === "tools/list") {
+      return reply(200, { jsonrpc: "2.0", id: body.id, result: { tools: tools.map((name) => ({ name })) } });
+    }
+    if (body.method === "resources/list") return reply(200, { jsonrpc: "2.0", id: body.id, result: { resources: [] } });
+    if (body.method !== "tools/call") return reply(200, { jsonrpc: "2.0", id: body.id, result: {} });
+    const name = body.params?.name ?? "";
+    fake.calls.push(name);
+    let payload: unknown = { success: true };
+    if (name === "notebook_read_variable") {
+      payload = {
+        type: "dict",
+        repr_truncated: false,
+        repr: `{'schemaVersion': 1, 'connected': ${fake.connected ? "True" : "False"}, 'target': 'mcp:toolbar_control', 'connectionCount': ${fake.connected ? 1 : 0}, 'nonce': '${fake.nonce}'}`,
+      };
+    }
+    if (name === "notebook_execute_code") fake.executeRuns += 1;
+    if (name === "notebook_apply_patch") fake.patchRuns += 1;
+    reply(200, { jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: JSON.stringify(payload) }] } });
+  })());
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("fake control MCP server did not bind");
+  const { driver, snapshot } = identityConsentRuntime({ startTimeoutMs: 5_000 });
+  const internals = driver as unknown as { mcp: unknown; controlBinding: Record<string, unknown> };
+  internals.controlBinding.mcpEndpoint = `http://127.0.0.1:${address.port}/mcp`;
+  internals.mcp = null;
+  await driver.bindInstrMcp("control-kernel", snapshot.snapshotId);
+  const broker = driver.getDeviceWriteBroker();
+  if (options.frontendMode !== "safety-only") {
+    await broker.setNormalWritesAuthorized(true, { expectedEpoch: broker.getStatus().epoch, expectedKernelId: "control-kernel" });
+  }
+  internals.controlBinding.frontendMode = options.frontendMode ?? "attested";
+  const agent = driver.getAgentInstrMcpAdapter();
+  if (!agent) throw new Error("The driver did not expose its InstrMCP connection.");
+  return {
+    agent,
+    broker,
+    driver,
+    fake,
+    snapshotId: snapshot.snapshotId,
+    close: async () => {
+      await agent.disconnect().catch(() => undefined);
+      server.closeAllConnections();
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    },
+  };
+}
+
+function mcpText(result: unknown): unknown {
+  return JSON.parse((result as { content: Array<{ text: string }> }).content[0]!.text);
+}
+
+function ledgerKinds(broker: { ledgerPath: string }): string[] {
+  return readFileSync(broker.ledgerPath, "utf8").split("\n").filter(Boolean)
+    .map((line) => (JSON.parse(line) as { kind: string }).kind);
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -2305,6 +2404,114 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     await expect(driver.waitForControlFrontend("control-kernel", snapshot.snapshotId, 1_000))
       .rejects.toThrow(/attestation timed out.*active-cell evidence: reads=\d+, baseline=1000, received=1000, notebookMatch=true, stale=true/i);
     expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+  });
+
+  it("refuses consent-gated calls at once while the consent page is detached and resumes writes when it reattaches", async () => {
+    const control = await bindFakeControlMcp();
+    try {
+      const { agent, broker, driver, fake } = control;
+      expect(mcpText(await agent.call("notebook_execute_code", { code: "dac.ch1(1)" }))).toEqual({ success: true });
+      expect(fake.executeRuns).toBe(1);
+
+      // The page died: A3 has marked the attestation disconnected.
+      fake.connected = false;
+      const mark = fake.calls.length;
+      const began = Date.now();
+      expect(mcpText(await agent.call("notebook_execute_code", { code: "dac.ch1(2)" })))
+        .toEqual({ success: false, error: CONSENT_PAGE_DETACHED_REFUSAL });
+      expect(mcpText(await agent.call("notebook_apply_patch", { old_text: "1", new_text: "2" })))
+        .toEqual({ success: false, error: CONSENT_PAGE_DETACHED_REFUSAL });
+      expect(Date.now() - began).toBeLessThan(2_000);
+      // Each call read the attestation fresh, and neither call was sent.
+      expect(fake.calls.slice(mark)).toEqual(["notebook_read_variable", "notebook_read_variable"]);
+      expect(fake.executeRuns).toBe(1);
+      expect(fake.patchRuns).toBe(0);
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+      expect(ledgerKinds(broker)).toContain("normal-writes-suspended");
+
+      // Reads never wait for consent and stay available.
+      await agent.call("measureit_get_status", {});
+      expect(fake.calls.at(-1)).toBe("measureit_get_status");
+
+      // Another launch's toolbar does not count as this page reattaching.
+      fake.connected = true;
+      fake.nonce = "f".repeat(32);
+      expect(mcpText(await agent.call("notebook_execute_code", { code: "dac.ch1(3)" })))
+        .toEqual({ success: false, error: CONSENT_PAGE_DETACHED_REFUSAL });
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+
+      // This launch's page reattached: writes resume with no Session restart.
+      fake.nonce = "frontend-nonce";
+      expect(mcpText(await agent.call("notebook_execute_code", { code: "dac.ch1(4)" }))).toEqual({ success: true });
+      expect(fake.executeRuns).toBe(2);
+      expect(driver.getDeviceWriteBrokerStatus()).toMatchObject({ normalWritesAuthorized: true, epoch: 1 });
+      expect(ledgerKinds(broker).filter((kind) => kind.startsWith("normal-writes-"))).toEqual([
+        "normal-writes-authorized",
+        "normal-writes-suspended",
+        "normal-writes-authorized",
+      ]);
+    } finally {
+      await control.close();
+    }
+  });
+
+  it("resumes suspended writes on the next live-observability poll after the page reattaches, without an Agent call", async () => {
+    const control = await bindFakeControlMcp();
+    try {
+      const { agent, driver, fake, snapshotId } = control;
+      fake.connected = false;
+      await agent.call("notebook_execute_code", { code: "dac.ch1(1)" });
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+
+      // Still detached: the poll leaves writes suspended.
+      await driver.readLiveObservability(snapshotId).catch(() => undefined);
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+
+      // Reattached: a researcher's own cell must not wait for the Agent.
+      fake.connected = true;
+      const calls = fake.calls.length;
+      await driver.readLiveObservability(snapshotId).catch(() => undefined);
+      expect(fake.calls[calls]).toBe("notebook_read_variable");
+      expect(driver.getDeviceWriteBrokerStatus()).toMatchObject({ normalWritesAuthorized: true, epoch: 1 });
+      expect(fake.executeRuns).toBe(0);
+    } finally {
+      await control.close();
+    }
+  });
+
+  it("does not let a reattached consent page lift a safety revocation or a safety-only launch", async () => {
+    const control = await bindFakeControlMcp();
+    try {
+      const { agent, broker, driver, fake } = control;
+      fake.connected = false;
+      await agent.call("notebook_execute_code", { code: "dac.ch1(1)" });
+      await broker.revokeNormalWrites("safety-operation-1");
+      fake.connected = true;
+      await expect(agent.call("notebook_execute_code", { code: "dac.ch1(2)" })).rejects.toThrow(/revoked or fenced/i);
+      expect(fake.executeRuns).toBe(0);
+      expect(driver.getDeviceWriteBrokerStatus()).toMatchObject({ normalWritesAuthorized: false, writesRevoked: true });
+      // A verified safety recovery opens a new epoch; the reattached page
+      // does not authorize it, the regular attestation flow does.
+      await broker.recoverNormalWrites("safety-operation-1");
+      await expect(agent.call("notebook_execute_code", { code: "dac.ch1(3)" })).rejects.toThrow(/unauthorized/i);
+      expect(driver.getDeviceWriteBrokerStatus()).toMatchObject({ normalWritesAuthorized: false, writesRevoked: false, epoch: 3 });
+    } finally {
+      await control.close();
+    }
+
+    const safetyOnly = await bindFakeControlMcp({ frontendMode: "safety-only" });
+    try {
+      const { agent, driver, fake } = safetyOnly;
+      fake.connected = false;
+      expect(mcpText(await agent.call("notebook_apply_patch", { old_text: "1", new_text: "2" })))
+        .toEqual({ success: false, error: CONSENT_PAGE_DETACHED_REFUSAL });
+      fake.connected = true;
+      await expect(agent.call("notebook_execute_code", { code: "dac.ch1(1)" })).rejects.toThrow(/unauthorized/i);
+      expect(fake.executeRuns).toBe(0);
+      expect(driver.getDeviceWriteBrokerStatus().normalWritesAuthorized).toBe(false);
+    } finally {
+      await safetyOnly.close();
+    }
   });
 
   it("binds notebook-save evidence to the exact request and Experiment path", () => {

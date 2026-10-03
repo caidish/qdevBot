@@ -61,7 +61,21 @@ export interface InstrMCPAdapterOptions {
   deviceWriteBroker?: DesktopDeviceWriteBroker;
   /** A caller-issued lease permits composition without silently minting one. */
   normalWriteLease?: DesktopDeviceWriteLease;
+  /**
+   * Consulted before every consent-gated call. A returned message declines
+   * the call without sending it; null lets it proceed.
+   */
+  consentedCallGate?: (toolName: string) => Promise<string | null>;
 }
+
+/** InstrMCP tools that wait for the researcher's JupyterLab consent decision. */
+export const INSTRMCP_CONSENTED_TOOLS: ReadonlySet<string> = new Set([
+  "notebook_execute_code",
+  "notebook_execute_cell",
+  "notebook_execute_active_cell",
+  "notebook_apply_patch",
+  "notebook_delete_cell",
+]);
 
 /**
  * MeasureIt currently exposes these hardware-mutating operations without the
@@ -90,6 +104,7 @@ export class InstrMCPAdapter {
   private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
   private readonly normalWriteLease?: DesktopDeviceWriteLease;
+  private readonly consentedCallGate?: (toolName: string) => Promise<string | null>;
 
   constructor(config: MCPServerConfig, options: InstrMCPAdapterOptions = {}) {
     this.config = config;
@@ -107,6 +122,7 @@ export class InstrMCPAdapter {
     ]);
     this.normalWriteLease = options.normalWriteLease
       ?? options.deviceWriteBroker?.acquireNormalWriteLease("instrmcp");
+    this.consentedCallGate = options.consentedCallGate;
   }
 
   /**
@@ -322,6 +338,12 @@ export class InstrMCPAdapter {
   }
 
   private async dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    if (this.consentedCallGate && INSTRMCP_CONSENTED_TOOLS.has(toolName)) {
+      const refusal = await this.consentedCallGate(toolName);
+      if (refusal !== null) {
+        return { content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }] };
+      }
+    }
     const safeArgs = sideEffectFreeInstrMcpArgs(toolName, args);
     const source = instrMcpDeviceWriteSource(toolName);
     const result = !source || !this.normalWriteLease
