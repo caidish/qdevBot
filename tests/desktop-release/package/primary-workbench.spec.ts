@@ -444,6 +444,7 @@ test("WB-PKG-IDENT-01 attests the twenty-three-patch host, safety, notification,
     "0022-qdevbot-window-controls-overlay.patch",
     "0023-qdevbot-terminal-mode-safety-pointer.patch",
     "0024-qdevbot-inactive-safety-controls.patch",
+    "0025-qdevbot-advanced-terminal-feedback.patch",
   ]);
   for (const field of [
     "primaryWorkbenchSha256",

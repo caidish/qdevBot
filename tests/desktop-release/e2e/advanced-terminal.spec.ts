@@ -33,6 +33,31 @@ function windowsPowerShellCommand(script: string): string {
 }
 
 test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
+  test("WB-PKG-TERM-FEEDBACK-01 tells the researcher to open a Project when none is open", async ({ appWindow, qdevbotWebview }) => {
+    await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+    const launcher = appWindow.locator("[data-qdevbot-advanced-terminal]");
+    await expect(launcher).toBeEnabled();
+    await launcher.click();
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveText(/Open a Project first to use Advanced Terminal\./);
+    await expect(launcher).toHaveAttribute("title", /Open a Project before launching Advanced Terminal\./);
+  });
+
+  test("WB-PKG-SAFETY-UI-02 enables both safety actions after Tutorial control and opens their confirmations", async ({ appWindow, qdevbotWebview }) => {
+    await ensureActiveTutorialControl(qdevbotWebview);
+    for (const [selector, dialogSelector] of [
+      [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.stopDialog],
+      [NATIVE_SAFETY_SELECTORS.estop, NATIVE_SAFETY_SELECTORS.estopDialog],
+    ] as const) {
+      const button = appWindow.locator(selector);
+      await expect(button).toBeEnabled();
+      await expect(button).toHaveAccessibleName(selector === NATIVE_SAFETY_SELECTORS.stop ? "Stop Experiment" : "Emergency Stop");
+      await button.click();
+      await expect(appWindow.locator(dialogSelector)).toBeVisible();
+      await appWindow.locator(dialogSelector).getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(appWindow.locator(dialogSelector)).toBeHidden();
+    }
+  });
+
   test("WB-PKG-TERM-01 shows only the real integrated Terminal with outer Back and native safety", async ({ appWindow, qdevbotWebview, releaseHome }) => {
     await ensureActiveTutorialControl(qdevbotWebview);
     const projectRoot = findIsolatedProjectRoot(releaseHome);
