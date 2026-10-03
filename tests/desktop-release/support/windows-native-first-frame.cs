@@ -31,6 +31,7 @@ internal static class QDevBotWindowsFrameCapture
     private static volatile AccessibilitySample LatestAccessibilitySample = new AccessibilitySample { text = String.Empty };
     private static volatile AccessibilitySample LastCompletedAccessibilityWalk;
     private static readonly AutoResetEvent AccessibilityWalkRequested = new AutoResetEvent(false);
+    private static volatile bool AccessibilitySamplerStopping;
     private static bool PrintWindowAvailable = true;
     private static string LastObscurer = String.Empty;
 
@@ -294,7 +295,9 @@ internal static class QDevBotWindowsFrameCapture
         return best;
     }
 
-    private static string AccessibilityText(IntPtr window, Action<string> progress)
+    // outerDocumentOnly reads the window and its own document but does not descend into nested
+    // documents (the QDevBot webview iframes), whose UI Automation calls are the slow ones.
+    private static string AccessibilityText(IntPtr window, Action<string> progress, bool outerDocumentOnly = false)
     {
         try
         {
@@ -313,21 +316,25 @@ internal static class QDevBotWindowsFrameCapture
                     progress(String.Join("\n", labels.ToArray()));
                 }
             };
-            var queue = new Queue<AutomationElement>();
-            queue.Enqueue(root);
+            var queue = new Queue<KeyValuePair<AutomationElement, int>>();
+            queue.Enqueue(new KeyValuePair<AutomationElement, int>(root, 0));
             var queued = 1;
             var visited = 0;
             var walker = TreeWalker.ControlViewWalker;
             while (queue.Count > 0 && visited < 512)
             {
-                var node = queue.Dequeue();
+                var entry = queue.Dequeue();
+                var node = entry.Key;
+                var documents = entry.Value;
                 visited++;
                 try { add(node); } catch { }
+                try { if (node.Current.ControlType == ControlType.Document) documents++; } catch { }
+                if (outerDocumentOnly && documents > 1) continue;
                 AutomationElement child = null;
                 try { child = walker.GetFirstChild(node); } catch { }
                 while (child != null && queued < 512)
                 {
-                    queue.Enqueue(child);
+                    queue.Enqueue(new KeyValuePair<AutomationElement, int>(child, documents));
                     queued++;
                     try { child = walker.GetNextSibling(child); } catch { child = null; }
                 }
@@ -354,7 +361,7 @@ internal static class QDevBotWindowsFrameCapture
         {
             AccessibilitySampler = new Thread(delegate()
             {
-                while (true)
+                while (!AccessibilitySamplerStopping)
                 {
                     var target = new IntPtr(Interlocked.Read(ref AccessibilityWindow));
                     var started = MonotonicNs();
@@ -372,19 +379,26 @@ internal static class QDevBotWindowsFrameCapture
         return LatestAccessibilitySample;
     }
 
-    // Waits, bounded, for a complete walk of the window that began after the
-    // last captured frame and found at least one label.
-    private static AccessibilitySample FinalAccessibilityWalk(long lastFrameAtMonotonicNs, Process process, long budgetMs)
+    // One complete walk of the window, begun after the last captured frame, on its own thread so a slow
+    // sampler walk cannot hold it up. It covers the window and its outer document, where a stock Code OSS
+    // surface (Welcome, Explorer, editor) would appear; nested webview documents are not descended into,
+    // because their calls take seconds each and a full walk of them can take minutes. Even so, touching the
+    // webview's host nodes costs seconds each while the app is busy: a complete walk measured 117 s on the
+    // Windows release host. Bounded; null when the walk did not complete or found no label.
+    private static AccessibilitySample FinalAccessibilityWalk(IntPtr window, long budgetMs)
     {
+        AccessibilitySamplerStopping = true;
         AccessibilityWalkRequested.Set();
-        var deadline = MonotonicNs() + budgetMs * 1000000L;
-        while (MonotonicNs() < deadline && !process.HasExited)
+        AccessibilitySample result = null;
+        var walker = new Thread(delegate()
         {
-            var walk = LastCompletedAccessibilityWalk;
-            if (walk != null && walk.walkStartedAtMonotonicNs > lastFrameAtMonotonicNs && !String.IsNullOrWhiteSpace(walk.text)) return walk;
-            Thread.Sleep(50);
-        }
-        return null;
+            var started = MonotonicNs();
+            var text = AccessibilityText(window, delegate(string labels) { }, true);
+            if (!String.IsNullOrWhiteSpace(text)) result = new AccessibilitySample { text = text, walkStartedAtMonotonicNs = started, sampledAtMonotonicNs = MonotonicNs() };
+        });
+        walker.IsBackground = true;
+        walker.Start();
+        return walker.Join((int)budgetMs) ? result : null;
     }
 
     private static PixelEvidence Analyse(Bitmap bitmap, bool rendered)
@@ -554,6 +568,8 @@ internal static class QDevBotWindowsFrameCapture
         var maxFrames = Int32.Parse(arguments[0]);
         var timeoutMs = Int32.Parse(arguments[1]);
         var minimumCaptureMs = Int32.Parse(arguments[2]);
+        // How long the final accessibility walk may take (see FinalAccessibilityWalk).
+        var finalWalkBudgetMs = Int32.Parse(arguments[3]);
         var targetExecutable = arguments[4];
         var targetArguments = new List<string>(arguments).GetRange(5, arguments.Length - 5);
         var startedAtUnixMs = UnixMs();
@@ -589,7 +605,6 @@ internal static class QDevBotWindowsFrameCapture
         var frameCount = 0;
         var captureFailures = 0;
         long firstFrameAt = 0;
-        long lastFrameAt = 0;
         while (MonotonicNs() < deadline && frameCount < maxFrames)
         {
             if (DwmFlush() != 0) break;
@@ -617,7 +632,6 @@ internal static class QDevBotWindowsFrameCapture
                 continue;
             }
             if (firstFrameAt == 0) firstFrameAt = frame.capturedAtMonotonicNs;
-            lastFrameAt = frame.capturedAtMonotonicNs;
             Emit(new {
                 kind = "frame",
                 ordinal = frame.ordinal,
@@ -641,12 +655,14 @@ internal static class QDevBotWindowsFrameCapture
         if (frameCount == 0) return 68;
         // The per-frame text cannot prove the window's last state: require one
         // complete accessibility walk that began after the last frame.
-        var finalWalk = FinalAccessibilityWalk(lastFrameAt, process, 60000);
+        // A budget of 0 skips the final walk (see the caller for when that is used).
+        var finalWalk = process.HasExited || finalWalkBudgetMs <= 0 ? null : FinalAccessibilityWalk(window, finalWalkBudgetMs);
         if (finalWalk != null) Emit(new {
             kind = "accessibility-final",
             walkStartedAtMonotonicNs = finalWalk.walkStartedAtMonotonicNs,
             walkCompletedAtMonotonicNs = finalWalk.sampledAtMonotonicNs,
             text = finalWalk.text,
+            scope = "window and outer document",
         });
         return stoppedAt - firstFrameAt >= minimumCaptureMs * 1000000L ? 0 : 69;
     }

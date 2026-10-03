@@ -8,6 +8,11 @@ import { windowsFrameworkAssemblyPath } from "./windows-shell.js";
 
 let compiledHelper: string | null = null;
 
+// After the frames, the helper waits for one complete accessibility walk of the window that began after the
+// last frame. Touching the webview's host nodes costs seconds each while the app is still busy; a complete
+// walk measured 117 s on the Windows release host.
+export const FINAL_ACCESSIBILITY_WALK_BUDGET_MS = 180_000;
+
 function helperBinary(): string {
   if (compiledHelper) return compiledHelper;
   const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
@@ -65,12 +70,15 @@ export async function captureEarliestWindowsFrames(input: {
   maxFrames?: number;
   timeoutMs?: number;
   minimumCaptureMs?: number;
+  /** 0 skips the final accessibility walk. */
+  finalAccessibilityWalkMs?: number;
 }): Promise<NativeFrameCapture> {
   const timeoutMs = input.timeoutMs ?? 20_000;
+  const finalWalkBudgetMs = input.finalAccessibilityWalkMs ?? FINAL_ACCESSIBILITY_WALK_BUDGET_MS;
   const output = await runHelper([
-    String(input.maxFrames ?? 600), String(timeoutMs), String(input.minimumCaptureMs ?? 8_000), "unused",
+    String(input.maxFrames ?? 600), String(timeoutMs), String(input.minimumCaptureMs ?? 8_000), String(finalWalkBudgetMs),
     input.executable, `--user-data-dir=${input.userData}`, "--disable-updates", ...(input.args ?? []),
-  ], input.environment, timeoutMs + 90_000);
+  ], input.environment, timeoutMs + 90_000 + finalWalkBudgetMs);
   const records = output.split(/\r?\n/).filter(Boolean).map((line, index) => {
     try { return JSON.parse(line) as Record<string, unknown>; }
     catch { throw new Error(`Windows compositor capture emitted invalid JSON at line ${index + 1}.`); }
@@ -85,7 +93,7 @@ export async function captureEarliestWindowsFrames(input: {
   const launched = one("launched");
   const filtered = one("window-filter");
   const stopped = one("capture-stop");
-  const finalWalk = one("accessibility-final");
+  const finalWalk = finalWalkBudgetMs > 0 ? one("accessibility-final") : undefined;
   const frames = records.filter((record) => record.kind === "frame").map((record) => ({
     ordinal: record.ordinal,
     capturedAtUnixMs: record.capturedAtUnixMs,
@@ -116,10 +124,10 @@ export async function captureEarliestWindowsFrames(input: {
     captureStoppedAtMonotonicNs: stopped.monotonicNs as number,
     targetPid: launched.pid as number,
     frames,
-    finalAccessibilityWalk: {
+    finalAccessibilityWalk: finalWalk ? {
       startedAtMonotonicNs: finalWalk.walkStartedAtMonotonicNs as number,
       completedAtMonotonicNs: finalWalk.walkCompletedAtMonotonicNs as number,
       text: finalWalk.text as string,
-    },
+    } : undefined,
   };
 }
