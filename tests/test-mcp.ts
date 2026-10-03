@@ -1151,6 +1151,66 @@ describe("InstrMCPAdapter consent-gated connection", () => {
   });
 });
 
+describe("InstrMCPManager failed handshake over STDIO", () => {
+  // A stand-in STDIO MCP server that records its PID and fails initialize,
+  // either with a JSON-RPC error or by agreeing a protocol version qdevBot
+  // does not speak. It stays alive for as long as its stdin is open.
+  const FAKE_STDIO_SERVER = [
+    "import { appendFileSync } from 'node:fs';",
+    "import { createInterface } from 'node:readline';",
+    "const [pidFile, mode] = process.argv.slice(2);",
+    "appendFileSync(pidFile, `${process.pid}\\n`);",
+    "createInterface({ input: process.stdin }).on('line', (line) => {",
+    "  const message = JSON.parse(line);",
+    "  if (message.id === undefined) return;",
+    "  const reply = mode === 'error'",
+    "    ? { jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'unsupported client' } }",
+    "    : { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2099-01-01', capabilities: {} } };",
+    "  process.stdout.write(JSON.stringify(reply) + '\\n');",
+    "});",
+  ].join("\n");
+
+  it("stops the child of every failed handshake, across repeated tool calls", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-stdio-handshake-"));
+    const script = join(root, "fake-stdio-mcp.mjs");
+    const pidFile = join(root, "pids.txt");
+    writeFileSync(script, FAKE_STDIO_SERVER);
+    const spawned = (): number[] => existsSync(pidFile)
+      ? readFileSync(pidFile, "utf8").split("\n").filter(Boolean).map(Number)
+      : [];
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      for (const [mode, failure] of [
+        ["error", /MCP error -32602: unsupported client/],
+        ["mismatch", /agreed protocol version "2099-01-01"/],
+      ] as const) {
+        const adapter = new InstrMCPAdapter(
+          { command: process.execPath, args: [script, pidFile, mode] },
+          { ignoreConfiguredDisabledTools: true },
+        );
+        // Each call finds the adapter disconnected and connects again.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          await expect(adapter.call("notebook_server_status")).rejects.toThrow(failure);
+        }
+        expect(adapter.isConnected()).toBe(false);
+      }
+      expect(spawned()).toHaveLength(6);
+      expect(spawned().filter(alive)).toEqual([]);
+    } finally {
+      for (const pid of spawned()) if (alive(pid)) process.kill(pid);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("InstrMCPAdapter consent-page gate", () => {
   it("asks the gate before every consent-gated call and sends nothing it declines", async () => {
     const { InstrMCPAdapter, INSTRMCP_CONSENTED_TOOLS } = await import("../src/mcp/instrmcp-adapter.js");

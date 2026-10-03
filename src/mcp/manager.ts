@@ -63,7 +63,14 @@ export class InstrMCPManager {
    */
   async connect(): Promise<void> {
     await this.transport.start();
-    await this.initializeSession();
+    try {
+      await this.initializeSession();
+    } catch (error) {
+      // A failed handshake must not leave its STDIO child (or HTTP session)
+      // behind: the next tool call starts a new one.
+      await this.transport.stop().catch(() => {});
+      throw error;
+    }
     this.connected = true;
   }
 
