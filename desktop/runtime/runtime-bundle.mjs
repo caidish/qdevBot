@@ -287,13 +287,17 @@ function verifyExtractedTree(root, expected) {
  * Scripts\python.exe is a separate process that can outlive the launcher, and
  * a scanner reads new files and DLLs right after they are closed. Retry, and
  * when the work itself already failed never let a cleanup failure replace
- * that error.
+ * that error; warn instead, naming the tree that was left behind.
  */
 export function removeAfterRuntimeUse(path, succeeded) {
   try {
     rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   } catch (error) {
     if (succeeded) throw error;
+    process.emitWarning(
+      `Could not remove the managed-runtime scratch tree ${path}: ${error instanceof Error ? error.message : String(error)}`,
+      { code: "QDEVBOT_RUNTIME_SCRATCH_LEFT" },
+    );
   }
 }
 

@@ -71,7 +71,13 @@ describe("managed runtime probe", () => {
       return realRm(path, options);
     });
     syncBuiltinESMExports();
+    const warnings = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
     expect(() => removeAfterRuntimeUse(held, true)).toThrow(/EPERM/);
+    expect(warnings).not.toHaveBeenCalled();
+    // After failed work the work's error is the one reported, but the tree
+    // left behind is still named in a warning.
     expect(() => removeAfterRuntimeUse(held, false)).not.toThrow();
+    expect(warnings).toHaveBeenCalledTimes(1);
+    expect(warnings.mock.calls[0]![0]).toBe(`Could not remove the managed-runtime scratch tree ${held}: EPERM: operation not permitted`);
   });
 });
