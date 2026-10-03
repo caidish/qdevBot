@@ -31,6 +31,9 @@ export function createTransportFromConfig(config: MCPServerConfig): IMCPTranspor
   throw new Error("MCPServerConfig must have either 'url' (HTTP) or 'command' (STDIO)");
 }
 
+/** The one MCP protocol version this client implements. */
+export const MCP_PROTOCOL_VERSION = "2024-11-05";
+
 /**
  * Manages the instrMCP MCP server connection lifecycle.
  */
@@ -69,11 +72,19 @@ export class InstrMCPManager {
    * frontend, not to the MCP session.
    */
   private async initializeSession(): Promise<void> {
-    await this.transport.request("initialize", {
-      protocolVersion: "2024-11-05",
+    const initialized = (await this.transport.request("initialize", {
+      protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
       clientInfo: { name: "qdevbot", version: "0.1.0" },
-    });
+    })) as { protocolVersion?: unknown } | null;
+    // A server that cannot speak our version answers with another one; the
+    // session is not completed on terms this client never implemented.
+    const agreed = initialized?.protocolVersion;
+    if (agreed !== MCP_PROTOCOL_VERSION) {
+      throw new Error(
+        `The MCP server agreed protocol version ${JSON.stringify(agreed)}, but qdevBot supports only ${MCP_PROTOCOL_VERSION}; the session was not completed.`,
+      );
+    }
     await this.transport.notify("notifications/initialized");
 
     // Discover available tools (annotations included in response)

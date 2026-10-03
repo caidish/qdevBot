@@ -36,6 +36,8 @@ class FakeStreamableHttpServer {
   restartAfterNextHandshake = false;
   /** Next tools/call answers with this HTTP status instead of running. */
   failNextCallWithStatus: number | null = null;
+  /** The protocol version the server agrees in its initialize result. */
+  agreedProtocolVersion = "2024-11-05";
   private sessions = new Set<string>();
   private nextSession = 1;
   private server: Server | null = null;
@@ -94,7 +96,7 @@ class FakeStreamableHttpServer {
       }
       const session = `session-${this.nextSession++}`;
       if (!this.forgetsSessions) this.sessions.add(session);
-      reply(200, { jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2024-11-05", capabilities: {} } }, { "mcp-session-id": session });
+      reply(200, { jsonrpc: "2.0", id: body.id, result: { protocolVersion: this.agreedProtocolVersion, capabilities: {} } }, { "mcp-session-id": session });
       return;
     }
     if (sessionSent === null || !this.sessions.has(sessionSent)) {
@@ -253,6 +255,30 @@ describe("MCP session re-establishment after a server restart", () => {
     );
   });
 
+  it("refuses a session on a protocol version the server agreed but qdevBot does not speak", async () => {
+    server.agreedProtocolVersion = "2025-06-18";
+    const mark = server.log.length;
+    const other = new InstrMCPManager({ url: server.url });
+
+    await expect(other.connect()).rejects.toThrow(
+      'The MCP server agreed protocol version "2025-06-18", but qdevBot supports only 2024-11-05; the session was not completed.',
+    );
+
+    expect(other.isConnected()).toBe(false);
+    expect(server.log.slice(mark).map((entry) => entry.rpc)).toEqual(["initialize"]);
+    await other.disconnect();
+  });
+
+  it("does not run the call when the re-initialized session agrees another protocol version", async () => {
+    server.restart();
+    server.agreedProtocolVersion = "2025-06-18";
+    const mark = server.log.length;
+
+    await expect(manager.callTool("increment")).rejects.toThrow(/agreed protocol version "2025-06-18"/);
+
+    expect(server.log.slice(mark).map((entry) => entry.rpc)).toEqual(["tools/call:increment", "initialize"]);
+    expect(server.incrementRuns).toBe(0);
+  });
   it("shares one re-initialize between calls that hit the same restart", async () => {
     server.restart();
     const mark = server.log.length;
