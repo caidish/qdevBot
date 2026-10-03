@@ -200,7 +200,7 @@ export interface DesktopLiveObservabilitySnapshot {
     operation?: string;
     toolName?: string;
     detailsSha256?: string;
-    decision?: "denied" | "allowed" | "always-allowed-session";
+    decision?: "denied" | "allowed" | "always-allowed-session" | "expired";
     occurredAt: string;
   }>;
   notebook?: {
@@ -1891,7 +1891,7 @@ export class DesktopLifecycleSupervisor {
           typeof event.toolName !== "string" || !event.toolName || event.toolName.length > 200 ||
           typeof event.detailsSha256 !== "string" || !/^[a-f0-9]{64}$/.test(event.detailsSha256) ||
           event.decision !== undefined
-        : !["denied", "allowed", "always-allowed-session"].includes(String(event.decision)) ||
+        : !["denied", "allowed", "always-allowed-session", "expired"].includes(String(event.decision)) ||
           event.operation !== undefined || event.toolName !== undefined || event.detailsSha256 !== undefined;
     })) throw new Error("Live observability returned an invalid consent event collection.");
     const notebook = snapshot.notebook;

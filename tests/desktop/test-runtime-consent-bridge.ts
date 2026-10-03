@@ -44,6 +44,9 @@ describe("runtime consent bridge", () => {
       },
     ];
     expect(normalizeRuntimeConsentEvents(envelope(events), "snapshot:nonce")).toEqual(events);
+    // A request nobody answered within the bound is recorded as expired.
+    const expired = [events[0], { ...events[1], decision: "expired" }];
+    expect(normalizeRuntimeConsentEvents(envelope(expired), "snapshot:nonce")).toEqual(expired);
     expect(() => normalizeRuntimeConsentEvents(envelope(events), "other:nonce")).toThrow(/binding/i);
     expect(() => normalizeRuntimeConsentEvents({ ...envelope(events), schemaVersion: "other" }, "snapshot:nonce"))
       .toThrow(/binding/i);

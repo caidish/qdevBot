@@ -18,7 +18,7 @@ export type RuntimeConsentEvent = {
   approvalId: string;
   actionId: string;
   phase: "resolved";
-  decision: "denied" | "allowed" | "always-allowed-session";
+  decision: "denied" | "allowed" | "always-allowed-session" | "expired";
   occurredAt: string;
 };
 
@@ -88,7 +88,7 @@ export function normalizeRuntimeConsentEvents(value: unknown, expectedBinding: s
     }
     if (phase === "resolved") {
       exactKeys(event, ["eventId", "approvalId", "actionId", "phase", "decision", "occurredAt"], `Runtime consent event ${index + 1}`);
-      if (!["denied", "allowed", "always-allowed-session"].includes(String(event.decision))) {
+      if (!["denied", "allowed", "always-allowed-session", "expired"].includes(String(event.decision))) {
         throw new Error("Runtime consent decision is invalid.");
       }
       return {
@@ -96,7 +96,7 @@ export function normalizeRuntimeConsentEvents(value: unknown, expectedBinding: s
         approvalId,
         actionId,
         phase,
-        decision: event.decision as "denied" | "allowed" | "always-allowed-session",
+        decision: event.decision as "denied" | "allowed" | "always-allowed-session" | "expired",
         occurredAt,
       };
     }

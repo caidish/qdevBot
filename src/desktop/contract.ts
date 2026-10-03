@@ -2212,7 +2212,7 @@ export interface DesktopEventPayloads {
   };
   "approval.resolved": {
     approvalId: string;
-    decision: "denied" | "allowed" | "always-allowed-session";
+    decision: "denied" | "allowed" | "always-allowed-session" | "expired";
     authority?: { source: "jupyter-runtime"; actionId: string };
   };
   "project.updated": { project: DesktopProjectSummary };

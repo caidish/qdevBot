@@ -25,7 +25,7 @@ export type DesktopTutorialAuthorityEvent =
     type: "approval-resolved";
     approvalId: string;
     actionId: string;
-    decision: "denied" | "allowed" | "always-allowed-session";
+    decision: "denied" | "allowed" | "always-allowed-session" | "expired";
   })
   | (CorrelatedTutorialEvent & {
     type: "measurement";
@@ -304,7 +304,7 @@ export class DesktopTutorialJourneyService {
         expectPhase("approval-pending");
         if (event.approvalId !== state.approvalId) throw new Error("Tutorial approval does not match the pending approval.");
         if (event.actionId !== state.approvalActionId) throw new Error("Tutorial approval does not match the pending execution action.");
-        if (event.decision === "denied") {
+        if (event.decision === "denied" || event.decision === "expired") {
           next.approvalId = undefined;
           next.approvalActionId = undefined;
           next.approvalOperation = undefined;
@@ -481,7 +481,7 @@ export class DesktopTutorialJourneyService {
         return atLeast("approval-pending") && state.approvalId === event.approvalId && state.approvalActionId === event.actionId;
       case "approval-resolved":
         return atLeast("approval-resolved") && state.approvalId === event.approvalId &&
-          state.approvalActionId === event.actionId && event.decision !== "denied";
+          state.approvalActionId === event.actionId && event.decision !== "denied" && event.decision !== "expired";
       case "measurement":
         return atLeast("scan-running") && state.measurementId === event.measurementId && (
           event.status === "running" ||

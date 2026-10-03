@@ -1296,6 +1296,63 @@ describe("DesktopAdapter", () => {
     expect(runtimeDriver.runSafetyFinalization).not.toHaveBeenCalled();
   });
 
+  it("audits a Jupyter consent request that expired unanswered as its own decision", async () => {
+    const actionId = "a".repeat(64);
+    const liveObservability: DesktopLiveObservabilitySnapshot = {
+      checkedAt: "2026-10-02T00:00:00.000Z",
+      readings: [],
+      measurements: [],
+      outputs: [],
+      consentEvents: [
+        {
+          eventId: "approval-expired:pending",
+          approvalId: "approval-expired",
+          actionId,
+          phase: "pending",
+          operation: "execute_code",
+          toolName: "notebook_execute_code",
+          detailsSha256: "b".repeat(64),
+          occurredAt: "2026-10-02T00:00:00.000Z",
+        },
+        {
+          eventId: "approval-expired:resolved",
+          approvalId: "approval-expired",
+          actionId,
+          phase: "resolved",
+          decision: "expired",
+          occurredAt: "2026-10-02T00:05:00.000Z",
+        },
+      ],
+    };
+    const { adapter, events, experiment, projectPath } = setup({ liveObservability });
+    const initialized = await adapter.handle(request("initialize", { projectPath }));
+    const projectId = (initialized.payload as { project: { projectId: string } }).project.projectId;
+    const started = await adapter.handle(request("experiment.start", {
+      projectId,
+      experimentId: experiment.experimentId,
+      kernelMode: "control",
+      model: "openai/gpt-5.6-terra",
+      thinkingLevel: "xhigh",
+    }));
+    expect(started.ok).toBe(true);
+
+    await vi.waitFor(() => expect(events.some((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Jupyter consent decision recorded"
+    ))).toBe(true));
+    const decision = events.find((event) => (
+      event.eventType === "audit.appended"
+      && event.payload.entry.summary === "Jupyter consent decision recorded"
+    ));
+    expect(decision).toMatchObject({
+      experimentId: experiment.experimentId,
+      payload: { entry: { category: "consent", details: { approvalId: "approval-expired", decision: "expired" } } },
+    });
+    expect(events.find((event) => event.eventType === "approval.resolved")).toMatchObject({
+      payload: { approvalId: "approval-expired", decision: "expired" },
+    });
+  });
+
   it("rejects preserve authority forged by mutating the bundled simulator descriptor", async () => {
     const descriptor = simulatedStationControlDescriptor();
     descriptor.safetyProvider.preserveStateSupported = true;

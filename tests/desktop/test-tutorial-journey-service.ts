@@ -20,7 +20,7 @@ const approvalPending = (approvalId: string) => ({
   toolName: "notebook_execute_active_cell",
   detailsSha256: DETAILS_SHA256,
 });
-const approvalResolved = (approvalId: string, decision: "denied" | "allowed" | "always-allowed-session") => ({
+const approvalResolved = (approvalId: string, decision: "denied" | "allowed" | "always-allowed-session" | "expired") => ({
   type: "approval-resolved" as const,
   sessionId: "session-1",
   approvalId,
@@ -188,6 +188,15 @@ describe("DesktopTutorialJourneyService", () => {
       notebook: { errorOutputCount: 0 },
     });
     expect(service.observe(correlate(approvalResolved("approval-1", "denied")))).toMatchObject({
+      phase: "plan-observed",
+      measurementId: undefined,
+      output: undefined,
+      notebook: undefined,
+    });
+
+    // An unanswered request that expired at the consent bound is no approval.
+    recordPendingExecution("approval-expired");
+    expect(service.observe(correlate(approvalResolved("approval-expired", "expired")))).toMatchObject({
       phase: "plan-observed",
       measurementId: undefined,
       output: undefined,
