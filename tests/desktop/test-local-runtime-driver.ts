@@ -4761,6 +4761,73 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(result.status).toBe(0);
   });
 
+  it("retries a Windows refusal to replace the runtime files the Desktop reads while it polls", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-runtime-file-replace-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    const pythonPath = suitePython();
+    writeKernelSpec(
+      join(root, "jupyter-path"),
+      "qdevbot-runtime-file-replace",
+      pythonPath,
+      "control",
+      [],
+      snapshot,
+      captureFrozenStationExecutionPayload(snapshot),
+      "a".repeat(32),
+      join(root, "status.json"),
+      join(root, "qcodes.db"),
+      join(root, "observability.json"),
+      join(root, "consent.json"),
+      {},
+      root,
+    );
+    const startup = readFileSync(
+      join(root, "jupyter-path", "kernels", "qdevbot-runtime-file-replace", "qdevbot_startup.py"),
+      "utf8",
+    );
+    // The status, consent-event and observability files are all replaced
+    // through the one retrying helper; none uses a single-shot os.replace.
+    expect(startup).not.toMatch(/\bos\.replace\(temporary/);
+    for (const target of ["__qdb_status_path", "__qdb_consent_path", "__qdb_observability_path"]) {
+      expect(startup).toContain(`__qdb_replace_file(temporary, ${target})`);
+    }
+    const start = startup.indexOf("def __qdb_replace_file(");
+    const end = startup.indexOf("\ndef ", start + 1);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const probe = [
+      "import os, sys, threading, time",
+      startup.slice(start, end),
+      "root = sys.argv[1]",
+      "target = os.path.join(root, 'held.json')",
+      "open(target, 'w').write('old')",
+      "def stage(text):",
+      "    path = os.path.join(root, text + '.tmp')",
+      "    open(path, 'w').write(text)",
+      "    return path",
+      "refused = None",
+      "if sys.platform == 'win32':",
+      // Python's own open() does not share delete, so while this handle is
+      // open Windows refuses to replace the file, as it does for a reader
+      // or a scanner holding it.
+      "    holder = open(target, 'rb')",
+      "    try:",
+      "        os.replace(stage('control'), target)",
+      "        refused = False",
+      "    except PermissionError:",
+      "        refused = True",
+      "    threading.Timer(0.15, holder.close).start()",
+      "__qdb_replace_file(stage('new'), target)",
+      "assert open(target).read() == 'new', open(target).read()",
+      "print(refused)",
+    ].join("\n");
+    const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", probe, root], { encoding: "utf8", timeout: 20_000 });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe(process.platform === "win32" ? "True" : "None");
+  });
+
   it("binds the requested loopback MCP endpoint with both current and legacy InstrMCP start signatures", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-instrmcp-start-signature-"));
     roots.push(root);
