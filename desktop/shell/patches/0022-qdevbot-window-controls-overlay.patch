@@ -55,7 +55,7 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-compact] { padding-right:calc(8px + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))!important; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] :is(button, [role="status"], [data-qdevbot-terminal-context]) { -webkit-app-region:no-drag; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] [data-qdevbot-safety-state] { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-+		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] [data-qdevbot-terminal-context] { flex-shrink:100; }
++		[data-qdevbot-safety-chrome][data-qdevbot-window-controls]:has(> [data-qdevbot-terminal-context]:not([hidden])) [data-qdevbot-safety-state] { flex-shrink:0; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls] :is([data-qdevbot-advanced-terminal], [data-qdevbot-terminal-back], [data-qdevbot-native-stop], [data-qdevbot-native-estop]) { flex-shrink:0; white-space:nowrap; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-ultracompact] { gap:4px!important; padding-left:8px!important; }
 +		[data-qdevbot-safety-chrome][data-qdevbot-window-controls][data-qdevbot-ultracompact] [data-qdevbot-advanced-terminal]::after { content:'>_'; }

@@ -43,6 +43,13 @@ export async function probeTopBar(page: Page): Promise<TopBarProbe> {
         const rect = control.getBoundingClientRect();
         const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
         const style = getComputedStyle(control);
+        // scrollWidth and clientWidth are whole pixels, so a label ellipsized by a fraction of a pixel (which
+        // already drops characters) passes their comparison; compare the text's own width with the content box.
+        const range = document.createRange();
+        range.selectNodeContents(control);
+        const contentBoxWidth = rect.width - ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"]
+          .reduce((sum, property) => sum + parseFloat(style[property as "paddingLeft"]), 0);
+        const ellipsized = style.textOverflow === "ellipsis" && range.getBoundingClientRect().width > contentBoxWidth + 0.05;
         return {
           name: control.getAttribute("aria-label") ?? control.getAttribute("role") ?? control.tagName,
           left: rect.left,
@@ -52,7 +59,7 @@ export async function probeTopBar(page: Page): Promise<TopBarProbe> {
           region: style.getPropertyValue("-webkit-app-region"),
           hitsItself: hit !== null && (hit === control || control.contains(hit)),
           flexShrink: style.flexShrink,
-          labelClipped: control.scrollWidth > control.clientWidth + 1,
+          labelClipped: control.scrollWidth > control.clientWidth + 1 || ellipsized,
         };
       }),
     };
