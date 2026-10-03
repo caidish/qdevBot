@@ -28,7 +28,9 @@ internal static class QDevBotWindowsFrameCapture
     private static IntPtr LifetimeJob = IntPtr.Zero;
     private static long AccessibilityWindow;
     private static Thread AccessibilitySampler;
-    private static volatile string LastAccessibilityText = String.Empty;
+    private static volatile AccessibilitySample LatestAccessibilitySample = new AccessibilitySample { text = String.Empty };
+    private static volatile AccessibilitySample LastCompletedAccessibilityWalk;
+    private static readonly AutoResetEvent AccessibilityWalkRequested = new AutoResetEvent(false);
     private static bool PrintWindowAvailable = true;
     private static string LastObscurer = String.Empty;
 
@@ -78,10 +80,19 @@ internal static class QDevBotWindowsFrameCapture
         public long capturedAtMonotonicNs;
         public long windowNumber;
         public string visualText;
+        public long visualTextSampledAtMonotonicNs;
+        public long visualTextWalkStartedAtMonotonicNs;
         public double pixelVariance;
         public int sampledColors;
         public bool blank;
         public string captureMethod;
+    }
+
+    private sealed class AccessibilitySample
+    {
+        public string text;
+        public long walkStartedAtMonotonicNs;
+        public long sampledAtMonotonicNs;
     }
 
     private sealed class PixelEvidence
@@ -332,7 +343,11 @@ internal static class QDevBotWindowsFrameCapture
     // answering messages. Walking inside the capture loop therefore stopped
     // frame capture past the helper's own deadline. Walk on a background thread
     // instead, publish labels as they are read, and give each frame the latest.
-    private static string SampleAccessibilityText(IntPtr window)
+    // A frame's text can therefore be a whole walk older than the frame. Each
+    // sample says when its labels were read and when its walk began, and every
+    // completed walk is kept, so the capture can demand one full walk that began
+    // after the last frame.
+    private static AccessibilitySample SampleAccessibilityText(IntPtr window)
     {
         Interlocked.Exchange(ref AccessibilityWindow, window.ToInt64());
         if (AccessibilitySampler == null)
@@ -342,14 +357,34 @@ internal static class QDevBotWindowsFrameCapture
                 while (true)
                 {
                     var target = new IntPtr(Interlocked.Read(ref AccessibilityWindow));
-                    AccessibilityText(target, delegate(string labels) { LastAccessibilityText = labels; });
-                    Thread.Sleep(2000);
+                    var started = MonotonicNs();
+                    var text = AccessibilityText(target, delegate(string labels)
+                    {
+                        LatestAccessibilitySample = new AccessibilitySample { text = labels, walkStartedAtMonotonicNs = started, sampledAtMonotonicNs = MonotonicNs() };
+                    });
+                    LastCompletedAccessibilityWalk = new AccessibilitySample { text = text, walkStartedAtMonotonicNs = started, sampledAtMonotonicNs = MonotonicNs() };
+                    AccessibilityWalkRequested.WaitOne(2000);
                 }
             });
             AccessibilitySampler.IsBackground = true;
             AccessibilitySampler.Start();
         }
-        return LastAccessibilityText;
+        return LatestAccessibilitySample;
+    }
+
+    // Waits, bounded, for a complete walk of the window that began after the
+    // last captured frame and found at least one label.
+    private static AccessibilitySample FinalAccessibilityWalk(long lastFrameAtMonotonicNs, Process process, long budgetMs)
+    {
+        AccessibilityWalkRequested.Set();
+        var deadline = MonotonicNs() + budgetMs * 1000000L;
+        while (MonotonicNs() < deadline && !process.HasExited)
+        {
+            var walk = LastCompletedAccessibilityWalk;
+            if (walk != null && walk.walkStartedAtMonotonicNs > lastFrameAtMonotonicNs && !String.IsNullOrWhiteSpace(walk.text)) return walk;
+            Thread.Sleep(50);
+        }
+        return null;
     }
 
     private static PixelEvidence Analyse(Bitmap bitmap, bool rendered)
@@ -480,12 +515,15 @@ internal static class QDevBotWindowsFrameCapture
                 captureMethod = "raised-dwm-bounds";
             }
             if (evidence.blank) throw new InvalidOperationException("The exact target window capture remained blank.");
+            var sample = SampleAccessibilityText(window);
             return new Frame {
                 ordinal = ordinal,
                 capturedAtUnixMs = UnixMs(),
                 capturedAtMonotonicNs = MonotonicNs(),
                 windowNumber = window.ToInt64(),
-                visualText = SampleAccessibilityText(window),
+                visualText = sample.text,
+                visualTextSampledAtMonotonicNs = sample.sampledAtMonotonicNs,
+                visualTextWalkStartedAtMonotonicNs = sample.walkStartedAtMonotonicNs,
                 pixelVariance = evidence.variance,
                 sampledColors = evidence.sampledColors,
                 blank = evidence.blank,
@@ -551,6 +589,7 @@ internal static class QDevBotWindowsFrameCapture
         var frameCount = 0;
         var captureFailures = 0;
         long firstFrameAt = 0;
+        long lastFrameAt = 0;
         while (MonotonicNs() < deadline && frameCount < maxFrames)
         {
             if (DwmFlush() != 0) break;
@@ -578,6 +617,7 @@ internal static class QDevBotWindowsFrameCapture
                 continue;
             }
             if (firstFrameAt == 0) firstFrameAt = frame.capturedAtMonotonicNs;
+            lastFrameAt = frame.capturedAtMonotonicNs;
             Emit(new {
                 kind = "frame",
                 ordinal = frame.ordinal,
@@ -585,6 +625,8 @@ internal static class QDevBotWindowsFrameCapture
                 capturedAtMonotonicNs = frame.capturedAtMonotonicNs,
                 windowNumber = frame.windowNumber,
                 visualText = frame.visualText,
+                visualTextSampledAtMonotonicNs = frame.visualTextSampledAtMonotonicNs,
+                visualTextWalkStartedAtMonotonicNs = frame.visualTextWalkStartedAtMonotonicNs,
                 pixelVariance = frame.pixelVariance,
                 sampledColors = frame.sampledColors,
                 blank = frame.blank,
@@ -597,6 +639,15 @@ internal static class QDevBotWindowsFrameCapture
         var stoppedAt = MonotonicNs();
         Emit(new { kind = "capture-stop", unixMs = UnixMs(), monotonicNs = stoppedAt });
         if (frameCount == 0) return 68;
+        // The per-frame text cannot prove the window's last state: require one
+        // complete accessibility walk that began after the last frame.
+        var finalWalk = FinalAccessibilityWalk(lastFrameAt, process, 60000);
+        if (finalWalk != null) Emit(new {
+            kind = "accessibility-final",
+            walkStartedAtMonotonicNs = finalWalk.walkStartedAtMonotonicNs,
+            walkCompletedAtMonotonicNs = finalWalk.sampledAtMonotonicNs,
+            text = finalWalk.text,
+        });
         return stoppedAt - firstFrameAt >= minimumCaptureMs * 1000000L ? 0 : 69;
     }
 

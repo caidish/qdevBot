@@ -85,12 +85,15 @@ export async function captureEarliestWindowsFrames(input: {
   const launched = one("launched");
   const filtered = one("window-filter");
   const stopped = one("capture-stop");
+  const finalWalk = one("accessibility-final");
   const frames = records.filter((record) => record.kind === "frame").map((record) => ({
     ordinal: record.ordinal,
     capturedAtUnixMs: record.capturedAtUnixMs,
     capturedAtMonotonicNs: record.capturedAtMonotonicNs,
     windowNumber: record.windowNumber,
     visualText: record.visualText,
+    visualTextSampledAtMonotonicNs: record.visualTextSampledAtMonotonicNs,
+    visualTextWalkStartedAtMonotonicNs: record.visualTextWalkStartedAtMonotonicNs,
     pixelVariance: record.pixelVariance,
     sampledColors: record.sampledColors,
     blank: record.blank,
@@ -113,5 +116,10 @@ export async function captureEarliestWindowsFrames(input: {
     captureStoppedAtMonotonicNs: stopped.monotonicNs as number,
     targetPid: launched.pid as number,
     frames,
+    finalAccessibilityWalk: {
+      startedAtMonotonicNs: finalWalk.walkStartedAtMonotonicNs as number,
+      completedAtMonotonicNs: finalWalk.walkCompletedAtMonotonicNs as number,
+      text: finalWalk.text as string,
+    },
   };
 }

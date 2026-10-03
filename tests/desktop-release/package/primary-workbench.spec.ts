@@ -108,6 +108,23 @@ test("WB-PKG-DOM-01 owns one body-level internal webview outside inert Monaco", 
   await expect(qdevbotWebview.getByTestId("boot-fatal")).toHaveCount(0);
 });
 
+/**
+ * Windows reads a frame's accessibility text on a background walk, so the text can be a whole walk older
+ * than the frame and cannot show the window's last state. Each frame's sample must predate the frame, and
+ * one complete walk that began after the last frame must also be free of stock Code OSS surfaces.
+ */
+function assertFinalAccessibilityWalk(capture: Awaited<ReturnType<typeof captureEarliestNativeFrames>>, label: string): void {
+  if (process.platform !== "win32") return;
+  for (const frame of capture.frames) {
+    if (frame.visualText) expect(frame.visualTextSampledAtMonotonicNs, `${label}: frame ${frame.ordinal} sample time`).toBeLessThanOrEqual(frame.capturedAtMonotonicNs);
+  }
+  const walk = capture.finalAccessibilityWalk;
+  expect(walk, `${label}: a complete accessibility walk after the last frame`).toBeDefined();
+  expect(walk!.startedAtMonotonicNs, `${label}: the final walk began after the last frame`).toBeGreaterThan(capture.frames.at(-1)!.capturedAtMonotonicNs);
+  expect(walk!.completedAtMonotonicNs).toBeGreaterThan(walk!.startedAtMonotonicNs);
+  expect(walk!.text, `${label}: the final walk read the window`).not.toBe("");
+  expect(walk!.text, `${label}: final walk`).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
+}
 test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a real fatal fault", async () => {
   const firstFrameHome = mkdtempSync(join(tmpdir(), "qdevbot-release-home-"));
   mkdirSync(join(firstFrameHome, "tmp"), { mode: 0o700 });
@@ -140,6 +157,7 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
       ? /Starting QDevBot Desktop|QDevBot Desktop application/i
       : /Starting QDevBot Desktop/i);
     for (const frame of frames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
+    assertFinalAccessibilityWalk(capture, "normal capture");
 
     const cloneRoot = mkdtempSync(join(tmpdir(), "qdevbot-fatal-app-"));
     const clone = join(cloneRoot, "QDevBot Fatal.app");
@@ -178,6 +196,7 @@ test("WB-PKG-FIRSTFRAME-01 observes the earliest native compositor frames and a 
       const fatalText = fatalFrames.map((frame) => frame.visualText).join("\n");
       for (const action of ["Retry", "Diagnostics", "Quit"]) expect(fatalText).toContain(action);
       for (const frame of fatalFrames) expect(frame.visualText).not.toMatch(/Code - OSS|Welcome to Code|Explorer|Start Coding/i);
+      assertFinalAccessibilityWalk(fatalCapture, "fatal capture");
     } finally {
       await terminateIsolatedSupervisor(fatalHome, clone);
       rmSync(fatalHome, { recursive: true, force: true });

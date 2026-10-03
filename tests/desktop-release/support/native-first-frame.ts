@@ -11,6 +11,9 @@ export type NativeFrameObservation = {
   capturedAtMonotonicNs: number;
   windowNumber: number;
   visualText: string;
+  /** Windows: when the accessibility labels in visualText were read, and when that walk began. */
+  visualTextSampledAtMonotonicNs?: number;
+  visualTextWalkStartedAtMonotonicNs?: number;
   pixelVariance: number;
   sampledColors: number;
   blank: boolean;
@@ -31,6 +34,8 @@ export type NativeFrameCapture = {
   captureStoppedAtMonotonicNs: number;
   targetPid: number;
   frames: NativeFrameObservation[];
+  /** Windows: one complete accessibility walk of the window that began after the last frame. */
+  finalAccessibilityWalk?: { startedAtMonotonicNs: number; completedAtMonotonicNs: number; text: string };
 };
 
 type NativeCaptureRecord =
