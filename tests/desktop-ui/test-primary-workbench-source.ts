@@ -561,6 +561,11 @@ describe("primary Workbench executable source architecture", () => {
       expect(inlineStyle("terminalTitle"), `terminal title ${declaration}`).toContain(declaration);
     }
     expect(inlineStyle("terminalContext"), "the terminal context clips its contents").toContain("overflow:hidden");
+    // Its inline display:flex would override the hidden attribute, leaving the title and path in the bar after
+    // Back to QDevBot; a rule must make hidden win.
+    expect(inlineStyle("terminalContext")).toContain("display:flex");
+    expect(styleRules(host, "terminalStyle").get("[data-qdevbot-terminal-context][hidden]")?.get("display"), "the hidden terminal context is not displayed")
+      .toBe("none!important");
   });
 
   it("WB-A11Y-SRC-01 preserves a system-color focus boundary on native safety actions", () => {

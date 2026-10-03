@@ -363,6 +363,8 @@ test("WB-PKG-WINCTRL-02 keeps the top bar clear of the native window controls wi
   await test.step("Advanced Terminal", () => assertTopBarMatrix(nativeApp, appWindow, "Advanced Terminal"));
   await appWindow.locator("[data-qdevbot-terminal-back]").click();
   await expect(root).toHaveAttribute("data-qdevbot-state", "live");
+  // The Advanced Terminal title and path leave the bar with the terminal.
+  await expect(appWindow.locator("[data-qdevbot-terminal-context]")).toBeHidden();
   await appWindow.locator(NATIVE_SAFETY_SELECTORS.estop).click();
   await appWindow.locator(NATIVE_SAFETY_SELECTORS.estopDialog).getByRole("button", { name: /Emergency Stop now/i }).click();
   // The simulated Station leaves the safety state unknown after an Emergency Stop (it needs a reconcile), so the

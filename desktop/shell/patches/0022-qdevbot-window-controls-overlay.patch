@@ -29,7 +29,7 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  	terminalLauncher.textContent = 'Advanced Terminal';
  	terminalLauncher.disabled = true;
  	terminalLauncher.style.cssText = 'background:transparent;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:6px 10px';
-@@ -136,6 +138,12 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -136,10 +138,17 @@ async function startQdevbotWorkbench(): Promise<void> {
  	nativeChrome.insertBefore(terminalContext, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
  	nativeChrome.insertBefore(terminalLauncher, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
  	nativeChrome.insertBefore(terminalBack, terminalLauncher);
@@ -42,7 +42,12 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  	const terminalStyle = document.createElement('style');
  	terminalStyle.textContent = `
  		[data-qdevbot-native-stop]:focus-visible,
-@@ -151,24 +159,52 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		[data-qdevbot-native-estop]:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
++		[data-qdevbot-terminal-context][hidden] { display:none!important; }
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] { gap:6px!important; padding-right:8px!important; }
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-advanced-terminal],
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-terminal-back],
+@@ -151,24 +160,52 @@ async function startQdevbotWorkbench(): Promise<void> {
  		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-native-estop]::after { content:'Emergency'; font-size:12px; }
  		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-advanced-terminal]::after { content:'Term'; }
  		[data-qdevbot-safety-chrome][data-qdevbot-ultracompact] [data-qdevbot-native-estop]::after { content:'E-Stop'; }
@@ -98,7 +103,7 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  	let activeTerminalProjectPath: string | undefined;
  	terminalLauncher.addEventListener('click', () => {
  		void (async () => {
-@@ -186,11 +222,12 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -186,11 +223,12 @@ async function startQdevbotWorkbench(): Promise<void> {
  				nativeChrome.style.pointerEvents = 'auto';
  				terminalLauncher.hidden = true;
  				terminalBack.hidden = false;
@@ -112,7 +117,7 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  				if (activeTerminalProjectPath === project.path) await services.focusAdvancedTerminal();
  				else {
  					await services.launchAdvancedTerminal(project.path);
-@@ -219,6 +256,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -219,6 +257,7 @@ async function startQdevbotWorkbench(): Promise<void> {
  		terminalLauncher.hidden = false;
  		terminalLauncher.disabled = false;
  		root.setAttribute('data-qdevbot-state', 'live');
@@ -120,7 +125,7 @@ diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchH
  		terminalLauncher.focus();
  	};
  	terminalBack.addEventListener('click', leaveTerminal);
-@@ -297,7 +335,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+@@ -297,7 +336,7 @@ async function startQdevbotWorkbench(): Promise<void> {
  		const fatal = document.createElement('div');
  		fatal.setAttribute('data-qdevbot-fatal', 'true');
  		fatal.setAttribute('role', 'alert');
