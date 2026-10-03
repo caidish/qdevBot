@@ -5036,6 +5036,64 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(result.stdout.trim()).toBe(process.platform === "win32" ? "True" : "None");
   });
 
+  it("publishes observability one call at a time so a retried older snapshot cannot overwrite a newer one", () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-observability-order-"));
+    roots.push(root);
+    const snapshot = frozenSimulatorSnapshot(root);
+    const pythonPath = suitePython();
+    writeKernelSpec(
+      join(root, "jupyter-path"),
+      "qdevbot-observability-order",
+      pythonPath,
+      "control",
+      [],
+      snapshot,
+      captureFrozenStationExecutionPayload(snapshot),
+      "a".repeat(32),
+      join(root, "status.json"),
+      join(root, "qcodes.db"),
+      join(root, "observability.json"),
+      join(root, "consent.json"),
+      {},
+      root,
+    );
+    const startup = readFileSync(
+      join(root, "jupyter-path", "kernels", "qdevbot-observability-order", "qdevbot_startup.py"),
+      "utf8",
+    );
+    const start = startup.indexOf("def qdevbot_publish_observability(");
+    const end = startup.indexOf("\n__qdb_write_status('starting', __qdb_phase)\n", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const lockLine = "__qdb_observability_lock = threading.Lock()\n";
+    const publisher = (startup.includes(lockLine) ? lockLine : "") + startup.slice(start, end);
+    // The older snapshot's replace is held back, as a Windows sharing
+    // refusal makes it retry, while a newer snapshot is published.
+    const probe = [
+      "import json, os, secrets, sys, threading, time",
+      "from datetime import datetime, timezone",
+      "__qdb_binding = 'snapshot:nonce'",
+      "__qdb_observability_path = os.path.join(sys.argv[1], 'observability.json')",
+      "def __qdb_validate_observability(payload):",
+      "    return payload['measurements'], []",
+      "def __qdb_replace_file(source, target):",
+      "    if b'\"older\"' in open(source, 'rb').read():",
+      "        time.sleep(0.5)",
+      "    os.replace(source, target)",
+      publisher,
+      "older = threading.Thread(target=qdevbot_publish_observability, args=({'measurements': [{'measurementId': 'older'}], 'outputs': []},))",
+      "older.start()",
+      "time.sleep(0.15)",
+      "qdevbot_publish_observability({'measurements': [{'measurementId': 'newer'}], 'outputs': []})",
+      "older.join()",
+      "print(json.load(open(__qdb_observability_path))['measurements'][0]['measurementId'])",
+    ].join("\n");
+    const result = spawnSync(pythonPath, ["-I", "-S", "-B", "-c", probe, root], { encoding: "utf8", timeout: 20_000 });
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("newer");
+  });
+
   it("declines and audits a consent request the researcher never answers, at the named bound", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-consent-bound-"));
     roots.push(root);

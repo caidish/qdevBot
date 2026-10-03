@@ -2398,7 +2398,14 @@ export function writeKernelSpec(
     "            raise ValueError(f'{output_id} sourceKind is invalid')",
     "        normalized_outputs.append({**output, 'contentSha256': __qdb_hash_output(relative_path, output_id)})",
     "    return measurements, normalized_outputs",
-    "def qdevbot_publish_observability(payload, os=os, json=json, secrets=secrets, datetime=datetime, timezone=timezone, __qdb_replace_file=__qdb_replace_file):",
+    // Measurement code may publish from MeasureIt or other worker threads.
+    // One publish at a time, so a replace that Windows makes retry cannot
+    // land an older snapshot over a newer one.
+    "__qdb_observability_lock = threading.Lock()",
+    "def qdevbot_publish_observability(payload, os=os, json=json, secrets=secrets, datetime=datetime, timezone=timezone, __qdb_replace_file=__qdb_replace_file, __qdb_observability_lock=__qdb_observability_lock):",
+    "    with __qdb_observability_lock:",
+    "        return __qdb_publish_observability_locked(payload, os, json, secrets, datetime, timezone, __qdb_replace_file)",
+    "def __qdb_publish_observability_locked(payload, os, json, secrets, datetime, timezone, __qdb_replace_file):",
     "    measurements, outputs = __qdb_validate_observability(payload)",
     `    envelope = {'schemaVersion': ${JSON.stringify(RUNTIME_OBSERVABILITY_SCHEMA)}, 'binding': __qdb_binding, 'updatedAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'), 'measurements': measurements, 'outputs': outputs}`,
     "    encoded = (json.dumps(envelope, allow_nan=False, separators=(',', ':'), sort_keys=True) + '\\n').encode('utf-8')",
