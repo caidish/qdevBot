@@ -1025,10 +1025,12 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     try {
       const verification = spawnSync(
         "/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", this.sandboxExecutablePath], {
+          windowsHide: true,
           encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C", LC_ALL: "C" },
         },
       );
       const detail = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", this.sandboxExecutablePath], {
+        windowsHide: true,
         encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"], env: { LANG: "C", LC_ALL: "C" },
       });
       const verificationText = `${verification.stdout ?? ""}\n${verification.stderr ?? ""}`;

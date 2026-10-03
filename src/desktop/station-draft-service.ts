@@ -626,6 +626,7 @@ export class DesktopStationDraftService {
         typeof runtimeOverride === "object" ? runtimeOverride.executableRealPath : "",
         typeof runtimeOverride === "object" ? runtimeOverride.executableSha256 : "",
       ], {
+        windowsHide: true,
         timeout: QCODES_SCHEMA_VALIDATION_TIMEOUT_MS,
         maxBuffer: 1024 * 1024,
         cwd: root,
@@ -700,6 +701,7 @@ export class DesktopStationDraftService {
     ].join("\n");
     try {
       const { stdout } = await execFileAsync(layout.invocationPath, ["-I", "-S", "-B", "-c", script, sourcePath, environmentRoot], {
+        windowsHide: true,
         timeout: 5_000,
         maxBuffer: 1024 * 1024,
         cwd: root,
@@ -722,14 +724,14 @@ export class DesktopStationDraftService {
       try {
         const resolvedRef = await execFileAsync("git", [
           "-C", instrMcpRepository, "rev-parse", "--verify", `${policy.repositoryRef}^{commit}`,
-        ], { timeout: 5_000, maxBuffer: 64 * 1024 });
+        ], { windowsHide: true, timeout: 5_000, maxBuffer: 64 * 1024 });
         const revision = resolvedRef.stdout.trim();
         if (revision !== policy.revision) {
           throw new Error(`${policy.repositoryRef} is not the audited instrMCP revision.`);
         }
         const shown = await execFileAsync("git", [
           "-C", instrMcpRepository, "show", `${revision}:${policy.stationExamplePath}`,
-        ], { timeout: 5_000, maxBuffer: 1024 * 1024 });
+        ], { windowsHide: true, timeout: 5_000, maxBuffer: 1024 * 1024 });
         const yaml = shown.stdout;
         const stationExampleHash = createHash("sha256").update(yaml).digest("hex");
         if (stationExampleHash !== policy.stationExampleHash) {
@@ -783,6 +785,7 @@ export class DesktopStationDraftService {
           "with open(executable, 'rb') as f: executable_digest = hashlib.sha256(f.read()).hexdigest()",
           "print(json.dumps({'qcodesVersion': qcodes.__version__, 'qcodesSchemaPath': str(SCHEMA_TEMPLATE_PATH), 'qcodesSchemaHash': digest, 'pythonExecutableRealPath': executable, 'pythonExecutableSha256': executable_digest}))",
         ].join("\n"), environmentRoot], {
+          windowsHide: true,
           timeout: 5_000,
           maxBuffer: 64 * 1024,
           cwd: root,

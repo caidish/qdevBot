@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import childProcess, { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { chmodSync, closeSync, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
@@ -2680,6 +2681,38 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       ])).resolves.toBe("exited");
       expect(internals.child).toBeNull();
     } finally {
+      await driver.stopProjectServer();
+    }
+  });
+
+  it("starts the Project JupyterLab with a hidden window, so Windows opens no console for it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-project-server-hidden-"));
+    roots.push(root);
+    const projectPath = join(root, "project");
+    DesktopProjectStore.create(projectPath, "Project server window");
+    const runtimeRoot = join(root, "runtime");
+    const fakeRuntime = writeConfigConsumingJupyterRuntime(root);
+    const runtimePath = join(runtimeRoot, sha256(realpathSync(projectPath)).slice(0, 16));
+    const { driver, internals } = fakeProjectServerHarness(
+      projectPath,
+      runtimeRoot,
+      fakeRuntime.pythonPath,
+      join(runtimePath, "jupyter_server_config.py.consumed"),
+    );
+    const launches: Array<{ file: string; windowsHide: unknown }> = [];
+    const realSpawn = childProcess.spawn;
+    vi.spyOn(childProcess, "spawn").mockImplementation(((file: string, args: readonly string[], options: childProcess.SpawnOptions) => {
+      launches.push({ file, windowsHide: options?.windowsHide });
+      return realSpawn(file, args, options);
+    }) as typeof childProcess.spawn);
+    syncBuiltinESMExports();
+    try {
+      await driver.startProjectServer(projectPath);
+      expect(internals.child?.pid).toEqual(expect.any(Number));
+      expect(launches).toEqual([{ file: expect.any(String), windowsHide: true }]);
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
       await driver.stopProjectServer();
     }
   });

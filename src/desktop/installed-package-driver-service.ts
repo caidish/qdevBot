@@ -220,6 +220,7 @@ export function inspectInstalledPackageDriverWithoutImport(
     output = execFileSync(pythonPath, [
       "-I", "-S", "-B", "-c", script, importedDriverType, JSON.stringify(sitePackagesRealPaths),
     ], {
+      windowsHide: true,
       encoding: "utf8",
       timeout: installedPackageInspectionTimeoutMs(),
       maxBuffer: 2 * 1024 * 1024,

@@ -444,7 +444,7 @@ export class DesktopManagedRuntimeService {
         mkdirSync(temporary, { recursive: false, mode: 0o700 });
         try {
           await this.progressAndYield("extract", 2, 5, "Extracting the managed runtime into an isolated release");
-          execFileSync("tar", ["-xzf", archivePath, "-C", temporary], { stdio: "pipe", timeout: 10 * 60_000 });
+          execFileSync("tar", ["-xzf", archivePath, "-C", temporary], { windowsHide: true, stdio: "pipe", timeout: 10 * 60_000 });
           this.validateExtractedTree(temporary);
           // Point the venv at this location before anything executes it. The
           // manifest rule requires `home` to match whichever tree is verified,
@@ -562,7 +562,7 @@ export class DesktopManagedRuntimeService {
   }
 
   private validateArchiveEntries(archivePath: string): void {
-    const output = execFileSync("tar", ["-tzf", archivePath], { encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+    const output = execFileSync("tar", ["-tzf", archivePath], { windowsHide: true, encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
     const entries = output.split(/\r?\n/).filter(Boolean);
     if (entries.length < 1 || entries.length > 250_000) throw new Error("Managed runtime archive has an invalid entry count.");
     for (const entry of entries) {
@@ -697,6 +697,7 @@ export class DesktopManagedRuntimeService {
       "print(json.dumps({'pythonVersion': platform.python_version(), 'packages': packages}))",
     ].join("\n");
     const output = execFileSync(pythonPath, ["-I", "-B", "-c", script], {
+      windowsHide: true,
       encoding: "utf8",
       timeout: 15_000,
       env: {

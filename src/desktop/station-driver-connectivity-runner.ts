@@ -379,6 +379,7 @@ export class DesktopStationDriverConnectivityRunner {
     try {
       return await new Promise<string>((resolvePromise, rejectPromise) => {
         const child = spawn(input.pythonPath, ["-I", "-S", "-B", workerPath, requestPath], {
+          windowsHide: true,
           cwd: root,
           shell: false,
           env: {

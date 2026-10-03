@@ -3361,6 +3361,7 @@ export class DesktopStationDriverAssistantService {
     try {
       const pythonPath = exactPythonPath ?? this.pythonPath();
       const { stdout } = await execFileAsync(pythonPath, ["-I", "-S", "-B", "-c", script, sourcePath, className], {
+        windowsHide: true,
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
         cwd: root,

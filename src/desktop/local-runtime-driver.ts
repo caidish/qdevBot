@@ -3034,6 +3034,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     ].join("\n");
     try {
       const output = execFileSync(layout.invocationPath, ["-I", "-S", "-B", "-c", script, layout.prefixRealPath], {
+        windowsHide: true,
         encoding: "utf8",
         timeout: 5_000,
         env: {
@@ -3138,6 +3139,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
       "print(json.dumps({'prefix': str(environment_root), 'scripts': str(pathlib.Path(sys.executable).parent.resolve(strict=True)), 'pythonVersion': platform.python_version(), 'paths': [os.path.realpath(path) for path in paths], 'external': sorted(set(external)), 'pywin32': pywin32_evidence}))",
     ].join("\n");
     const output = execFileSync(pythonPath, ["-I", "-S", "-B", "-c", script, JSON.stringify(distributionNames)], {
+      windowsHide: true,
       encoding: "utf8",
       timeout: 5_000,
       env: {
@@ -3476,6 +3478,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
           "--no-browser",
           `--config=${requestedConfigPath}`,
         ], {
+          windowsHide: true,
           cwd: requestedProjectPath,
           env: childEnvironment,
           detached: process.platform !== "win32",
@@ -5594,6 +5597,7 @@ export class LocalDesktopRuntimeDriver implements DesktopRuntimeDriver {
     ].join("\n");
     await new Promise<void>((resolvePromise, rejectPromise) => {
       const child = spawn(this.pythonPath, ["-c", runner, connectionPath, sourceName, String(timeoutSeconds)], {
+        windowsHide: true,
         cwd: this.projectPath ?? undefined,
         env: {
           ...platformSystemEnvironment(process.env.HOME ?? process.env.USERPROFILE),

@@ -657,6 +657,7 @@ export class DesktopRuntimeEnvironmentService {
     applyPrivateMode(temporaryHome, 0o700);
     try {
       return execFileSync(pythonPath, args, {
+        windowsHide: true,
         encoding: "utf8",
         timeout: options.timeout,
         maxBuffer: options.maxBuffer,
@@ -1422,6 +1423,7 @@ export class DesktopRuntimeEnvironmentService {
       const environmentPath = Object.entries(this.processEnvironment)
         .find(([name, value]) => name.toUpperCase() === "PATH" && value !== undefined)?.[1];
       const output = execFileSync(condaExecutable, ["env", "list", "--json"], {
+        windowsHide: true,
         encoding: "utf8",
         timeout: 5_000,
         env: {

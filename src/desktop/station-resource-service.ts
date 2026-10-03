@@ -201,6 +201,7 @@ export class DesktopStationResourceService {
     try {
       const pythonPath = this.options.pythonPath();
       const output = execFileSync(pythonPath, ["-I", "-c", script], {
+        windowsHide: true,
         encoding: "utf8",
         timeout: 10_000,
         env: { ...platformSystemEnvironment(homedir()), HOME: homedir(), PATH: isolatedExecutablePath(pythonPath), PYTHONNOUSERSITE: "1" },
@@ -254,6 +255,7 @@ export class DesktopStationResourceService {
     }
     try {
       const output = execFileSync("/usr/sbin/system_profiler", ["SPUSBDataType", "-json"], {
+        windowsHide: true,
         encoding: "utf8",
         timeout: 20_000,
         maxBuffer: 4 * 1024 * 1024,
@@ -353,6 +355,7 @@ export class DesktopStationResourceService {
     ].join("\n");
     const pythonPath = this.options.pythonPath();
     return execFileSync(pythonPath, ["-I", "-c", script, address], {
+      windowsHide: true,
       encoding: "utf8",
       timeout: 5_000,
       maxBuffer: 16 * 1024,

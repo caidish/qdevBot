@@ -1046,12 +1046,14 @@ export function attestSandboxExecutable(path: string): CapabilitySandboxAttestat
   }
   try {
     execFileSync("/usr/bin/codesign", ["--verify", "--strict", "--verbose=4", path], {
+      windowsHide: true,
       encoding: "utf8",
       timeout: 5_000,
       stdio: ["ignore", "pipe", "pipe"],
       env: { LANG: "C", LC_ALL: "C" },
     });
     const detail = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", path], {
+      windowsHide: true,
       encoding: "utf8",
       timeout: 5_000,
       stdio: ["ignore", "pipe", "pipe"],

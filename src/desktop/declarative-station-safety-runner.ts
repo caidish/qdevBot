@@ -159,6 +159,7 @@ export async function runDeclarativeStationSafety(input: {
   try {
     return await new Promise<DesktopDeclarativeSafetyExecutionResult>((resolveResult, rejectResult) => {
       const child = spawn(input.pythonPath, ["-I", "-B", "-c", runner], {
+        windowsHide: true,
         cwd: root,
         // Same isolation every other Python spawn in src/desktop uses. A literal
         // POSIX PATH is meaningless on Windows, and Python there will not start
