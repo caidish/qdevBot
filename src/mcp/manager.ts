@@ -31,7 +31,14 @@ export function createTransportFromConfig(config: MCPServerConfig): IMCPTranspor
   throw new Error("MCPServerConfig must have either 'url' (HTTP) or 'command' (STDIO)");
 }
 
-/** The one MCP protocol version this client implements. */
+/**
+ * The one MCP protocol version this client implements.
+ *
+ * Moving to 2025-06-18 or later is more than changing this string: from that
+ * version on, a Streamable HTTP client must send the `MCP-Protocol-Version`
+ * header with the agreed version on every request after initialize, which
+ * `HttpMCPTransport.post` does not do yet.
+ */
 export const MCP_PROTOCOL_VERSION = "2024-11-05";
 
 /**
