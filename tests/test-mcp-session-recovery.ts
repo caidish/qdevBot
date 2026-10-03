@@ -77,7 +77,7 @@ class FakeStreamableHttpServer {
       params?: { name?: string };
     };
     const sessionSent = (request.headers["mcp-session-id"] as string | undefined) ?? null;
-    const rpc = body.method === "tools/call" ? `tools/call:${body.params?.name}` : body.method;
+    const rpc = request.method === "DELETE" ? "DELETE" : body.method === "tools/call" ? `tools/call:${body.params?.name}` : body.method;
     const reply = (status: number, payload?: unknown, headers: Record<string, string> = {}): void => {
       this.log.push({ rpc, sessionSent, status });
       response.writeHead(status, { "Content-Type": "application/json", ...headers });
@@ -265,7 +265,11 @@ describe("MCP session re-establishment after a server restart", () => {
     );
 
     expect(other.isConnected()).toBe(false);
-    expect(server.log.slice(mark).map((entry) => entry.rpc)).toEqual(["initialize"]);
+    // The refused session is closed on the server, not left open.
+    expect(server.log.slice(mark).map((entry) => [entry.rpc, entry.sessionSent])).toEqual([
+      ["initialize", null],
+      ["DELETE", "session-2"],
+    ]);
     await other.disconnect();
   });
 
@@ -276,7 +280,17 @@ describe("MCP session re-establishment after a server restart", () => {
 
     await expect(manager.callTool("increment")).rejects.toThrow(/agreed protocol version "2025-06-18"/);
 
-    expect(server.log.slice(mark).map((entry) => entry.rpc)).toEqual(["tools/call:increment", "initialize"]);
+    // The refused session is closed, and the manager no longer counts as
+    // connected: a later call is refused instead of running on that session.
+    const second = await manager.callTool("increment").then(() => "ran on the refused session", (error) => String(error));
+    expect(second).toBe("Error: InstrMCPManager not connected");
+    expect(server.incrementRuns).toBe(0);
+    expect(manager.isConnected()).toBe(false);
+    expect(server.log.slice(mark).map((entry) => [entry.rpc, entry.sessionSent])).toEqual([
+      ["tools/call:increment", "session-1"],
+      ["initialize", null],
+      ["DELETE", "session-2"],
+    ]);
     expect(server.incrementRuns).toBe(0);
   });
   it("shares one re-initialize between calls that hit the same restart", async () => {

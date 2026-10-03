@@ -88,6 +88,10 @@ export class InstrMCPManager {
     // session is not completed on terms this client never implemented.
     const agreed = initialized?.protocolVersion;
     if (agreed !== MCP_PROTOCOL_VERSION) {
+      // The transport now holds the refused session, and the server accepts
+      // requests on it. Close it, so no later call can run on it.
+      this.connected = false;
+      await this.transport.stop().catch(() => {});
       throw new Error(
         `The MCP server agreed protocol version ${JSON.stringify(agreed)}, but qdevBot supports only ${MCP_PROTOCOL_VERSION}; the session was not completed.`,
       );
