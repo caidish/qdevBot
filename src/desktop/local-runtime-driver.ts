@@ -1832,9 +1832,10 @@ export function writeKernelSpec(
     `__qdb_observability_path = ${JSON.stringify(observabilityPath)}`,
     `__qdb_consent_path = ${JSON.stringify(consentPath)}`,
     `__QDB_CONSENT_DECISION_TIMEOUT_S = ${CONSENT_DECISION_TIMEOUT_S}`,
-    // Lets InstrMCP's own consent timeout fire (and close its consent Comm)
-    // before the backstop below cancels the wait.
-    "__QDB_CONSENT_DECISION_GRACE_S = 5",
+    // InstrMCP's own consent timeout is set this far inside the bound, so it
+    // normally fires first and closes its consent Comm. The bound itself is
+    // a hard deadline (see __qdb_request_consent).
+    "__QDB_CONSENT_DECISION_SERVER_MARGIN_S = 1",
     "__qdb_device_write_state_path = os.environ['QDEVBOT_DEVICE_WRITE_STATE_PATH']",
     "__qdb_device_write_ledger_path = os.environ['QDEVBOT_DEVICE_WRITE_LEDGER_PATH']",
     "__qdb_device_write_lock_path = os.environ['QDEVBOT_DEVICE_WRITE_LOCK_PATH']",
@@ -2618,7 +2619,11 @@ export function writeKernelSpec(
     "    __qdb_consent_module = importlib.import_module('instrmcp.servers.jupyter_qcodes.security.consent')",
     "    __qdb_consent_class = __qdb_consent_module.ConsentManager",
     "    __qdb_original_request_consent = __qdb_consent_class.request_consent",
+    "    def __qdb_retrieve_consent_outcome(task):",
+    "        if not task.cancelled():",
+    "            task.exception()",
     "    async def __qdb_request_consent(self, operation, tool_name, author, details):",
+    "        started = time.monotonic()",
     "        approval_id = secrets.token_hex(16)",
     "        normalized_operation = str(operation)[:128]",
     "        normalized_tool_name = str(tool_name)[:200]",
@@ -2626,23 +2631,40 @@ export function writeKernelSpec(
     "        action_id = hashlib.sha256((normalized_operation + '\\0' + normalized_tool_name + '\\0' + details_sha256).encode('utf-8')).hexdigest()",
     "        occurred_at = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')",
     "        __qdb_write_consent_event({'eventId': approval_id + ':pending', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'pending', 'operation': normalized_operation, 'toolName': normalized_tool_name, 'detailsSha256': details_sha256, 'occurredAt': occurred_at})",
-    // Every wait for a human decision is bounded. InstrMCP's own timeout
-    // closes its consent Comm; the slightly longer backstop holds even if a
-    // future InstrMCP ignores that setting. Its tools run the action only
-    // after an approval, so a declined result leaves nothing half-executed.
+    // Every wait for a human decision ends no later than the bound after it
+    // started. InstrMCP's own timeout normally fires a second earlier and
+    // closes its consent Comm. The bound itself does not wait for the
+    // consent wait to honour cancellation: at the deadline the request is
+    // declined, and an answer that arrives later is discarded. InstrMCP's
+    // tools run the action only after an approval, so nothing runs.
     "        bound = __QDB_CONSENT_DECISION_TIMEOUT_S",
-    "        if getattr(self, 'timeout_seconds', None) is None or self.timeout_seconds > bound:",
-    "            self.timeout_seconds = bound",
+    "        server_bound = max(bound - __QDB_CONSENT_DECISION_SERVER_MARGIN_S, 0)",
+    "        if getattr(self, 'timeout_seconds', None) is None or self.timeout_seconds > server_bound:",
+    "            self.timeout_seconds = server_bound",
+    "        def resolve(decision):",
+    "            __qdb_write_consent_event({'eventId': approval_id + ':resolved', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'resolved', 'decision': decision, 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})",
+    "        expired = {'approved': False, 'always_allow': False, 'reason': f'Consent was not answered within {bound:g} s; the JupyterLab consent dialog may be hidden behind another dialog, or the control notebook page was closed. The action did not run.'}",
+    "        waiting = asyncio.ensure_future(__qdb_original_request_consent(self, operation, tool_name, author, details))",
+    "        waiting.add_done_callback(__qdb_retrieve_consent_outcome)",
     "        try:",
-    "            result = await asyncio.wait_for(__qdb_original_request_consent(self, operation, tool_name, author, details), bound + __QDB_CONSENT_DECISION_GRACE_S)",
-    "        except (TimeoutError, asyncio.TimeoutError):",
-    "            __qdb_write_consent_event({'eventId': approval_id + ':resolved', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'resolved', 'decision': 'expired', 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})",
-    "            return {'approved': False, 'always_allow': False, 'reason': f'Consent was not answered within {bound:g} s; the JupyterLab consent dialog may be hidden behind another dialog, or the control notebook page was closed. The action did not run.'}",
+    "            done, _pending = await asyncio.wait({waiting}, timeout=max(bound - (time.monotonic() - started), 0))",
     "        except BaseException:",
-    "            __qdb_write_consent_event({'eventId': approval_id + ':resolved', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'resolved', 'decision': 'denied', 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})",
+    "            waiting.cancel()",
+    "            resolve('denied')",
     "            raise",
-    "        decision = 'always-allowed-session' if result.get('approved') and result.get('always_allow') else ('allowed' if result.get('approved') else 'denied')",
-    "        __qdb_write_consent_event({'eventId': approval_id + ':resolved', 'approvalId': approval_id, 'actionId': action_id, 'phase': 'resolved', 'decision': decision, 'occurredAt': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})",
+    "        if not done:",
+    "            waiting.cancel()",
+    "            resolve('expired')",
+    "            return expired",
+    "        try:",
+    "            result = waiting.result()",
+    "        except (TimeoutError, asyncio.TimeoutError):",
+    "            resolve('expired')",
+    "            return expired",
+    "        except BaseException:",
+    "            resolve('denied')",
+    "            raise",
+    "        resolve('always-allowed-session' if result.get('approved') and result.get('always_allow') else ('allowed' if result.get('approved') else 'denied'))",
     "        return result",
     "    __qdb_consent_class.request_consent = __qdb_request_consent",
     "    for __qdb_magic in ('mcp_unsafe', 'mcp_option', 'mcp_start'):",

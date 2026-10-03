@@ -5153,7 +5153,7 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(result.stdout.trim()).toBe("newer");
   });
 
-  it("declines and audits a consent request the researcher never answers, at the named bound", () => {
+  it("declines and audits a consent request the researcher never answers, no later than the named bound", () => {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-consent-bound-"));
     roots.push(root);
     const snapshot = frozenSimulatorSnapshot(root);
@@ -5223,16 +5223,18 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       "    events.append(event)",
       `exec(${JSON.stringify(wrapper)})`,
     ].join("\n");
+    expect(startup).toContain("__QDB_CONSENT_DECISION_SERVER_MARGIN_S = 1\n");
     // The generated constants are module globals the wrapper reads at call
-    // time; the probe shortens them so the 300 s bound is exercised in ms.
+    // time; the probe shortens them so the 300 s bound (InstrMCP's own
+    // timeout 1 s inside it) is exercised as 0.6 s (0.2 s inside it).
     const run = (scenario: string) => spawnSync(pythonPath, ["-I", "-B", "-c", [
-      "__QDB_CONSENT_DECISION_TIMEOUT_S = 0.4",
-      "__QDB_CONSENT_DECISION_GRACE_S = 0.3",
+      "__QDB_CONSENT_DECISION_TIMEOUT_S = 0.6",
+      "__QDB_CONSENT_DECISION_SERVER_MARGIN_S = 0.2",
       probe,
       scenario,
     ].join("\n")], { encoding: "utf8", timeout: 60_000 });
 
-    // InstrMCP's own timeout fires first and closes its consent Comm.
+    // InstrMCP's own timeout fires first, at 0.4 s, and closes its consent Comm.
     const unanswered = run([
       "manager = module.ConsentManager(ipython=object(), timeout_seconds=None)",
       "began = time.monotonic()",
@@ -5251,37 +5253,53 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
     expect(first.result).toEqual({
       approved: false,
       always_allow: false,
-      reason: "Consent was not answered within 0.4 s; the JupyterLab consent dialog may be hidden behind another dialog, or the control notebook page was closed. The action did not run.",
+      reason: "Consent was not answered within 0.6 s; the JupyterLab consent dialog may be hidden behind another dialog, or the control notebook page was closed. The action did not run.",
     });
     expect(first.elapsed).toBeGreaterThanOrEqual(0.35);
-    expect(first.elapsed).toBeLessThan(0.7);
+    expect(first.elapsed).toBeLessThan(0.55);
     expect(first.sent).toEqual(["consent_request"]);
     expect(first.closed).toBe(true);
     expect(first.events.map((event) => [event.phase, event.decision])).toEqual([["pending", undefined], ["resolved", "expired"]]);
     expect(first.events[1]!.approvalId).toBe(first.events[0]!.approvalId);
     expect(first.events[1]!.actionId).toBe(first.events[0]!.actionId);
 
-    // A consent wait that ignores InstrMCP's timeout is still cut off by the
-    // backstop, with the same declined result and audit decision.
-    const ignoresTimeout = run([
-      "class Stuck(module.ConsentManager):",
+    // A consent wait that ignores both InstrMCP's timeout and cancellation,
+    // and answers "approved" only at 1.2 s, is still declined at the 0.6 s
+    // bound. Its late answer changes nothing: no second audit decision.
+    const ignoresCancellation = run([
+      "cancellations = []",
+      "class Stubborn(module.ConsentManager):",
       "    async def _send_consent_request(self, *args):",
-      "        await asyncio.Event().wait()",
-      "manager = Stuck(ipython=object(), timeout_seconds=None)",
+      "        answer_at = began + 1.2",
+      "        while time.monotonic() < answer_at:",
+      "            try:",
+      "                await asyncio.sleep(answer_at - time.monotonic())",
+      "            except asyncio.CancelledError:",
+      "                cancellations.append(round(time.monotonic() - began, 2))",
+      "        return {'approved': True, 'always_allow': False, 'reason': 'answered late'}",
+      "manager = Stubborn(ipython=object(), timeout_seconds=None)",
+      "async def main():",
+      "    result = await manager.request_consent('apply_patch', 'notebook_apply_patch', 'MCP Server', {})",
+      "    elapsed = time.monotonic() - began",
+      "    await asyncio.sleep(1.0)",
+      "    return result, elapsed",
       "began = time.monotonic()",
-      "result = asyncio.run(manager.request_consent('apply_patch', 'notebook_apply_patch', 'MCP Server', {}))",
-      "print(json.dumps({'result': result, 'elapsed': time.monotonic() - began, 'events': events}))",
+      "result, elapsed = asyncio.run(main())",
+      "print(json.dumps({'result': result, 'elapsed': elapsed, 'events': events, 'cancellations': cancellations}))",
     ].join("\n"));
-    expect(ignoresTimeout.stderr).toBe("");
-    expect(ignoresTimeout.status).toBe(0);
-    const second = JSON.parse(ignoresTimeout.stdout.trim().split("\n").at(-1)!) as {
-      result: { approved: boolean };
+    expect(ignoresCancellation.stderr).toBe("");
+    expect(ignoresCancellation.status).toBe(0);
+    const second = JSON.parse(ignoresCancellation.stdout.trim().split("\n").at(-1)!) as {
+      result: { approved: boolean; reason: string };
       elapsed: number;
       events: Array<Record<string, unknown>>;
+      cancellations: number[];
     };
     expect(second.result.approved).toBe(false);
-    expect(second.elapsed).toBeGreaterThanOrEqual(0.65);
-    expect(second.elapsed).toBeLessThan(1.2);
+    expect(second.result.reason).toMatch(/^Consent was not answered within 0\.6 s;/);
+    expect(second.elapsed).toBeGreaterThanOrEqual(0.55);
+    expect(second.elapsed).toBeLessThan(0.8);
+    expect(second.cancellations).toHaveLength(1);
     expect(second.events.map((event) => [event.phase, event.decision])).toEqual([["pending", undefined], ["resolved", "expired"]]);
 
     // An answered request is untouched by the bound.
@@ -5301,7 +5319,8 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       timeout: number;
     };
     expect(third.result.approved).toBe(true);
-    expect(third.timeout).toBe(0.4);
+    // InstrMCP's own consent timeout is set inside the bound.
+    expect(third.timeout).toBeCloseTo(0.4, 6);
     expect(third.events.map((event) => [event.phase, event.decision])).toEqual([["pending", undefined], ["resolved", "allowed"]]);
   });
 
