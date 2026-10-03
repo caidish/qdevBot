@@ -26,8 +26,9 @@ internal static class QDevBotWindowsFrameCapture
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     private static Process StartedProcess;
     private static IntPtr LifetimeJob = IntPtr.Zero;
-    private static long NextAccessibilitySampleNs;
-    private static string LastAccessibilityText = String.Empty;
+    private static long AccessibilityWindow;
+    private static Thread AccessibilitySampler;
+    private static volatile string LastAccessibilityText = String.Empty;
     private static bool PrintWindowAvailable = true;
     private static string LastObscurer = String.Empty;
 
@@ -282,7 +283,7 @@ internal static class QDevBotWindowsFrameCapture
         return best;
     }
 
-    private static string AccessibilityText(IntPtr window)
+    private static string AccessibilityText(IntPtr window, Action<string> progress)
     {
         try
         {
@@ -298,6 +299,7 @@ internal static class QDevBotWindowsFrameCapture
                     seen.Add(value);
                     labels.Add(value);
                     characters += value.Length;
+                    progress(String.Join("\n", labels.ToArray()));
                 }
             };
             var queue = new Queue<AutomationElement>();
@@ -324,13 +326,29 @@ internal static class QDevBotWindowsFrameCapture
         catch { return String.Empty; }
     }
 
+    // UI Automation calls into the Electron window can each block for seconds
+    // while it loads (2-7 s per navigation on one desktop, and a single call can
+    // wait out UIA's 20 s transaction timeout), although the window itself keeps
+    // answering messages. Walking inside the capture loop therefore stopped
+    // frame capture past the helper's own deadline. Walk on a background thread
+    // instead, publish labels as they are read, and give each frame the latest.
     private static string SampleAccessibilityText(IntPtr window)
     {
-        var now = MonotonicNs();
-        if (now < NextAccessibilitySampleNs) return LastAccessibilityText;
-        var sample = AccessibilityText(window);
-        if (!String.IsNullOrWhiteSpace(sample)) LastAccessibilityText = sample;
-        NextAccessibilitySampleNs = MonotonicNs() + 2000000000L;
+        Interlocked.Exchange(ref AccessibilityWindow, window.ToInt64());
+        if (AccessibilitySampler == null)
+        {
+            AccessibilitySampler = new Thread(delegate()
+            {
+                while (true)
+                {
+                    var target = new IntPtr(Interlocked.Read(ref AccessibilityWindow));
+                    AccessibilityText(target, delegate(string labels) { LastAccessibilityText = labels; });
+                    Thread.Sleep(2000);
+                }
+            });
+            AccessibilitySampler.IsBackground = true;
+            AccessibilitySampler.Start();
+        }
         return LastAccessibilityText;
     }
 
