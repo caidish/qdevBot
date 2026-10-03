@@ -753,9 +753,33 @@ describe("primary Workbench executable source architecture", () => {
     expect(nameWrites.map((call) => call.arguments[1].getText(safetyClient)), "accessible names never change").toEqual(["'Stop Experiment'", "'Emergency Stop'"]);
   });
 
-  it("WB-TERM-FEEDBACK-SRC-01 announces Advanced Terminal failures in the visible safety status", () => {
-    const host = sourceFile(hostPath).getText();
-    expect(host).toContain("Opening Advanced Terminal…");
+  it("WB-TERM-FEEDBACK-SRC-01 answers every Advanced Terminal click in the bar and leaves no stale message", () => {
+    const host = sourceFile(hostPath);
+    const handler = calls(host, "addEventListener").find((call) => (
+      expressionName(call.expression) === "terminalLauncher.addEventListener"
+      && ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "click"
+    ));
+    expect(handler, "the Advanced Terminal click handler").toBeDefined();
+    const notices = calls(handler!, "notify")
+      .filter((call) => expressionName(call.expression) === "safetyChrome.notify")
+      .map((call) => call.arguments[0].getText(host));
+    expect(notices, "launching, cleared once the terminal is open, no Project, any other failure").toEqual([
+      "'Opening Advanced Terminal…'", "null", "'Open a Project first'", "'Advanced Terminal did not open'",
+    ]);
+    const clearsLastError = calls(handler!, "removeAttribute").some((call) => (
+      expressionName(call.expression) === "root.removeAttribute"
+      && ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "data-qdevbot-terminal-error"
+    ));
+    expect(clearsLastError, "a new click clears the previous click's error").toBe(true);
+    // The notice is the safety status text (role=status, aria-live): it expires and never enables or
+    // disables a safety action.
+    const safetyClient = sourceFile(safetyClientPath);
+    const notify = walk(safetyClient).find((node): node is ts.MethodDeclaration => (
+      ts.isMethodDeclaration(node) && node.name.getText(safetyClient) === "notify"
+    ));
+    expect(notify, "the safety chrome shows notices").toBeDefined();
+    expect(calls(notify!, "setTimeout"), "a notice expires").toHaveLength(1);
+    expect(walk(notify!).some((node) => ts.isIdentifier(node) && ["stop", "estop", "render"].includes(node.text)), "a notice changes only the status text").toBe(false);
   });
 
   it("WB-HOST-02 owns exact macOS Command-W and Command-Q before nested WebContents can consume them", () => {

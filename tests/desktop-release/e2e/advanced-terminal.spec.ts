@@ -4,7 +4,7 @@ import { findIsolatedProjectRoot } from "../support/native-faults.js";
 import { test, expect } from "../support/native-app.js";
 import { NATIVE_SAFETY_SELECTORS, assertNormalMonacoIsInert } from "../support/primary-workbench.js";
 import { LIVE_SAFETY_BACKGROUNDS } from "../support/top-bar.js";
-import { ensureActiveTutorialControl } from "../support/tutorial-journey.js";
+import { ensureActiveTutorialControl, openTutorialProject } from "../support/tutorial-journey.js";
 
 const TERMINAL = ".monaco-workbench .terminal-outer-container .xterm";
 const TERMINAL_INPUT = `${TERMINAL} textarea.xterm-helper-textarea`;
@@ -34,13 +34,34 @@ function windowsPowerShellCommand(script: string): string {
 }
 
 test.describe.serial("WB-PKG-TERM-01 Advanced Terminal boundary", () => {
-  test("WB-PKG-TERM-FEEDBACK-01 tells the researcher to open a Project when none is open", async ({ appWindow, qdevbotWebview }) => {
+  test("WB-PKG-TERM-FEEDBACK-01 answers every Advanced Terminal click in the bar, without and with a Project", async ({ appWindow, qdevbotWebview }) => {
     await expect(qdevbotWebview.getByRole("heading", { name: "QDevBot Desktop", exact: true })).toHaveCount(1);
+    const status = appWindow.locator(NATIVE_SAFETY_SELECTORS.state);
     const launcher = appWindow.locator("[data-qdevbot-advanced-terminal]");
+    await expect(status).toHaveText("idle");
     await expect(launcher).toBeEnabled();
+    // No Project: a visible message in the status (a polite live region, so it is announced), then the
+    // safety state again; the button stays usable.
     await launcher.click();
-    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveText(/Opening Advanced Terminal…/);
-    await expect(launcher).toHaveAttribute("title", /Open a Project before launching Advanced Terminal\./);
+    await expect(status).toHaveText("Open a Project first");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveAttribute("role", "status");
+    await expect(status).toHaveAttribute("aria-live", "polite");
+    await expect(launcher).toBeEnabled();
+    await expect(status).toHaveText("idle", { timeout: 15_000 });
+    await expect(status).not.toHaveAttribute("data-qdevbot-notice");
+
+    // A Project open and no control (the Tutorial's sample Project, control not started): the same click opens
+    // the terminal and leaves no "Opening..." text behind.
+    await openTutorialProject(qdevbotWebview);
+    await expect(appWindow.locator(NATIVE_SAFETY_SELECTORS.stop)).toBeDisabled();
+    await launcher.click();
+    await expect(appWindow.locator("#qdevbot-primary-workbench")).toHaveAttribute("data-qdevbot-state", "terminal");
+    await expect(appWindow.locator(TERMINAL_SCREEN)).toBeVisible();
+    await expect(appWindow.locator(TERMINAL_INPUT)).toBeFocused();
+    await expect(status).toHaveText("idle");
+    await expect(status).not.toHaveAttribute("data-qdevbot-notice");
+    await expect(appWindow.locator("#qdevbot-primary-workbench")).not.toHaveAttribute("data-qdevbot-terminal-error");
   });
 
   test("WB-PKG-SAFETY-UI-02 enables both safety actions after Tutorial control and opens their confirmations", async ({ appWindow, qdevbotWebview }) => {

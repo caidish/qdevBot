@@ -157,6 +157,16 @@ export async function ensureActiveTutorialControl(qdevbot: Frame): Promise<{ ses
   return { sessionId };
 }
 
+/** Opens the Tutorial's sample Project without starting control (no Experiment holds control afterwards). */
+export async function openTutorialProject(qdevbot: Frame): Promise<void> {
+  if (!await qdevbot.getByTestId("run-tutorial-button").isVisible().catch(() => false)) {
+    await (await unique(qdevbot, "action-tutorial")).click();
+  }
+  await (await unique(qdevbot, "run-tutorial-button")).click();
+  await waitForTutorialGuide(qdevbot);
+  await phase(qdevbot, /sample Project is ready/i);
+}
+
 export async function runTutorialToResult(qdevbot: Frame, agentTimeoutMs = 120_000) {
   // The preceding Skip/show-again journey deliberately leaves the Tutorial
   // panel expanded. Opening the flow must therefore be idempotent: clicking
