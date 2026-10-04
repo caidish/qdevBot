@@ -309,7 +309,6 @@ cat > "$BASE/per-suite.mjs" <<'EOF'
 // 逐个 suite 跑 L0–L3，失败也继续（gate 遇到第一个失败就停）。只用于诊断，通过与否以 gate 为准。在仓库根目录运行。
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 const lib = (path) => import(pathToFileURL(resolve(path)).href);
@@ -317,7 +316,7 @@ const { CREDENTIAL_NAME } = await lib("tests/desktop/release/registry-lib.mjs");
 const { isolateSourceSuiteEnvironment } = await lib("tests/desktop/release/suite-environment.mjs");
 const [outArg, ...only] = process.argv.slice(2);
 const out = resolve(outArg ?? "per-suite-out"); mkdirSync(out, { recursive: true });
-const state = mkdtempSync(join(tmpdir(), "qdevbot-per-suite-"));
+const state = mkdtempSync(join(out, "state-"));
 const registry = JSON.parse(readFileSync("tests/desktop/release-test-registry.json", "utf8"));
 const injection = /^(?:NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|CONDA_PREFIX|VIRTUAL_ENV|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|ELECTRON_RUN_AS_NODE)$/;
 const npx = process.platform === "win32" ? "npx.cmd" : "npx";
