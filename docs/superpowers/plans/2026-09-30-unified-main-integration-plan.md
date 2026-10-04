@@ -335,6 +335,28 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
   - 实机测试回归 `a23c252`、`5211410`、`878d5da`。起因有三：Windows 线在 L3 之后自行把 instrMCP pin 改成了 fork，fork 要求连接绑定 notebook，旧测试没有按此打开连接；合并时两边的同一条断言被拼成了自相矛盾的一条；读取内核结果文件时存在竞态。
 - 远端 `integration/unified-main` = `878d5da`，没有触发 CI。
 
+## 9e. 阶段收尾（2026-10-03 晚）：交给 macOS 测试前的状态
+
+**范围裁定（项目经理，2026-10-03）**：当前目标是把各分支功能汇集进 main。这一阶段只修导致测试不通过、无法合并的 bug；其余评审意见与缺陷登记为 GitHub issue，合并后集中修。Windows 退出行为保持不变（点 X 只关窗口，完全退出走托盘图标右键"退出"）。
+
+**本阶段并入整合分支的内容**（9d 之后）：
+- qdevBot 改钉 instrMCP 2.5.0 RC2（`84c7ece`），删掉多余的 httpx-sse 钉住，协议版本检查，握手失败与被拒会话的收尾。
+- F1（同意等待硬上限 300 秒）、F3（同意页面断开即拒绝写硬件调用；Desktop 上同时暂停常规写入），含重连后重发前再查页面；命令行、STDIO、子 Agent 同样拒绝（裁定 F3-命令行）。内核忙误判断开的问题已贴到 instrMCP #48（comment 5971598266），qdevBot 侧不改（裁定 F3-忙内核）。
+- Windows 打包冒烟修复（runtime 探测冷启动超时、清理保留真实错误）；所有 Desktop 子进程隐藏控制台窗口。
+- Windows 顶栏：系统窗口按钮不再压住 QDevBot 按钮，空白处可拖动（项目经理在 150% 缩放、窗口化下确认）；Advanced Terminal 模式下停止确认框可用鼠标点击；无实验时 Stop/Emergency Stop 显示为禁用并说明原因；Advanced Terminal 每次点击都有反馈（shell 补丁 0022–0025）。
+- macOS 测试手册：`docs/superpowers/plans/2026-10-03-unified-main-macos-test-runbook.md`（取代 9-30 的基线手册用于本轮）。
+
+**登记为 issue、合并后再修**：#75（主页面 1280×800 按钮重叠）、#76（两个测试在 Windows 上注定失败；Windows 10 是否为门禁支持平台待定）、#77（boundaries 套件三项未定位失败）、#78（同意门禁与 MCP 会话的加固项）、#79（顶栏后续项，含"优雅 Stop 期间 Emergency Stop 被禁用"的待裁定项）、#80（控制内核启动偶发超时）。
+
+**Windows 门禁**：正式 L3 在 `82cdd43` 全部通过（复用同一套补丁编译出的 Code OSS）：registry 27、compile、contracts 561、integration 661、Windows 驱动能力检查 2、驱动探测 44、codeoss-unit 19、实机 runtime 262、自定义安全提供方 1、硬件写入防护 5、codeoss-fixture 11/11。证据在 `.opencode/artifacts/branch-integration/gate-windows-82cdd43-L3-green`。此前在 `b66aea3`（产品代码相同，含 Code OSS 全量重建）的一次 L3 里，codeoss-fixture 的 WB-SAFE-FIX-01 因"控制内核启动超时（90 秒）"失败，当时同一台机器上另一条 lane 正在启动真实 JupyterLab 内核；同样的报错此前在打包检查里出现过一次。判断为负载相关的偶发问题，已登记 #80，原因未查明。
+
+**下一步**：
+1. 项目经理在 Mac 上按新手册跑 L0–L3、instrMCP RC2 场景 1–9、Desktop 检查；instrMCP 结果贴 #48，qdevBot 结果交回编排者。阻塞合并的问题修，其余开 issue。
+2. instrMCP 打 `v2.5.0` tag 后：qdevBot 改钉 tag 对应提交（与 84c7ece 同一个），qdevbench#22 按主方案升级。
+3. 步骤 5 合入 main：先问项目经理，并由他决定 CI 计费分钟怎么处理。
+
+**仍待项目经理裁定（不阻塞合并）**：F1 自动保存三选一（A 保留自动保存加 Desktop 提示 / B 整个项目关自动保存 / C 写 JupyterLab 扩展）；安全超时后的"重新执行安全值计划"按钮；教程被修正版 Station 恢复后加"重新开始教程"；#73、#74 的修法；隔离文件夹 `.opencode/artifacts/quarantine-qdevbot-home-2026-10-02` 是否删除；Windows 10 是否为门禁支持平台（#76）；CLI 同意等待无上限是否向 instrMCP 上游提需求（#78 第 4 项）。
+
 ## 9d. 交接（2026-10-02 晚，上下文压缩前）：当前状态与下一步
 
 **整合分支**：远端 `integration/unified-main` = `ee664cc`。施工期间不开 PR，推送不触发 CI，已核实 0 次运行。Windows L2 共 557 项，全部通过。
