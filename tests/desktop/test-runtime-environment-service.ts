@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,6 +20,8 @@ import {
 import { desktopRuntimeDistributions } from "../../src/desktop/runtime-packages.js";
 import type { DesktopEnvironmentKind } from "../../src/desktop/runtime-environment-service.js";
 import { expectPrivateMode, expectSymlinkPlantingRefused, symlinksAllowed } from "./posix-support.js";
+import { prepareCopiedVenvPython } from "../support/copied-venv-python.js";
+import { suitePython } from "./suite-python.js";
 
 const ownedRoots = new Set<string>();
 function trackedRoot(prefix: string): string {
@@ -454,7 +456,7 @@ describe("DesktopRuntimeEnvironmentService managed layout", () => {
 
 });
 
-describe.runIf(process.platform === "win32")("DesktopRuntimeEnvironmentService managed layout on Windows", () => {
+if (process.platform === "win32") describe("DesktopRuntimeEnvironmentService managed layout on Windows", () => {
   it("recognizes only the exact packaged managed-runtime layout", () => {
     const root = trackedRoot("qdevbot-runtime-layout-");
     const release = join(root, "release");
@@ -934,7 +936,7 @@ describe("DesktopRuntimeEnvironmentService", () => {
   });
 });
 
-const realInstrMcpPython = process.env.QDEVBOT_TEST_PYTHON ?? join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+const realInstrMcpPython = suitePython();
 
 describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentService real worker", () => {
   function pythonCanonicalPath(path: string): string {
@@ -1110,6 +1112,10 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
         const environmentPath = join(root, name);
         execFileSync(realInstrMcpPython, ["-m", "venv", "--without-pip", "--system-site-packages", ...(copy ? ["--copies"] : []), environmentPath], { timeout: 30_000 });
         const pythonPath = pythonForEnvironment(environmentPath, "venv");
+        if (copy) {
+          prepareCopiedVenvPython(realInstrMcpPython, pythonPath);
+          expect(lstatSync(pythonPath).isFile()).toBe(true);
+        }
         const sitePath = sitePackages(pythonPath, environmentPath);
         mkdirSync(sitePath, { recursive: true });
         const markerPath = join(root, `${name}-pth-executed`);

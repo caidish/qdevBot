@@ -30,6 +30,7 @@ mkdir -p ~/qdevbot-mac-test/out
 cat > ~/qdevbot-mac-test/env.sh <<'EOF'
 export BASE="$HOME/qdevbot-mac-test"; export REPO="$BASE/qdevBot" OUT="$BASE/out" PY="$BASE/venv/bin/python"
 export QDEVBOT_TEST_PYTHON="$PY" QDEVBOT_DESKTOP_PYTHON="$PY" QDEVBOT_INSTRMCP_SOURCE="$BASE/instrMCP" QDEVBOT_QMEASURE_SOURCE="$BASE/MeasureIt"
+export PLAYWRIGHT_BROWSERS_PATH="$HOME/Library/Caches/ms-playwright" # 必须在 Gate 隔离 HOME 前固定，安装和测试共用
 conda deactivate 2>/dev/null; unset VIRTUAL_ENV CONDA_PREFIX PYTHONPATH PYTHONHOME NODE_OPTIONS NODE_PATH QDEVBOT_PAID_E2E
 for v in $(env | cut -d= -f1 | grep -Ei 'API[_-]?KEY|BASE[_-]?URL|TOKEN|SECRET|AUTHORIZATION|CREDENTIAL'); do unset "$v"; done
 nvm use 22.19.0 >/dev/null 2>&1; echo "node $(node --version)"
@@ -103,6 +104,11 @@ QDEVBOT_REAL_RUNTIME_TEST=1 npx vitest run tests/test-mcp-consent-page-gate-runt
 **Desktop 的 F1、F3 不在这里手动测**，因为都要模型来发起调用。它们由第 2 节 real-runtime 里 `test-local-runtime-driver.ts` 的测试覆盖：F1（审批最多等 300 秒）是 “declines and audits a consent request the researcher never answers…”；F3（页面断开时立即拒绝并暂停写入）是 “refuses consent-gated calls at once while the consent page is detached…”。
 
 **3.1 JupyterLab（终端 A）。**
+先注册本节场景 8 使用的专用分析内核；普通 Python 3 内核会自动加载 instrMCP，不能用来验证分析隔离。
+```bash
+source ~/qdevbot-mac-test/env.sh
+"$PY" -m ipykernel install --prefix "$BASE/venv" --name qdevbot-analysis --display-name "QDevBot Analysis (RC2 test)"
+```
 ```bash
 source ~/qdevbot-mac-test/env.sh; mkdir -p "$BASE/rc2"; "$PY" -m jupyter lab --no-browser --notebook-dir "$BASE/rc2"
 ```
@@ -148,7 +154,7 @@ QDEVBOT_HOME="$BASE/client-home" node "$BASE/rc2-client.mjs" "http://127.0.0.1:<
 | 5 + 9b 外部修改 | 先在菜单 File 里取消勾选 “Autosave Documents”（推断菜单名）。然后依次：`edit` → `add` → `run`（点 Allow）→ `same`。最后 File ▸ Reload Notebook from Disk（推断），自动保存继续关着 | `add` 返回 `success: false`，原因里有 `Notebook source or metadata changed on disk; refusing to overwrite it with the active frontend`，页面上没有新单元格。`run` 返回 `persistence_error`、`saved: false`。`same` 输出 `true` |
 | 6 只追加输出 | `add`、`run`（点 Allow），重复 3 次；最后再 `run` 一次。之后在终端 C 执行下面“场景 6 的命令” | 每次都是 `success: true`、`saved: true`、`notebook_path` 是 `control.ipynb`；除了审批框没有别的对话框。grep 结果里，这次加的 3 个编号各出现 2 次 |
 | 7 转义字符 | `s7`（要点两次 Allow） | 两行 `S7 disk after … matches: true`；执行输出是 `'x\ty\nz\tc' 7` |
-| 8 分析内核 | 新建一个 Python 3 notebook，存为 `analysis.ipynb`，运行下面的代码；然后客户端 `page` | 输出 `False False`，列表里没有以 `mcp:` 开头的名字；`page` 仍是 `True`，`connectedAt` 没变 |
+| 8 分析内核 | 新建一个 notebook，选择 **QDevBot Analysis (RC2 test)**（kernelspec 名 `qdevbot-analysis`），存为 `analysis.ipynb`，运行下面的代码；然后客户端 `page` | 输出 `False False`，列表里没有以 `mcp:` 开头的名字；`page` 仍是 `True`，`connectedAt` 没变 |
 | 9a 页面变慢 | 在 control.ipynb 的标签页按 Cmd+Option+I 打开开发者工具，Performance 面板 ▸ 齿轮 ▸ CPU 选 6x slowdown（推断）；然后 `md` 三次；做完关掉降速 | 每次 `success: true`，2 秒内完成（Windows 0.6–1.0 秒），页面上出现 Markdown 单元格；不能出现等 10 秒后报超时 |
 
 为什么场景 5 要关自动保存：JupyterLab 自己的自动保存会弹出 “File Changed” 对话框，挡住审批框，调用会一直等下去。Windows 上 qdevBot 每秒自动保存一次，就碰到了这个。在 Desktop 里，F1 会让这种等待最多持续 300 秒；这个普通客户端没有上限。

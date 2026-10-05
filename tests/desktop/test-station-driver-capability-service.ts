@@ -13,9 +13,10 @@ import {
   inspectInstalledPackageDriverWithoutImport,
   installedPackageInspectionTimeoutMs,
 } from "../../src/desktop/installed-package-driver-service.js";
-import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { DesktopRuntimeEnvironmentService, pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
 import type { DesktopStructuredStationV1 } from "../../src/desktop/station-yaml-builder-service.js";
 import { suiteEnvironment, suitePython } from "./suite-python.js";
+import { prepareCopiedVenvPython } from "../support/copied-venv-python.js";
 import {
   attestSandboxExecutable,
   defaultSandboxExecutable,
@@ -312,7 +313,11 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     const input = installedPackageInspection();
     const original = suiteEnvironment();
     const copyRoot = join(tempRoot("qdevbot-relocated-runtime-"), basename(original.path));
-    cpSync(original.path, copyRoot, { recursive: true, dereference: true });
+    cpSync(original.path, copyRoot, { recursive: true, verbatimSymlinks: true });
+    if (original.kind === "venv") {
+      // An ordinary venv may link to a base interpreter outside its root.
+      prepareCopiedVenvPython(suitePython(), pythonForEnvironment(copyRoot, "venv"));
+    }
     if (process.platform === "win32") {
       // The Windows layout keeps the interpreter under Scripts, not bin.
       expect(existsSync(join(copyRoot, "Scripts", "python.exe")) || existsSync(join(copyRoot, "venv", "Scripts", "python.exe"))).toBe(true);

@@ -9,7 +9,9 @@ import {
   mkdtempSync,
   openSync,
   readSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -575,7 +577,7 @@ export class DesktopStationDraftService {
     const root = mkdtempSync(join(tmpdir(), "qdevbot-station-schema-"));
     applyPrivateMode(root, 0o700);
     const stationPath = join(root, "station.yaml");
-    const workerPythonPath = join(root, "fingerprinted-python");
+    const workerPythonPath = join(root, "bin", "fingerprinted-python");
     const isolatedHome = join(root, "home");
     mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
     writeFileSync(stationPath, stationYaml, { encoding: "utf8", mode: 0o600 });
@@ -619,7 +621,16 @@ export class DesktopStationDraftService {
     ].join("\n");
     let windowsExecutable: ReturnType<typeof pinWindowsExecutable> | null = null;
     try {
-      if (copyExecutable && typeof runtimeOverride === "object") copyPinnedExecutable(runtimeOverride, workerPythonPath);
+      if (copyExecutable && typeof runtimeOverride === "object") {
+        mkdirSync(dirname(workerPythonPath), { mode: 0o700 });
+        copyPinnedExecutable(runtimeOverride, workerPythonPath);
+        // macOS shared Python resolves libpython relative to the copied executable.
+        // Use only the selected runtime's library directory, without loader env vars.
+        const libraryPath = join(dirname(dirname(runtimeOverride.executableRealPath)), "lib");
+        if (process.platform === "darwin" && existsSync(libraryPath)) {
+          symlinkSync(realpathSync(libraryPath), join(root, "lib"), "dir");
+        }
+      }
       if (pinExecutable && typeof runtimeOverride === "object") windowsExecutable = pinWindowsExecutable(runtimeOverride);
       const { stdout } = await execFileAsync(executablePath, [
         "-I", "-S", "-B", "-c", script, stationPath, environmentRoot,

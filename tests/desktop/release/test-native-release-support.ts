@@ -517,7 +517,10 @@ describe("native Code OSS release support", () => {
   });
 
   it("records live platform IPC endpoints as non-persistent nodes without treating them as corpus bytes", async () => {
-    const home = mkdtempSync(join(tmpdir(), "qdevbot-corpus-socket-test-"));
+    // AF_UNIX addresses must fit even when the suite's isolated TMPDIR is deep.
+    const home = mkdtempSync(process.platform === "win32"
+      ? join(tmpdir(), "qdevbot-corpus-socket-test-")
+      : "/tmp/qdb-corpus-");
     const socketPath = process.platform === "win32"
       ? `\\\\.\\pipe\\qdevbot-corpus-${randomUUID()}`
       : join(home, "runtime.sock");
