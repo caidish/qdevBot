@@ -315,7 +315,7 @@ describe("Desktop supervisor socket server", () => {
     }
   });
 
-  it.skipIf(process.platform !== "win32")(
+  if (process.platform === "win32") it(
     "refuses an unauthenticated Windows pipe peer before any handler, including shutdown, and never broadcasts to it",
     async () => {
       const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-unauth-"));
@@ -481,7 +481,7 @@ describe("Desktop supervisor socket server", () => {
     else expect(existsSync(supervisor.socketPath)).toBe(false);
   });
 
-  it.skipIf(process.platform !== "win32")(
+  if (process.platform === "win32") it(
     "refuses a Windows pipe peer that presents well-formed evidence without the private key",
     async () => {
       const runtimeDirectory = mkdtempSync(join(tmpdir(), "qdevbot-supervisor-wrong-key-"));

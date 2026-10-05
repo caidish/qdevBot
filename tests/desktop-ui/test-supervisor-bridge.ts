@@ -361,7 +361,12 @@ describe("Desktop persistent supervisor bridge", () => {
       return;
     }
 
-    await expect(bridge.start()).rejects.toThrow(/must be a Unix socket/i);
+    writeFileSync(bridge.socketPath, "not a socket", { mode: 0o600 });
+    try {
+      await expect(bridge.start()).rejects.toThrow(/must be a Unix socket/i);
+    } finally {
+      rmSync(bridge.socketPath, { force: true });
+    }
   });
 
   it("spawns the real CLI daemon once and leaves it alive for a new window to reattach", async () => {

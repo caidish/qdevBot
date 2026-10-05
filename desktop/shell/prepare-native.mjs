@@ -491,6 +491,11 @@ function rebuildWithPinnedNpm(tree, packages) {
       cwd: tree,
       env: {
         ...npmEnvironment,
+        // Kerberos 2.1.1's RTLD path names Linux libraries even on macOS.
+        // Link the system Kerberos framework on macOS instead.
+        ...(process.platform === "darwin" && name === "kerberos"
+          ? { GYP_DEFINES: [process.env.GYP_DEFINES, "kerberos_use_rtld=false"].filter(Boolean).join(" ") }
+          : {}),
         // The fmt revision bundled by Code OSS 1.96.2 triggers an Apple Clang 21
         // consteval regression. Runtime formatting remains intact when this old
         // optional compile-time check is disabled.

@@ -43,6 +43,7 @@ const EXPECTED_PATCHES = [
   "0023-qdevbot-terminal-mode-safety-pointer.patch",
   "0024-qdevbot-inactive-safety-controls.patch",
   "0025-qdevbot-advanced-terminal-feedback.patch",
+  "0026-qdevbot-macos-drag-and-safety-hints.patch",
 ] as const;
 
 const AUDITED_PRE_0005 = {
@@ -445,7 +446,11 @@ function seedPreparedRestoreAndArgvCorpus(home: string): void {
 export const test = base.extend<Fixtures, WorkerFixtures>({
   preparedTree: [async ({}, use) => use(realPreparedTree()), { scope: "worker" }],
   codeossHome: [async ({}, use) => {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), "qdevbot-codeoss-fixture-")));
+    // Code OSS also keeps a singleton AF_UNIX socket under its user data root.
+    // A deep isolated TMPDIR truncates that address and breaks worker restarts.
+    const home = realpathSync(mkdtempSync(process.platform === "darwin"
+      ? "/tmp/qdb-codeoss-"
+      : join(tmpdir(), "qdevbot-codeoss-fixture-")));
     mkdirSync(join(home, "tmp"), { mode: 0o700 });
     // Windows Shell resolves the Desktop known folder from USERPROFILE. Keep
     // that isolated target valid so jump-list refresh cannot open a modal.
@@ -494,9 +499,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       try {
         await app.firstWindow();
       } catch (error) {
-        let diagnostics: unknown;
+        let startupState: unknown;
         try {
-          diagnostics = await app.evaluate(({ app, BrowserWindow, webContents }) => ({
+          startupState = await app.evaluate(({ app, BrowserWindow, webContents }) => ({
             appPath: app.getAppPath(),
             ready: app.isReady(),
             windows: BrowserWindow.getAllWindows().map((window) => ({
@@ -508,9 +513,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
             argv: process.argv,
           }));
         } catch (diagnosticError) {
-          diagnostics = { unavailable: String(diagnosticError) };
+          startupState = { unavailable: String(diagnosticError) };
         }
-        throw new Error(`Prepared Code OSS created no Playwright window: ${JSON.stringify(diagnostics)}; startup=${String(error)}`, { cause: error });
+        throw new Error(`Prepared Code OSS created no Playwright window: ${JSON.stringify(startupState)}; startup=${String(error)}; logs=${JSON.stringify(diagnostics.slice(-20))}`, { cause: error });
       }
       expect(await app.evaluate(() => process.versions.electron)).toBe("32.2.6");
       await use(app);

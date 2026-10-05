@@ -853,7 +853,9 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     this.assertRuntime(runtime);
     const assets = this.attestAssets(runtime);
     const runHome = this.createRunHome("qdevbot-driver-self-test-");
-    const canaryRoot = this.createRunHome("qdevbot-driver-canary-");
+    // Python rejects AF_UNIX paths above macOS's 103-byte limit before Seatbelt
+    // can deny the connect, so the negative oracle needs a short private root.
+    const canaryRoot = this.createRunHome("qdb-driver-canary-", this.platform === "darwin" ? "/tmp" : tmpdir());
     let tcpConnections = 0;
     const tcpServer = createServer((socket) => {
       tcpConnections += 1;
@@ -1077,8 +1079,8 @@ export class DesktopMacOSDriverProbeSandbox implements DesktopDriverProbeSandbox
     ) throw new DesktopDriverProbeSandboxError("driver-integrity-failed");
   }
 
-  private createRunHome(prefix: string): string {
-    const path = mkdtempSync(join(tmpdir(), prefix));
+  private createRunHome(prefix: string, parent = tmpdir()): string {
+    const path = mkdtempSync(join(parent, prefix));
     applyPrivateMode(path, 0o700);
     return realpathSync(path);
   }

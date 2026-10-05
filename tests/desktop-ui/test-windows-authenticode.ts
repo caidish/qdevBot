@@ -288,7 +288,7 @@ describe("Windows Authenticode release signing", () => {
     expect(() => buildWindowsInstaller({ platform: "win32", arch: "arm64" })).toThrow(/supports x64 only/i);
   });
 
-  it.runIf(process.platform === "win32")("compiles the native installer with the in-box x64 C# toolchain", () => {
+  if (process.platform === "win32") it("compiles the native installer with the in-box x64 C# toolchain", () => {
     const item = installerFixture();
     const manifestPath = join(item.root, "INSTALLER-MANIFEST.json");
     const executable = join(item.root, "QDevBot Desktop Installer.exe");
@@ -313,7 +313,7 @@ describe("Windows Authenticode release signing", () => {
     expect(existsSync(executable)).toBe(true);
   });
 
-  it.runIf(process.platform === "win32")("attests the real Windows certificate store and SDK SignTool", () => {
+  if (process.platform === "win32") it("attests the real Windows certificate store and SDK SignTool", () => {
     expect(attestWindowsAuthenticodeHost()).toMatchObject({
       schemaVersion: 1,
       status: "available",

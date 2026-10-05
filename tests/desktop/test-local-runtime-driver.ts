@@ -1748,6 +1748,7 @@ async function exchangeFrozenFileAfterValidatedRead(
     });
   });
   return {
+    supported: true,
     finish: async (allowEarlyRejection: boolean): Promise<boolean> => {
       if (!allowEarlyRejection) {
         await new Promise<void>((resolve) => {

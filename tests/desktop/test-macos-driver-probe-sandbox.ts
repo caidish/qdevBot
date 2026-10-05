@@ -12,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { DesktopRuntimeFingerprint } from "../../src/desktop/contract.js";
@@ -27,6 +27,7 @@ import {
   type DesktopDriverProbeInput,
 } from "../../src/desktop/macos-driver-probe-sandbox.js";
 import { DesktopRuntimeEnvironmentService } from "../../src/desktop/runtime-environment-service.js";
+import { suiteEnvironment, suitePython } from "./suite-python.js";
 import {
   SIMULATED_STATION_DRIVER_SOURCE,
 } from "../../src/desktop/simulated-station-provider.js";
@@ -41,11 +42,12 @@ afterEach(() => {
 
 beforeAll(() => {
   if (!isMacOS) return;
-  const pythonPath = join(homedir(), "anaconda3", "envs", "instrMCPdev", "bin", "python");
+  const pythonPath = suitePython();
   expect(existsSync(pythonPath)).toBe(true);
   const configDirectory = tempRoot("qdevbot-driver-probe-runtime-");
   const service = new DesktopRuntimeEnvironmentService({ configDirectory });
-  service.select("conda", dirname(dirname(pythonPath)));
+  const selected = suiteEnvironment();
+  service.select(selected.kind, selected.path);
   const { createdAt: _createdAt, ...fingerprint } = service.fingerprint();
   expect(fingerprint.packages.qcodes).toBe("0.56.0");
   runtime = fingerprint;
@@ -193,8 +195,9 @@ describe.skipIf(!isMacOS).sequential("DesktopMacOSDriverProbeSandbox", () => {
   }, 60_000);
 
   it("lets a real driver import only after forbidden file, credential, FD, process, socket, and device attempts are denied", async () => {
-    const projectEnv = join(process.cwd(), ".env");
-    expect(existsSync(projectEnv)).toBe(true);
+    const projectEnv = join(tempRoot("qdevbot-probe-credentials-"), ".env");
+    writeFileSync(projectEnv, "OPENAI_API_KEY=qdevbot-test-credential-canary\n", { mode: 0o600 });
+    expect(readFileSync(projectEnv, "utf8")).toContain("qdevbot-test-credential-canary");
     const source = [
       "import errno, os, socket, subprocess",
       "from qcodes.instrument import Instrument",
@@ -356,7 +359,7 @@ describe.skipIf(!isMacOS).sequential("DesktopMacOSDriverProbeSandbox", () => {
     mkdirSync(dirname(venvPython), { recursive: true });
     mkdirSync(sitePackages, { recursive: true });
     writeFileSync(join(root, "bin", "python"), launcher, { encoding: "utf8", mode: 0o755 });
-    writeFileSync(join(root, "venv", "pyvenv.cfg"), `version = ${pythonVersion}\n`, "utf8");
+    writeFileSync(join(root, "venv", "pyvenv.cfg"), `home = ${join(root, "python")}\nversion = ${pythonVersion}\nrelocatable = true\n`, "utf8");
     copyFileSync(runtime.python.executableRealPath, basePython);
     symlinkSync(`../../python/bin/${pythonName}`, venvPython);
     const managedRuntime = {
