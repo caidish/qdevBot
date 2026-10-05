@@ -433,6 +433,40 @@ function isPriorityBridgeFailure(record: BridgeRecord): boolean {
   );
 }
 
+test("WB-MAC-CHROME-FIX-01 exposes a drag region without making safety buttons draggable", async ({ codeossWindow }) => {
+  const chrome = codeossWindow.locator("[data-qdevbot-safety-chrome]");
+  await expect(chrome).toBeVisible();
+  if (process.platform === "darwin") {
+    await expect(chrome).toHaveCSS("-webkit-app-region", "drag");
+    await expect(chrome).toHaveCSS("padding-left", "84px");
+    await expect(chrome).not.toHaveAttribute("data-qdevbot-window-controls", "overlay");
+    for (const selector of ["[data-qdevbot-advanced-terminal]", NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.estop]) {
+      await expect(codeossWindow.locator(selector)).toHaveCSS("-webkit-app-region", "no-drag");
+    }
+  } else {
+    await expect(chrome).not.toHaveAttribute("data-qdevbot-macos-titlebar", "true");
+  }
+});
+
+test("WB-SAFETY-HINT-FIX-01 visibly explains disabled safety actions on hover", async ({ codeossWindow }) => {
+  await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveAttribute("data-qdevbot-safety-state", "idle", { timeout: 90_000 });
+  for (const selector of [NATIVE_SAFETY_SELECTORS.stop, NATIVE_SAFETY_SELECTORS.estop]) {
+    const button = codeossWindow.locator(selector);
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveCSS("cursor", "not-allowed");
+    await button.hover({ force: true });
+    const hint = codeossWindow.getByRole("tooltip");
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText("No Experiment holds control");
+    await expect(hint).toHaveCSS("pointer-events", "none");
+    await expect(button).toBeDisabled();
+    // Keep this hover transition in the native Workbench document. A raw
+    // main-frame mouse coordinate over the separate Webview is not its input.
+    await codeossWindow.locator("[data-qdevbot-advanced-terminal]").hover();
+    await expect(hint).not.toBeVisible();
+  }
+});
+
 test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
   test("WB-FIX-PREP-01 launches the compiled 2.6GB pinned tree on actual Electron 32.2.6", async ({ codeossApp, codeossWindow, preparedTree }) => {
     expect(await codeossApp.evaluate(() => process.versions.electron)).toBe("32.2.6");
@@ -840,7 +874,8 @@ test.describe.serial("real prepared Code OSS 1.96.2 behavioral fixture", () => {
       await expect(codeossWindow.locator(PRIMARY_ROOT_SELECTOR).locator(PRIMARY_FRAME_SELECTOR)).toHaveCount(0);
       const selector = action === "stop" ? NATIVE_SAFETY_SELECTORS.stop : NATIVE_SAFETY_SELECTORS.estop;
       const dialogSelector = action === "stop" ? NATIVE_SAFETY_SELECTORS.stopDialog : NATIVE_SAFETY_SELECTORS.estopDialog;
-      await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.state)).toHaveAttribute("data-qdevbot-safety-state", "control");
+      await expect(codeossWindow.locator(NATIVE_SAFETY_SELECTORS.state), `native safety state after withholding mount for ${action}`)
+        .toHaveAttribute("data-qdevbot-safety-state", "control");
       await expect(codeossWindow.locator(selector)).toBeEnabled();
       await codeossWindow.locator(selector).click();
       await codeossWindow.locator(dialogSelector).getByRole("button", { name: action === "stop" ? /Stop and run safety finalization/i : /Emergency Stop now/i }).click();

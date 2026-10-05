@@ -597,6 +597,22 @@ describe("primary Workbench executable source architecture", () => {
     expect(safetyClient).toContain("requestAnimationFrame(focusAnnouncement)");
   });
 
+  it("WB-MACCTRL-SRC-01 restores Mac title-bar dragging while keeping safety buttons interactive", () => {
+    const host = sourceFile(hostPath);
+    const mark = calls(host, "setAttribute").find((call) => (
+      ts.isStringLiteral(call.arguments[0]) && call.arguments[0].text === "data-qdevbot-macos-titlebar"
+    ));
+    expect(mark).toBeDefined();
+    let guard: ts.Node | undefined = mark?.parent;
+    while (guard && !ts.isIfStatement(guard)) guard = guard.parent;
+    expect(guard && ts.isIfStatement(guard) ? guard.expression.getText(host) : undefined).toBe("isMacintosh");
+    const rules = styleRules(host, "terminalStyle");
+    const bar = "[data-qdevbot-safety-chrome][data-qdevbot-macos-titlebar]";
+    expect(rules.get(bar)?.get("-webkit-app-region")).toBe("drag");
+    expect([...rules].some(([selector, declarations]) => selector.startsWith(`${bar} `)
+      && selector.includes("button") && declarations.get("-webkit-app-region") === "no-drag")).toBe(true);
+  });
+
   it("WB-WINCTRL-SRC-01 keeps the native window controls clear and makes the bar the drag region on Windows", () => {
     const host = sourceFile(hostPath);
     const marks = calls(host, "setAttribute").filter((call) => (
