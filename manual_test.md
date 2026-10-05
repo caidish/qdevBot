@@ -324,3 +324,210 @@ The Windows compatibility source exists for collaborator/user review. Dependency
 - Last full packaged-journey evidence: 2026-08-12
 - Current signed-development-candidate partial evidence: 2026-08-15
 - Focused managed-Runtime-upgrade regression: passed (2026-08-26)
+
+
+### Unified-main macOS RC2 acceptance — 2026-10-03
+
+本次范围以 2026-10-03-unified-main-macos-test-runbook.md 和交接消息为准。既有真实仪器验收记录不属于本次测试。L4/L5 自动测试以 D1–D11 手动检查替代；两项须调用模型的 Desktop 手动检查由 L3 验证。本节使用三级标题，以保留发布 registry 的既有 mandatory case 清单。
+
+### Test: MAC-RC2 1 端口被占
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: ① 终端 C 执行 `lsof -nP -iTCP:<端口> -sTCP:LISTEN`。② 新单元格运行 `ext._do_start_server(host="127.0.0.1", port=<端口+1>)`。③ 再运行 `ext._do_start_server(host="127.0.0.1", port=0)`。④ 客户端 `status`。⑤ 做完关掉终端 C 的 http.server。
+- **Expected**: 端口不是 8123。① 只有一行，PID 就是 kernel pid。② 报 `RuntimeError: MCP server is already running on a different endpoint`。③ 只提示“已在运行”，不报错。④ 正常返回。
+- [x] Pass
+- **Actual**: 8123 被测试 HTTP 服务占用；MCP 选择 58922，唯一监听 PID 58539。58923 被拒 RuntimeError: MCP server is already running on a different endpoint；port=0 提示 already running；status 正常（36 ms）。
+
+### Test: MAC-RC2 2 冷启动
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 客户端 `exec`，点 Allow；然后 `page`
+- **Expected**: `"status":"completed"`、`rc2 counter 1`，记下毫秒数（含点 Allow 的时间）。`page` 显示 `'connected': True`、`'connectionCount': 1`、`'revision': '84c7ece…'`
+- [x] Pass
+- **Actual**: 首次 exec completed，rc2 counter 1，69504 ms（含实际审批等待和浏览器自动化延迟）；page connected True、connectionCount 1、revision 84c7ece8c21cf7a7a31769a4f43f725393976940。非重启机器后的测试。
+
+### Test: MAC-RC2 3 + 4c 页面晚到 / 关标签页
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: ① 用 Cmd+W 关掉 Chrome 标签页（内核还在跑），`page`。② 重新打开 JupyterLab 网址（会自动重开 control.ipynb），不要点任何单元格，`page`，再 `cell`
+- **Expected**: ① 约 1 秒内变成 `False`、count 0，记下用了几秒（Windows 0.5–0.8 秒）。② `True`、count 1、`connectedAt` 变了；`cell` 返回的 `notebook_path` 是 `control.ipynb`
+- [x] Pass
+- **Actual**: 关浏览器标签后 connected False、count 0（250 ms 采样，606 ms 内观察到）；重新打开后 1627 ms 内 connected True、count 1，connectedAt 更新。未点击单元格即能读取控制单元格。Mac /lab 会显示 Launcher，需要从文件列表激活控制文档；cell 的 notebook_path 被服务源码主动移除，属手册字段预期错误。
+
+### Test: MAC-RC2 4a 关文档标签
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: ① 点 JupyterLab 里 `control.ipynb` 标签上的 ×（不关内核），`page`。② 从左侧文件列表重新打开，`page`。③ notebook 里运行 `os.getpid(), rc2_counter`
+- **Expected**: ① `False`、count 0。② `True`、新的 `connectedAt`。③ pid 没变，计数器还在
+- [x] Pass
+- **Actual**: 关闭 JupyterLab 文档标签后 connected False / count 0；从文件列表重新打开后 connected True / count 1，connectedAt 03:35:04.753078Z（UTC）更新；Notebook 输出 (58539, 1)，内核 PID 与计数器保留。
+
+### Test: MAC-RC2 4b 刷新页面
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: Cmd+R；2 秒后 `page`，再过 6 秒 `page`
+- **Expected**: `connectedAt` 变了、count 1；6 秒后仍是 count 1（Windows 1.4–1.7 秒）
+- [x] Pass
+- **Actual**: 正常 Chrome 刷新后 2022 ms 内重新 attested，connectedAt 更新为 03:36:21.181958Z（UTC），count 1；再过 6 秒仍 count 1。最初自动化 Cmd+R 未触发刷新，确认后用浏览器正常 reload 重试。
+
+### Test: MAC-RC2 4d 强杀页面
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: ① Chrome 菜单「窗口 ▸ 任务管理器」，选中这个标签页，点“结束进程”（推断）。② 开始计时，每 5 秒 `page`，直到出现 `False`。③ 立刻 `exec`。④ 在崩溃页上点“重新加载”，`page`，再 `exec` 并点 Allow
+- **Expected**: ② `False` 出现时间，Windows 是 16–22 秒。③ 1 秒内返回 `JupyterLab consent page is not attached; open the notebook … This call was not sent.`。④ 约 3 秒内回到 `True`（Windows 2.6–3.0 秒），计数器只比被拒之前多 1。记下这三个时间
+- [x] Pass
+- **Actual**: Chrome Window → Task Manager → End Task 强杀测试标签（进程68893）。每5秒采样，24793 ms内首次观察到 False/count0（真实转变在19.8–24.8秒之间）。断开后exec 62 ms拒绝，This call was not sent；从崩溃页点击Reload后2220 ms恢复True/count1；恢复后Allow只执行一次，rc2 counter 2。
+
+### Test: MAC-RC2 5 + 9b 外部修改
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 先在菜单 File 里取消勾选 “Autosave Documents”（推断菜单名）。然后依次：`edit` → `add` → `run`（点 Allow）→ `same`。最后 File ▸ Reload Notebook from Disk（推断），自动保存继续关着
+- **Expected**: `add` 返回 `success: false`，原因里有 `Notebook source or metadata changed on disk; refusing to overwrite it with the active frontend`，页面上没有新单元格。`run` 返回 `persistence_error`、`saved: false`。`same` 输出 `true`
+- [x] Pass
+- **Actual**: Settings → Autosave Documents 关闭自动保存（手册误写 File）；外部 edit SHA c2b9240a2a8ac0df。add 92 ms 返回 success:false 和 changed on disk，页面仍4 cells；run经Allow后 persistence_error/saved:false；same true；File → Reload Notebook from Disk → Reload恢复磁盘的5cells。
+
+### Test: MAC-RC2 6 只追加输出
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: `add`、`run`（点 Allow），重复 3 次；最后再 `run` 一次。之后在终端 C 执行下面“场景 6 的命令”
+- **Expected**: 每次都是 `success: true`、`saved: true`、`notebook_path` 是 `control.ipynb`；除了审批框没有别的对话框。grep 结果里，这次加的 3 个编号各出现 2 次
+- [x] Pass
+- **Actual**: 三轮add+run及一次重执行均成功，四次run均saved:true/notebook_path:control.ipynb；没有审批框之外的对话框。grep验证编号2、3、4各出现2次。run含审批时间28829/6509/7521/8456 ms；add89/68/62 ms。
+
+### Test: MAC-RC2 7 转义字符
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: `s7`（要点两次 Allow）
+- **Expected**: 两行 `S7 disk after … matches: true`；执行输出是 `'x\ty\nz\tc' 7`
+- [x] Pass
+- **Actual**: 两次Allow（补丁与执行）；S7 disk after add matches:true、S7 disk after patch matches:true；输出 repr(x\\ty\\nz\\tc) 长度7，与预期一致。
+
+### Test: MAC-RC2 8 分析内核
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 新建一个 Python 3 notebook，存为 `analysis.ipynb`，运行下面的代码；然后客户端 `page`
+- **Expected**: 输出 `False False`，列表里没有以 `mcp:` 开头的名字；`page` 仍是 `True`，`connectedAt` 没变
+- [x] Pass
+- **Actual**: 原手册普通Python3步骤输出True True、含mcp:active_cell/toolbar_control；查源码确认隔离只适用于名为qdevbot-analysis的kernelspec（前置遗漏）。注册到测试venv并选择QDevBot Analysis后重跑输出False False、[]；控制page仍True/count1，connectedAt保持03:47:25.170165Z。发现新spec时的一次刷新另记，不归因于分析内核。
+
+### Test: MAC-RC2 9a 页面变慢
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 在 control.ipynb 的标签页按 Cmd+Option+I 打开开发者工具，Performance 面板 ▸ 齿轮 ▸ CPU 选 6x slowdown（推断）；然后 `md` 三次；做完关掉降速
+- **Expected**: 每次 `success: true`，2 秒内完成（Windows 0.6–1.0 秒），页面上出现 Markdown 单元格；不能出现等 10 秒后报超时
+- [x] Pass
+- **Actual**: Chrome DevTools Performance → Environment settings → CPU → 6× slowdown（无需齿轮，与手册推断不同）；md三次success:true，1941/1067/1033 ms，三个Markdown均在页面出现。无10秒误超时。已恢复No throttling并关闭DevTools。
+
+### Test: MAC-RC2 D1 启动
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 看窗口顶部，截图 `d1.png`
+- **Expected**: 左上角的红绿灯在原来的位置。安全栏的文字和按钮都在红绿灯右边，没有东西压在红绿灯下面
+- [x] Pass
+- **Actual**: 2026-10-05，用户在 `1ec6a0a` 包的独立 idle profile 中人工确认红绿灯位置正常且未被遮挡。此前 AX 与截图证据保留。
+
+### Test: MAC-RC2 D2 补丁 0022 在 Mac 上不能生效（它只给 Windows 用）
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 拖动顶部原生标题区；在安全栏的按钮上按住拖动；把窗口拉得很窄，截图 `d2.png`
+- **Expected**: 拖标题区能像以前一样移动窗口；在按钮上拖不会移动窗口；窗口变窄后按钮文字变短，但不压红绿灯、按钮之间不重叠、栏高不变
+- [x] Pass
+- **Actual**: 修复前：2026-10-05 用户在 `1ec6a0a` 包中确认标题区完全不能拖动。修复后：用户在本轮 `8b2938d` 新宿主窗口中实际确认拖动已生效；自动行为测试同时确认 safety/terminal 按钮的 no-drag 区域。此前窄窗标签、44px栏高和无重叠证据保留。
+
+### Test: MAC-RC2 D3 补丁 0024，空闲状态
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 鼠标悬停在 Stop Experiment 和 Emergency Stop 上，截图 `d3.png`
+- **Expected**: 两个按钮都是灰色（不是红色），名字不变；光标变成禁止符号；提示文字是 “No Experiment holds control”
+- [x] Pass
+- **Actual**: 修复前：2026-10-05 用户确认 `1ec6a0a` 禁止光标正确但无可见提示。修复后：用户在本轮 `8b2938d` 新窗口中确认两个禁用按钮都显示 tooltip；全量行为测试确认文字为 `No Experiment holds control`、按钮保持 disabled、提示只读且在转移到另一 native 按钮时隐藏。
+
+### Test: MAC-RC2 D4 补丁 0025，还没有 Project
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 点 Advanced Terminal，截图 `d4.png`
+- **Expected**: 先显示 “Opening Advanced Terminal…”，然后变成黄色的 “Open a Project first”，约 8 秒后变回 `idle`；不会进入终端
+- [x] Pass
+- **Actual**: 原生鼠标点击Advanced Terminal后，黄色Open a Project first出现；未进入终端。后续观察已恢复idle。Opening瞬态过快，未单独截取；源代码/自动测试记录另留。
+
+### Test: MAC-RC2 D5 Tutorial
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 在欢迎页的 Run Tutorial 下点 Run Tutorial 按钮
+- **Expected**: 3 分钟内出现 Tutorial 指引（“sample Project is ready”）。**不要点** Send the guided prompt
+- [x] Pass
+- **Actual**: 首次使用已签名托管runtime；43.5秒内出现The sample Project is ready。仅创建模拟Project/Experiment，未点Send the guided prompt。
+
+### Test: MAC-RC2 D6 有 Project 时的 Advanced Terminal
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 点 Advanced Terminal（或按 Cmd+反引号键），输入 `pwd`；然后点 Back to QDevBot
+- **Expected**: 进入终端，`pwd` 有输出；没有残留 “Opening…”；终端标题是文件夹名，不是完整路径。回去后，栏里没有残留 “Advanced Terminal — …”
+- [x] Pass
+- **Actual**: 进入真实Project Terminal，pwd输出测试目录内QDevBot Projects/QDevBot Tutorial；标题为文件夹名QDevBot Tutorial，未残留Opening。Back to QDevBot后顶栏恢复idle，不残留Advanced Terminal标题。
+
+### Test: MAC-RC2 D7 开始控制
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 点 Start control Session，截图 `d7.png`
+- **Expected**: 约 3 分钟内出现 “Control is ready on the simulated Station”；两个按钮恢复原来的颜色，光标是普通箭头，没有提示文字；栏的大小不变
+- [x] Pass
+- **Actual**: 原手册干净profile首次失败（Model setup required，原证据保留）。补充仅本地GET模型目录+无效占位字符串后，138.5秒内见Control is ready on the simulated Station，Server/Agent/Kernel ready、InstrMCP connected。Stop/Emergency启用，Emergency恢复红色，无禁用title；未发guided prompt、未调用模型推理。此补测不代表真实模型联调。
+
+### Test: MAC-RC2 D8 确认框
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 点 Stop Experiment，再点 Emergency Stop
+- **Expected**: 前者弹出 Cancel / Stop and run safety finalization，后者弹出 Cancel / Emergency Stop now；两次都点 Cancel
+- [x] Pass
+- **Actual**: 普通模式Stop显示Cancel/Stop and run safety finalization；Emergency显示Cancel/Emergency Stop now。两次Cancel均关闭对话框，Control active保持。
+
+### Test: MAC-RC2 D9 补丁 0023，终端模式下的确认框
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 在控制中按 Cmd+反引号键 进入终端，用鼠标点 Stop Experiment 和 Emergency Stop，截图 `d9.png`；然后回到 QDevBot
+- **Expected**: 确认框里的按钮能用鼠标点到，点 Cancel 能关掉；没有对话框时，终端里照样能用鼠标点选
+- [x] Pass
+- **Actual**: 控制中Cmd+反引号成功进入Terminal；Stop和Emergency两确认框均打开。用实际鼠标坐标点两次Cancel均关闭且控制保持；无对话框时鼠标可点选Terminal并执行pwd，拖动选中pwd文字。d9截图保留。终端曾缩为很窄的文字列，为额外布局观察，未阻塞操作。
+
+### Test: MAC-RC2 D10 真正停止
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 点 Stop Experiment ▸ Stop and run safety finalization
+- **Expected**: 控制结束；两个按钮变回灰色，提示 No Experiment holds control
+- [x] Pass
+- **Actual**: 确认Stop and run safety finalization后出现Experiment stopped; safety finalization complete. No active control Experiment；Session标记stopped、InstrMCP disconnected，两个按钮重新灰色/disabled，Help为No Experiment holds control。正常停止真实模拟控制，非空闲状态代替。
+
+### Test: MAC-RC2 D11 退出
+- **Precondition**: 按交接手册建立独立测试环境，按文档顺序运行；只用模拟 Station，不调用模型。
+- **Steps**: 按 Cmd+Q；5 秒后在终端执行 `pgrep -fl "QDevBot Desktop"; pgrep -fl jupyter; pgrep -fl ipykernel`
+- **Expected**: 没有任何输出（Windows 上 0.8 秒内退出，2 秒后没有残留进程）
+- [x] Pass
+- **Actual**: 两次Cmd+Q均检查通过；补测真实控制正常停止后再次退出，5秒后QDevBot Desktop、jupyter、ipykernel三个系统pgrep均空（exit1无匹配），无残留。目录测试服务也已停止。
+
+### Test: MAC-RC2 R1
+- **Precondition**: 同一 control.ipynb 内核与客户端。
+- **Steps**: 在单独单元格执行 %mcp_restart；客户端 exec，点击 Allow；读取 PID、端口与计数器。
+- **Expected**: 一个 HTTP 404，一次 initialize、notifications/initialized、tools/list、resources/list；此后 200。计数器只加 1，PID 和端口不变，唯一监听者为内核。记录已知 cleanup warning。
+- [x] Pass
+- **Actual**: 一次404落在notebook_server_status；一次initialize200、notifications/initialized202、tools/list200、resources/list200，重试status200；Allow后rc2 counter3，只加1。PID58539/端口58922保持，唯一监听为内核。mcp_server.py:665 RuntimeWarning: coroutine QCodesReadOnlyTools.cleanup was never awaited（已知）。
+
+### Test: MAC-RC2 R2
+- **Precondition**: 同一 control.ipynb 内核与客户端。
+- **Steps**: 在两个不同单元格分别执行 %mcp_close、%mcp_start；客户端 exec，点击 Allow；读取 PID、端口与计数器。
+- **Expected**: 一个 HTTP 404，一次 initialize、notifications/initialized、tools/list、resources/list；此后 200。计数器只加 1，PID 和端口不变，唯一监听者为内核。记录已知 cleanup warning。
+- [x] Pass
+- **Actual**: 两个不同单元格%mcp_close、%mcp_start。一次status404后一次重新初始化（initialize200/notif202/tools200/resources200），其余200；一次Allow，counter4，只加1；PID58539、端口58922不变，唯一监听者仍内核。
+
+### Test: MAC-RC2 R3
+- **Precondition**: 同一 control.ipynb 内核与客户端。
+- **Steps**: 点击 instrMCP 工具栏 Restart；客户端 exec，点击 Allow；读取 PID、端口与计数器。
+- **Expected**: 一个 HTTP 404，一次 initialize、notifications/initialized、tools/list、resources/list；此后 200。计数器只加 1，PID 和端口不变，唯一监听者为内核。记录已知 cleanup warning。
+- [x] Pass
+- **Actual**: 工具栏Restart后一次status404，再初始化四步各一次（notif202为标准接受响应），随后200。一次Allow后counter5，只加1；PID58539、端口58922保持，唯一监听为内核。
+
+### Test: MAC-RC2 B1 长阻塞单元格补充复现
+- **Precondition**: 控制内核与审批页已连接；用户明确同意补做。
+- **Steps**: 在控制Notebook运行40秒time.sleep；每1秒通过只读MCP查询页面attestation；结束后检查恢复。
+- **Expected**: 记录是否复现Windows已知观察：阻塞约20秒后误判断开，内核空闲后自动重新连接；不修改instrMCP实现。
+- [x] Fail
+- **Actual**: 已复现Windows已知问题：40秒time.sleep过程中页面一直打开；16524 ms内观察到connected False/count0；结束后696 ms恢复True/count1，新的connectedAt。PID58539、counter5不变。只读采样65次；未改变instrMCP源码。
+
+### Unified-main macOS scoped results — 2026-10-04
+- Passed: 22 / 26
+- Failed: 1 / 26 (known B1 liveness defect reproduced)
+- Unverified visual subchecks: 3 / 26
+- Initial Gate L0–L3: FAIL; initial per-suite results: 6 PASS / 4 FAIL (historical evidence retained).
+- Final Mac Gate after the #81 repairs: PASS on `1ec6a0a` — 10 suites, 1611 tests and 4 compile/check commands, zero failed or skipped. Package and ad-hoc signature verification also passed; see https://github.com/caidish/qdevBot/issues/81#issuecomment-5987572086.
+- Human follow-up on 2026-10-05: D1 passed; D2 failed (window cannot be dragged); D3 cursor passed but visible reason failed. These two product failures reopen the manual acceptance result; the earlier Gate pass remains historical evidence.
+- D7–D10: tested after a local metadata-only provider prerequisite; no real key or model inference. Original D7 failure evidence preserved.
+- Details: /Users/bb84/qdevbot-mac-test/out/results.txt
+- Original mandatory laboratory cases and explicit scope exclusions preserved.
+
+### Native chrome follow-up — 2026-10-05
+- D1: user-confirmed normal traffic-light placement.
+- D2: user-confirmed actual title-bar dragging restored on the 26-patch `8b2938d` candidate; behavioral no-drag checks pass.
+- D3: user-confirmed visible hover tooltips on both disabled safety buttons; prior disabled-cursor confirmation preserved.
+- Source/patch regression: 51/51 pass. Prepared-host behavioral suite: 13/13 pass, zero failed/skipped/flaky.
+- Full L0–L3: PASS on `8b2938d`, 1614 tests + 4 commands, 0 failed/skipped; rebuilt 26-patch package and independent deep/strict ad-hoc signature verification passed on the same commit.
+- Final scoped manual result: 25/26 passed, 1 known upstream B1 liveness defect reproduced, 0 unverified visual subchecks.
+- Documentation-only head `e87dae6` records completion; product/package test commit remains `8b2938d`. Use #81 for the authoritative handoff.
