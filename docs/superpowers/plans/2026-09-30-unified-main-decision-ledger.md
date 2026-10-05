@@ -131,3 +131,18 @@
 - M、T、V 类全部条目。`yaml` 是否精确锁定版本：采用 Windows 线的精确锁 `2.9.0`，因为发布门禁依赖精确 pin；`file-type` 取 `^21.3.4`。
 - `package-lock.json` 重新生成；补丁 0014 按补丁队列重新生成。
 - 10 处无标记隐患：全部修复，每处配一个能失败的检查（见主计划第 6 节）。
+
+## 2026-10-04 裁定与 Mac 验收入口
+
+| 事项 | 裁定 | 后续入口 |
+|---|---|---|
+| F1 自动保存 | 采用 A：保留项目级 JupyterLab 自动保存；检测控制 Notebook 外部改动后在 Desktop 明确提示；保留 300 秒同意上限 | qdevBot #82 |
+| 安全超时后的安全值计划 | 追加研究员专用的“重新执行安全值计划”按钮；仍须新的安全读回才能解锁；Agent 不得调用 | qdevBot #83 |
+| 修正版 Station 恢复 Tutorial | 追加“重新开始教程”按钮；不得恢复已退役的旧 Experiment | qdevBot #84 |
+| #73 工具子进程密钥 | 只做环境隔离：工具子进程不得继承 provider/API key 环境变量；本轮不做输出值打码 | qdevBot #73 comment |
+| #74 跨 provider 密钥回退 | 移除回退；所选 provider 没有自己的凭据就明确失败，不借用其他 provider 的 key | qdevBot #74 comment |
+| Windows 10 门禁主机 | Windows 10 算支持平台；不得拒绝整套门禁。通知检查需要 Win10 Action Center 适配或明确的单项兼容路径 | qdevBot #76 comment |
+| CLI 同意等待 | 单独向 instrMCP 提需求，超时与前端断开取消不阻塞 v2.5.0 | instrMCP #50 |
+| quarantine | 已删除 `.opencode/artifacts/quarantine-qdevbot-home-2026-10-02`（198 文件，815657 bytes） | 已完成 |
+
+Mac 验收直接在 qdevBot #81 回报，不再由项目经理手工复制消息。2026-10-03/04 的 Mac 结果暂不能作为合并通过：L2 contracts、L3 integration、native-driver-probe-macos、real-runtime 四个 suite 仍失败；codeoss-unit、codeoss-fixture、MCP、F1/F3 等已通过。Mac agent 应在 #81 继续回归，并保留原始失败证据。

@@ -400,6 +400,21 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - issue #73（工具子进程继承密钥）、#74（跨 provider 借用密钥）的修法；
 - 暂存的测试残留 `.opencode/artifacts/quarantine-qdevbot-home-2026-10-02` 是否删除，推荐删除。
 
+## 9f. 2026-10-04 裁定后状态
+
+项目经理已对 9e 的待裁定项作出决定：
+
+- F1 自动保存采用 A，记录在 qdevBot #82：保留项目级自动保存，外部改动时给 Desktop 提示，300 秒同意上限保留。
+- 安全阶段超时后追加研究员专用“重新执行安全值计划”按钮，记录在 #83；新的安全读回仍是解锁条件。
+- 修正版 Station 使旧 Tutorial 无法继续时追加“重新开始教程”，记录在 #84。
+- #73 只做工具子进程环境隔离，不做本轮输出值打码。
+- #74 移除跨 provider 密钥回退；所选 provider 没有自己的 key 就明确失败。
+- Windows 10 是门禁支持主机；通知检查不能把 Win10 整机拒绝，需补 Win10 Action Center 路径或明确单项兼容处理。决定已写入 #76。
+- CLI 同意等待无上限单独向 instrMCP 提需求，标记为不阻塞 v2.5.0，见 instrMCP #50。
+- quarantine 已删除。
+
+**Mac 验收**：Mac agent 的结果入口是 qdevBot #81。当前结果不能算合并通过：L2 contracts、L3 integration、native-driver-probe-macos、real-runtime 四个 suite 仍失败；codeoss-unit、codeoss-fixture、MCP、F1/F3 边界测试等已通过。Mac 侧继续在 #81 直接回复完整回归表；不需要项目经理转贴。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
