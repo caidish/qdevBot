@@ -319,8 +319,11 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
       prepareCopiedVenvPython(suitePython(), pythonForEnvironment(copyRoot, "venv"));
     }
     if (process.platform === "win32") {
-      // The Windows layout keeps the interpreter under Scripts, not bin.
-      expect(existsSync(join(copyRoot, "Scripts", "python.exe")) || existsSync(join(copyRoot, "venv", "Scripts", "python.exe"))).toBe(true);
+      // Where the interpreter sits inside the copied runtime depends on the
+      // selected environment's layout: a venv or managed runtime keeps it under
+      // Scripts, a Conda-style root keeps python.exe at the root. Ask the
+      // product's own helper instead of assuming one layout.
+      expect(existsSync(pythonForEnvironment(copyRoot, original.kind))).toBe(true);
     }
     const environment = new DesktopRuntimeEnvironmentService({ configDirectory: tempRoot("qdevbot-relocated-runtime-config-") });
     environment.select(original.kind, copyRoot);
