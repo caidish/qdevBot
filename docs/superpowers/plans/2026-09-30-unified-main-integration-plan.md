@@ -426,7 +426,14 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - conda 回归已修（2026-10-06）：Mac 侧先在 `45b147a` 上对照确认（15/0/0）、在 `dbcc14b` 抓到真实报错（"selected environment is not a verified Python prefix"），确认为 `ec3d81a` 引入。修复 `9a9045c` 从已核对指纹的程序字节里读出它真正加载的 libpython，只链接那一个文件，不再把整个 `lib/` 搬到临时目录；前缀检查和全部身份校验不变，Windows 路径不变。另有三个测试同步修正（`21ab616`、`3856ae7`、`ac1f2fb`，只修测试里的时序与计数，不放宽断言）。Mac：conda 下 station-draft 18/0/0、实机 runtime 260/0/0，完整 L0–L3 1623 项 0 失败 0 跳过（含 conda 与 venv 回归用例），安装包重建并签名校验通过。
 - 独立评审接受，无阻塞项；后续项（conda 回归用例在没设 `QDEVBOT_TEST_CONDA_PYTHON` 时会静默消失等）登记在 #85。
 - 整合分支快进到 `ac1f2fb`。Windows 正式 L3 在 `ac1f2fb` 全部通过：contracts 568、integration 661、驱动能力检查 2、驱动探测 44、codeoss-unit 19、实机 runtime 262、自定义安全提供方 1、硬件写入防护 5、codeoss-fixture 13/13；D 盘根无新增，无残留进程。证据：`.opencode/artifacts/branch-integration/gate-windows-ac1f2fb-L3-green`。Mac 侧工作到此结束。
-- 合入 main 前剩余：instrMCP 打 `v2.5.0` tag（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
+
+## 9h. instrMCP v2.5.0 发布与工作区合并（2026-10-06）
+
+- 工作区：项目经理把 qdevBot、instrMCP、qdevbench 放进 `D:\qdevSystems` 统一管理，由同一个会话负责三个仓库。门禁与 lane 脚本、32 个工作克隆的来源地址已从 `D:\qdevBot` 改到新路径。
+- instrMCP **v2.5.0 已发布**：tag 指向 `84c7ece`（两平台验收过的 RC2），GitHub Release 由 BB-84C 发布（项目经理选 A），PyPI 由发布流程自动上传成功（run 37419617674；以往每次自动上传都失败）。instrMCP #41、#46、#48 已关闭；两个 release 分支已删除（SHA 记在 #48 关闭评论里，可恢复）。新开后续 issue：#51（内核忙时页面被误判断开）、#52（客户端专用名字改中性名）、#53（构建时写入 package.revision）；#50 仍开着。CHANGELOG 补全走 PR instrMCP#54，等项目经理合并。
+- qdevBot **无需改锁**：两份锁按 40 位提交号钉 `84c7ece`，正是 tag 指向的提交（按提交号钉比按 tag 名更严格）。qdevBot #69、#81 已关闭。
+- qdevbench #22：分支 `chore/sidecar-instrmcp-v2.5.0` 把 sidecar 升到 `v2.5.0` 并去掉镜像里单独的 fastmcp/mcp 版本行；待 Docker Desktop 启动后从零重建镜像、跑通 QDB_11I1RKMGG 冒烟（deepseek-flash），再推送并开 PR 给项目经理合并。
+- 合入 main 前剩余：qdevbench #22 冒烟；然后问项目经理合入 main 与 CI 计费分钟（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
 
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
