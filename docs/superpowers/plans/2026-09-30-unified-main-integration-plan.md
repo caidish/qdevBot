@@ -433,7 +433,8 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - instrMCP **v2.5.0 已发布**：tag 指向 `84c7ece`（两平台验收过的 RC2），GitHub Release 由 BB-84C 发布（项目经理选 A），PyPI 由发布流程自动上传成功（run 37419617674；以往每次自动上传都失败）。instrMCP #41、#46、#48 已关闭；两个 release 分支已删除（SHA 记在 #48 关闭评论里，可恢复）。新开后续 issue：#51（内核忙时页面被误判断开）、#52（客户端专用名字改中性名）、#53（构建时写入 package.revision）；#50 仍开着。CHANGELOG 补全走 PR instrMCP#54，等项目经理合并。
 - qdevBot **无需改锁**：两份锁按 40 位提交号钉 `84c7ece`，正是 tag 指向的提交（按提交号钉比按 tag 名更严格）。qdevBot #69、#81 已关闭。
 - qdevbench #22：分支 `chore/sidecar-instrmcp-v2.5.0` 把 sidecar 升到 `v2.5.0` 并去掉镜像里单独的 fastmcp/mcp 版本行；待 Docker Desktop 启动后从零重建镜像、跑通 QDB_11I1RKMGG 冒烟（deepseek-flash），再推送并开 PR 给项目经理合并。
-- 合入 main 前剩余：qdevbench #22 冒烟；然后问项目经理合入 main 与 CI 计费分钟（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
+- qdevbench #22 冒烟已通过（2026-10-06，项目经理修好 Docker 并把存储移到 D 盘后）：`--no-cache` 全新构建 sidecar 成功（instrmcp 2.5.0 / fastmcp 4.0.11 / mcp 2.3.0，比 qdevBot 钉的 4.0.10/2.2.0 新，但在 instrMCP 声明范围内，且 mcp 2.3.0 仍接受协议 `2024-11-05`）；第一次冒烟发现 qdevbench 在 Windows 检出时把 `healthcheck.sh` 转成 CRLF（本机 Git `core.autocrlf=true`），健康检查永远不过、agent 不启动——在 qdevbench `.gitattributes` 加 `*.sh` 与 `docker/**` 用 LF 检出后重建，sidecar healthy，QDB_11I1RKMGG 端到端 reward=1（deepseek-flash，473 秒，2 个数据库 2 张图），途中 CLI 同意门禁 0 次拒绝、工具 0 报错、输出文件不含密钥。修复在 qdevbench PR #23（两个提交，`Closes #22`），等项目经理合并后 #22 自动关闭。qdevBot 自己的仓库已声明全部 LF 检出，不受影响。
+- 合入 main 前剩余：项目经理合并 qdevbench PR #23（以及不阻塞的 instrMCP PR #54）；然后问项目经理合入 main 与 CI 计费分钟（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
 
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
