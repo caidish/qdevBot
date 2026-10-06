@@ -608,9 +608,18 @@ async function run(): Promise<void> {
       content: activeCellCode,
     }), "active-cell creation", 15_000);
     const addedCell = page.locator(".jp-Notebook .jp-CodeCell").last();
-    await addedCell.waitFor({ state: "visible", timeout: 30_000 });
-    assert.match(await addedCell.textContent() ?? "", /active-cell-started|pathlib\.Path/);
-    await addedCell.click();
+    const fileChangedDialog = page.getByRole("dialog", { name: /^File Changed / });
+    // The MCP disk write can race the frontend's autosave. Load the written cell.
+    await page.addLocatorHandler(fileChangedDialog, async (dialog) => {
+      await dialog.getByRole("button", { name: "Revert", exact: true }).click();
+    });
+    try {
+      await addedCell.waitFor({ state: "visible", timeout: 30_000 });
+      await addedCell.filter({ hasText: "active-cell-started" }).click();
+      assert.match(await addedCell.textContent() ?? "", /active-cell-started/, "the selected cell must contain the actual active-cell writer");
+    } finally {
+      await page.removeLocatorHandler(fileChangedDialog);
+    }
     phase = "active-cell selection and consent";
     const activeExecution = toolClient.callUnfiltered("notebook_execute_active_cell", {}).then(
       (value) => ({ status: "fulfilled" as const, value }),
