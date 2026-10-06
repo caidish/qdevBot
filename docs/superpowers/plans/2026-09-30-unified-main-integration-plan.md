@@ -422,7 +422,8 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - 独立评审：接受。不阻塞的后续项登记在 #85（其中一项：0026 的悬停提示在 Windows 上也生效，禁用按钮会出现两个同样内容的提示；按整合阶段裁定不在本分支修）。
 - Windows 正式 L3 在 `2ba707f` 全部通过（含重建 26 个补丁的 Code OSS）：contracts 562、integration 661、驱动能力检查 2、驱动探测 44、codeoss-unit 19、实机 runtime 262、自定义安全提供方 1、硬件写入防护 5、codeoss-fixture 13/13（含两项新的 Mac 界面测试），D: 盘根无新增，无残留进程。证据：`.opencode/artifacts/branch-integration/gate-windows-2ba707f-L3-green`。
 - 在 #81 请 Mac 侧做一项可选检查：用 conda 的 Python 跑 station-draft 测试（#85 第 2 项，判断是否真有回归）。
-- 合入 main 前剩余：instrMCP 打 `v2.5.0` tag（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
+- conda 检查结果（#81 comment 6006425735）：用 conda-forge Python 3.12.11 跑 station-draft 测试 14 过 1 失败，"指定指纹 Python 校验"返回不可导入，判断为 `ec3d81a` 引入（临时目录旁链接整个 `lib/` 后 Python 把临时目录当成安装位置，conda 环境没有 `pyvenv.cfg`，前缀检查拒绝）。影响 Mac + conda 下修订 Station。**项目经理裁定（2026-10-05）：阻塞合并，修。** 修复由 Mac 侧在 #81 完成（先在 `45b147a` 上对照确认原因，再修，uv/conda/venv 都要通过，不放宽前缀检查，补 conda 回归测试，重跑 Mac 完整门禁和打包签名），之后编排者合并并重跑 Windows 门禁。
+- 合入 main 前剩余：conda 回归修复（上一条）；instrMCP 打 `v2.5.0` tag（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
 
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 

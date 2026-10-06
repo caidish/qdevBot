@@ -145,4 +145,6 @@
 | CLI 同意等待 | 单独向 instrMCP 提需求，超时与前端断开取消不阻塞 v2.5.0 | instrMCP #50 |
 | quarantine | 已删除 `.opencode/artifacts/quarantine-qdevbot-home-2026-10-02`（198 文件，815657 bytes） | 已完成 |
 
+2026-10-05 追加：Mac + conda 下"指定指纹 Python 的 Station 校验"失败（本轮 `ec3d81a` 引入的回归），项目经理裁定为阻塞合并、合并 main 前修复；修复在 qdevBot #81 由 Mac 侧完成，分析见 #85。
+
 Mac 验收直接在 qdevBot #81 回报，不再由项目经理手工复制消息。2026-10-03/04 的 Mac 结果暂不能作为合并通过：L2 contracts、L3 integration、native-driver-probe-macos、real-runtime 四个 suite 仍失败；codeoss-unit、codeoss-fixture、MCP、F1/F3 等已通过。Mac agent 应在 #81 继续回归，并保留原始失败证据。
