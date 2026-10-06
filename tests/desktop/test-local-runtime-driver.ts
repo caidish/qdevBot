@@ -2674,12 +2674,14 @@ describe("LocalDesktopRuntimeDriver validator projection", () => {
       const lifecycle = child?.stdio[5] as { destroy(): void } | null | undefined;
       expect(lifecycle).toBeDefined();
 
-      const exited = new Promise<void>((resolveExit) => child!.once("exit", () => resolveExit()));
+      // The driver releases its child reference on close, after exit/stdio teardown.
+      const closed = new Promise<void>((resolveClose) => child!.once("close", () => resolveClose()));
       lifecycle!.destroy();
       await expect(Promise.race([
-        exited.then(() => "exited" as const),
+        closed.then(() => "closed" as const),
         new Promise<"timeout">((resolveTimeout) => setTimeout(() => resolveTimeout("timeout"), 2_000)),
-      ])).resolves.toBe("exited");
+      ])).resolves.toBe("closed");
+      expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
       expect(internals.child).toBeNull();
     } finally {
       await driver.stopProjectServer();
