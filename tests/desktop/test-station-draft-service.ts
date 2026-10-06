@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { DesktopStationControlDescriptorV1 } from "../../src/desktop/contract.js";
 import { DesktopStationDraftService, validateControlDescriptor, type DesktopStationReferencePolicy } from "../../src/desktop/station-draft-service.js";
 import { pythonForEnvironment } from "../../src/desktop/runtime-environment-service.js";
@@ -234,6 +234,49 @@ describe("DesktopStationDraftService", () => {
       executableSha256: "0".repeat(64),
     });
     expect(mismatch).toMatchObject({ importable: false, source: { qcodesVersion: "unavailable" } });
+    expect(mismatch.issues).toContainEqual(expect.objectContaining({ code: "QCODES_SCHEMA_PROCESS" }));
+  });
+
+  const condaPython = process.env.QDEVBOT_TEST_CONDA_PYTHON;
+  const pinnedMacRuntimes = process.platform === "darwin" ? [
+    { name: "selected Python venv", python: suitePython(), venv: true, conda: false },
+    ...(condaPython ? [
+      { name: "configured Conda (QDEVBOT_TEST_CONDA_PYTHON)", python: condaPython, venv: false, conda: true },
+      { name: "configured Conda venv (QDEVBOT_TEST_CONDA_PYTHON)", python: condaPython, venv: true, conda: true },
+    ] : []),
+  ] : [];
+
+  it.each(pinnedMacRuntimes)("pins schema validation to $name without changing its prefix", async (runtime) => {
+    if (runtime.conda) expect(existsSync(join(dirname(dirname(realpathSync(runtime.python))), "conda-meta"))).toBe(true);
+    let pythonPath = runtime.python;
+    if (runtime.venv) {
+      const root = mkdtempSync(join(tmpdir(), "qdevbot-pinned-schema-venv-"));
+      roots.push(root);
+      const venvPath = join(root, "venv");
+      const selectedRoot = dirname(dirname(runtime.python));
+      if (existsSync(join(selectedRoot, "pyvenv.cfg"))) {
+        // A nested venv cannot inherit packages installed only in its source venv.
+        cpSync(selectedRoot, venvPath, { recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE });
+      } else {
+        execFileSync(runtime.python, ["-m", "venv", "--without-pip", "--system-site-packages", venvPath]);
+      }
+      pythonPath = pythonForEnvironment(venvPath, "venv");
+    }
+    const executableRealPath = realpathSync(pythonPath);
+    const executableSha256 = createHash("sha256").update(readFileSync(executableRealPath)).digest("hex");
+    const service = new DesktopStationDraftService(() => join(homedir(), "runtime-selected-after-fingerprint"));
+    const result = await service.validate({ name: runtime.name, stationYaml }, {
+      pythonPath, executableRealPath, executableSha256,
+    });
+    expect(result).toMatchObject({
+      importable: true,
+      userDriverCodeExecuted: false,
+      source: { qcodesVersion: "0.56.0", pythonExecutableRealPath: executableRealPath, pythonExecutableSha256: executableSha256 },
+    });
+    const mismatch = await service.validate({ name: runtime.name, stationYaml }, {
+      pythonPath, executableRealPath, executableSha256: "0".repeat(64),
+    });
+    expect(mismatch.importable).toBe(false);
     expect(mismatch.issues).toContainEqual(expect.objectContaining({ code: "QCODES_SCHEMA_PROCESS" }));
   });
 

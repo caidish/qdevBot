@@ -47,6 +47,7 @@ import {
 import { buildStationImportTemplate } from "./station-yaml-builder-service.js";
 import { applyPrivateMode, isolatedExecutablePath, openNoFollowSync, platformSystemEnvironment } from "./platform-filesystem.js";
 import { WindowsPinnedDirectory, type WindowsFileHandle } from "./windows-handle-filesystem.js";
+import { macosPythonLibraryNames } from "./macos-python-libraries.js";
 
 const execFileAsync = promisify(execFile);
 const AUDITED_QCODES_VERSION = "0.56.0";
@@ -171,7 +172,7 @@ function combinedHash(
 function copyPinnedExecutable(
   evidence: DesktopStationValidationRuntimeEvidence,
   destination: string,
-): void {
+): Buffer {
   let descriptor: number;
   try {
     descriptor = openNoFollowSync(evidence.executableRealPath, constants.O_RDONLY);
@@ -198,6 +199,7 @@ function copyPinnedExecutable(
     ) throw new Error("Fingerprinted Python executable changed before QCoDeS validation.");
     writeFileSync(destination, bytes.subarray(0, offset), { flag: "wx", mode: 0o700 });
     applyPrivateMode(destination, 0o700);
+    return bytes.subarray(0, offset);
   } finally {
     closeSync(descriptor);
   }
@@ -623,12 +625,14 @@ export class DesktopStationDraftService {
     try {
       if (copyExecutable && typeof runtimeOverride === "object") {
         mkdirSync(dirname(workerPythonPath), { mode: 0o700 });
-        copyPinnedExecutable(runtimeOverride, workerPythonPath);
-        // macOS shared Python resolves libpython relative to the copied executable.
-        // Use only the selected runtime's library directory, without loader env vars.
-        const libraryPath = join(dirname(dirname(runtimeOverride.executableRealPath)), "lib");
-        if (process.platform === "darwin" && existsSync(libraryPath)) {
-          symlinkSync(realpathSync(libraryPath), join(root, "lib"), "dir");
+        const executableBytes = copyPinnedExecutable(runtimeOverride, workerPythonPath);
+        // A whole-lib link changes static Conda's prefix to this temporary root.
+        // Shared Python needs only its loaded dylib, with no stdlib landmark here.
+        const libraries = process.platform === "darwin" ? macosPythonLibraryNames(executableBytes) : [];
+        if (libraries.length > 0) {
+          mkdirSync(join(root, "lib"), { mode: 0o700 });
+          const libraryPath = join(dirname(dirname(runtimeOverride.executableRealPath)), "lib");
+          for (const name of libraries) symlinkSync(realpathSync(join(libraryPath, name)), join(root, "lib", name));
         }
       }
       if (pinExecutable && typeof runtimeOverride === "object") windowsExecutable = pinWindowsExecutable(runtimeOverride);
