@@ -415,6 +415,15 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 
 **Mac 验收**：Mac agent 的结果入口是 qdevBot #81。当前结果不能算合并通过：L2 contracts、L3 integration、native-driver-probe-macos、real-runtime 四个 suite 仍失败；codeoss-unit、codeoss-fixture、MCP、F1/F3 边界测试等已通过。Mac 侧继续在 #81 直接回复完整回归表；不需要项目经理转贴。
 
+## 9g. Mac 修复并入（2026-10-05）
+
+- Mac agent 在 #81 修完四个失败 suite，并修了人工复核发现的两个 Mac 界面问题（标题栏不能拖动、禁用按钮悬停无提示，shell 补丁 0026）。Mac 完整 L0–L3 在 `8b2938d` 通过（1614 项测试 + 4 条命令，0 失败 0 跳过），项目经理在 Mac 上实际确认拖动与提示恢复，安装包重建并通过签名校验。
+- 候选分支 `codex/macos-unified-main-acceptance`（`963e4f0`，相对 `8b2938d` 只多 TODO.md 与 manual_test.md）以合并提交 `2ba707f` 并入整合分支；除文档外与 `8b2938d` 逐字节相同。
+- 独立评审：接受。不阻塞的后续项登记在 #85（其中一项：0026 的悬停提示在 Windows 上也生效，禁用按钮会出现两个同样内容的提示；按整合阶段裁定不在本分支修）。
+- Windows 正式 L3 在 `2ba707f` 全部通过（含重建 26 个补丁的 Code OSS）：contracts 562、integration 661、驱动能力检查 2、驱动探测 44、codeoss-unit 19、实机 runtime 262、自定义安全提供方 1、硬件写入防护 5、codeoss-fixture 13/13（含两项新的 Mac 界面测试），D: 盘根无新增，无残留进程。证据：`.opencode/artifacts/branch-integration/gate-windows-2ba707f-L3-green`。
+- 在 #81 请 Mac 侧做一项可选检查：用 conda 的 Python 跑 station-draft 测试（#85 第 2 项，判断是否真有回归）。
+- 合入 main 前剩余：instrMCP 打 `v2.5.0` tag（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
