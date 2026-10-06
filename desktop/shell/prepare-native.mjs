@@ -83,6 +83,23 @@ const NATIVE_ARTIFACTS = [
   "node_modules/node-pty/build/Release/pty.node",
 ];
 
+/** The platforms the list declares binaries for: the platforms QDevBot Desktop ships. */
+const NATIVE_PLATFORMS = [...new Set(CODE_OSS_NATIVE_MODULES.flatMap((module) => Object.keys(module.binaries)))];
+
+/**
+ * Refuse a platform the list does not cover (Linux). Without this every Code OSS
+ * module there counted as "not loaded on this platform", so the inventory passed
+ * empty while the fixed artifacts were still required and never rebuilt.
+ */
+function requireNativeModuleList(platform) {
+  if (!NATIVE_PLATFORMS.includes(platform)) {
+    throw new Error(
+      `Code OSS native modules are declared only for ${NATIVE_PLATFORMS.join(" and ")}, the platforms QDevBot Desktop ships;`
+      + ` there is no native module list for ${platform}.`,
+    );
+  }
+}
+
 /** The native packages Code OSS loads on `platform`. */
 export function codeOssNativeModules(platform = process.platform) {
   return CODE_OSS_NATIVE_MODULES.filter((module) => platform in module.binaries).map((module) => module.name);
@@ -183,6 +200,7 @@ function isFile(path) {
  * marks as development-only (not shipped).
  */
 export function inventoryNativeModules(tree, { platform = process.platform } = {}) {
+  requireNativeModuleList(platform);
   const lockPath = join(tree, "package-lock.json");
   const lockPackages = existsSync(lockPath) ? JSON.parse(readFileSync(lockPath, "utf8")).packages ?? {} : {};
   const known = new Map(CODE_OSS_NATIVE_MODULES.map((module) => [module.name, module]));
@@ -288,6 +306,7 @@ function smokeNativeRuntime({ electron, tree, platform, packages, binaries }) {
 export function verifyNativeRuntime(options = {}) {
   const tree = resolve(options.tree);
   const platform = options.platform ?? process.platform;
+  requireNativeModuleList(platform);
   const artifacts = nativeArtifacts(platform);
   const electron = resolve(options.electronExecutable ?? electronExecutable(tree, platform));
   assertArtifact(electron, platform !== "win32");
@@ -419,6 +438,7 @@ function smokePackagedNativeRuntime({ electron, appRoot, platform, packages, bin
 export function verifyPackagedNativeRuntime(options = {}) {
   const appRoot = resolve(options.appRoot);
   const platform = options.platform ?? process.platform;
+  requireNativeModuleList(platform);
   const electron = resolve(options.electronExecutable);
   assertArtifact(electron, platform !== "win32");
   const archivePath = join(appRoot, PACKAGED_ARCHIVE);
@@ -514,9 +534,14 @@ function rebuildWithPinnedNpm(tree, packages) {
  * writes into the prepared tree that prepare replaces. A caller that already
  * owns the lock (packaging, the test-host build) passes it as `buildLock`.
  * `options.rebuild` and `options.smokeNativeRuntime` are explicit test
- * injections (the npm rebuild and the Electron load); production never passes them.
+ * injections (the npm rebuild and the Electron load), and so is
+ * `options.platform` (which list to prepare, so a shipped platform's list can be
+ * exercised on any host with the rebuild stubbed); production never passes them
+ * and prepares the host's own list.
  */
 export function prepareNativeRuntime(options = {}) {
+  // Refused before anything is locked or rebuilt.
+  requireNativeModuleList(options.platform ?? process.platform);
   // The prepared tree sits directly in its cache directory.
   const cacheDir = resolve(options.cacheDir ?? (options.tree ? dirname(resolve(options.tree)) : shellCacheDir(REPO_ROOT)));
   return withDesktopBuildLock(cacheDir, "prepare-native", options.buildLock, () => {
@@ -527,7 +552,7 @@ export function prepareNativeRuntime(options = {}) {
 
 function prepareNativeRuntimeUnlocked(options, cacheDir) {
   const tree = resolve(options.tree ?? preparedTree(cacheDir));
-  const platform = process.platform;
+  const platform = options.platform ?? process.platform;
   const verify = () => verifyNativeRuntime({
     tree,
     platform,
