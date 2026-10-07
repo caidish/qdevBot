@@ -10,7 +10,7 @@ Approved product design. This document defines the first Desktop release. It doe
 
 - Windows x64 is in product scope, native Windows x64 only: no ARM64 and no WSL (see `desktop/README.md:79`).
 - The current Windows installer is **NO-GO** until packaged L4–L7 evidence exists ([#109](https://github.com/caidish/qdevBot/issues/109)).
-- Whether Windows 10 is a supported gate platform remains undecided ([#76](https://github.com/caidish/qdevBot/issues/76)).
+- Windows 10 is a supported host for the release gate; its notification check still needs a Windows 10 path ([#76](https://github.com/caidish/qdevBot/issues/76)).
 - Code signing is optional and is not a release gate ([#116](https://github.com/caidish/qdevBot/issues/116)).
 
 ## Product summary
@@ -36,7 +36,7 @@ The first release serves both current QDevBot users and experimental scientists 
 - A native Code - OSS notebook implementation that replaces JupyterLab.
 - LabVIEW VI startup, editing, or repair. A user may provide a QCoDeS-compatible wrapper for a VI.
 - Remote station deployment, SSH setup, or remote lifecycle management.
-- Windows ARM64 and WSL support in the first release. Native Windows x64 is in product scope; whether Windows 10 is a supported gate platform remains undecided. (amended 2026-10-07)
+- Windows ARM64 and WSL support in the first release. Native Windows x64 (Windows 10 and 11) is in product scope. (amended 2026-10-07)
 
 ## Product model
 

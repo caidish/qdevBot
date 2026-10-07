@@ -98,7 +98,7 @@ npx vitest run                   # excludes tests/desktop-release/**
 npm run test:desktop:l0          # release gate; continue through l1 ... l7 as needed
 
 # Windows local release gate (native Windows x64)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\windows\Invoke-LocalL3.ps1 -Level L3 -CacheRoot D:\qdevbot-cache
+powershell -NoProfile -ExecutionPolicy Bypass -File .\desktop\windows\Invoke-LocalL3.ps1 -Level L3 -CacheRoot <cache-dir>
 # Parameters include -Level, -CacheRoot, -PrepareOnly, and the -Refresh* switches.
 # See desktop/windows/README.md. Run the gate through npm when using the npm wrapper,
 # because it needs npm_execpath.
