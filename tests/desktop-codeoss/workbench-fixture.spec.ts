@@ -435,7 +435,9 @@ function isPriorityBridgeFailure(record: BridgeRecord): boolean {
 
 test("WB-MAC-CHROME-FIX-01 exposes a drag region without making safety buttons draggable", async ({ codeossWindow }) => {
   const chrome = codeossWindow.locator("[data-qdevbot-safety-chrome]");
-  await expect(chrome).toBeVisible();
+  // First test in the file: it pays the Workbench cold start, like every other
+  // startup-dependent first wait in this suite.
+  await expect(chrome).toBeVisible({ timeout: 90_000 });
   if (process.platform === "darwin") {
     await expect(chrome).toHaveCSS("-webkit-app-region", "drag");
     await expect(chrome).toHaveCSS("padding-left", "84px");

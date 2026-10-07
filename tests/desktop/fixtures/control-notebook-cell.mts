@@ -37,10 +37,12 @@ export async function selectControlNotebookCell(page: Page): Promise<() => Promi
       reverted = true;
     });
     const restoreOriginalSelection = async (): Promise<void> => {
+      // After a Revert the notebook reloads from disk; on a slow runner that
+      // reload can outlast 15 s. If this still times out, see issue #88.
       await page.waitForFunction(
         (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
         originalCellCount,
-        { timeout: 15_000 },
+        { timeout: 60_000 },
       );
       await cells.first().click();
     };
