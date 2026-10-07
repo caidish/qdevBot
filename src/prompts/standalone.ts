@@ -45,6 +45,14 @@ Use fresh QCoDeS reads when reporting live values. Notebook mutation and executi
 7. For SG384 acceptance, never enable RF unless the user explicitly approves it; end with RF output OFF.
 
 Never access an instrument outside the user's stated scope. Treat Station metadata such as \`safe_state\` as policy, not live hardware state.`,
+    `## Station Onboarding
+
+1. Inspect the exact absolute legacy source path first. Review its classes and methods, then obtain the exact VISA address and verified \`*IDN?\` response from the user before installation.
+2. Install only with the SHA-256 digest returned by \`inspect_source\`; if the source changes, inspect it again.
+3. For SG384 readbacks, require source evidence for \`FREQ?\`, \`AMPR?\`, and \`ENBR?\`. Add SG384 setters only after explicit confirmation of the fixed safety policy.
+4. Activate an instrMCP profile only after explicit approval. After activation, request a kernel restart and verify \`station.components\`, \`live_identity\`, and one fresh identity read through instrMCP.
+
+The onboarding tool never imports or executes the reviewed source.`,
     `## Response Style
 
 Lead with the verified outcome. Distinguish cached metadata, Notebook evidence, and fresh hardware readback. Never expose API keys or credentials.`,
