@@ -138,7 +138,10 @@ export async function startRPCServer(opts: {
           botSession.goalController.onRecapUpdated((e) =>
             sendEvent("goal.recap.updated", { recap: e.recap, goalId: e.goalId }),
           );
-          sendResult(req.id, { status: "initialized" });
+          sendResult(req.id, {
+            status: "initialized",
+            tools: botSession.session.getAllTools().map((tool) => tool.name),
+          });
           break;
         }
 

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PassThrough } from "node:stream";
+import { createInterface } from "node:readline";
 
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;
@@ -57,5 +59,41 @@ describe("standalone Agent surface on a real Session", () => {
     } finally {
       await bot.dispose();
     }
+  });
+
+  it("propagates the surface through the real injected-stream RPC path", async () => {
+    await initializedHome();
+    const { startRPCServer } = await import("../src/rpc.js");
+
+    async function initialize(surface?: "standalone" | "full"): Promise<string[]> {
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const lines = createInterface({ input: output });
+      const response = new Promise<any>((resolveResponse, rejectResponse) => {
+        const timer = setTimeout(() => rejectResponse(new Error("RPC initialize timed out")), 30_000);
+        const handleLine = (line: string) => {
+          const message = JSON.parse(line);
+          if (message.id !== 1) return;
+          clearTimeout(timer);
+          lines.off("line", handleLine);
+          resolveResponse(message);
+        };
+        lines.on("line", handleLine);
+      });
+      void startRPCServer({ input, output, exit: () => {}, surface });
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+      const result = await response;
+      input.end();
+      lines.close();
+      expect(result).toMatchObject({ result: { status: "initialized" } });
+      return result.result.tools;
+    }
+
+    const standaloneTools = await initialize("standalone");
+    expect(standaloneTools.sort()).toEqual(["instrmcp", "safety_check", "station_onboard"]);
+
+    const fullTools = await initialize();
+    expect(fullTools).toEqual(expect.arrayContaining(["read", "bash", "write", "memory_save", "safety_check"]));
+    expect(fullTools).not.toContain("station_onboard");
   });
 });
