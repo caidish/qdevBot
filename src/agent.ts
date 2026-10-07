@@ -40,8 +40,8 @@ import {
 import { LoopController } from "./loop/controller.js";
 import { GoalController } from "./goal/controller.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
-import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
-import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
+import { buildQdevBotSystemPrompt, buildStandaloneSystemPrompt, PromptMode } from "./prompts/index.js";
+import { createBaseToolsOverride, createCustomTools, createStandaloneTools } from "./tools/index.js";
 import {
   DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
   InstrMCPAdapter,
@@ -86,6 +86,8 @@ export interface CreateQdevBotSessionOptions {
   promptMode?: PromptMode;
   /** Agent profile (default: measurement). Coding profile swaps in implement-and-verify guidance. */
   profile?: Profile;
+  /** Agent surface. The standalone surface exposes only instrument tools. */
+  surface?: "standalone" | "full";
   /** Optional trace emitter — receives doom_loop_detected and reflection_injected events. */
   trace?: TraceEmitter;
   /** Desktop-scoped InstrMCP endpoint override; never persisted to user config. */
@@ -241,6 +243,7 @@ export async function createQdevBotSession(
   const cwd = opts.cwd || process.cwd();
   const agentDir = getQdevBotDir();
   const config = loadConfig();
+  const standalone = opts.surface === "standalone";
   const mode = opts.promptMode ?? PromptMode.Full;
   const compactionConfig = resolveCompactionConfig(config.compaction);
 
@@ -359,7 +362,7 @@ export async function createQdevBotSession(
   let bgSignal: BackgroundSignal | null = null;
   let bgConfig: import("./tools/index.js").BackgroundWrapConfig | undefined;
 
-  if (bgSettings.enabled) {
+  if (!standalone && bgSettings.enabled) {
     bgManager = new BackgroundTaskManager();
     bgSignal = new BackgroundSignal();
     bgConfig = {
@@ -399,10 +402,12 @@ export async function createQdevBotSession(
   const memoryDir = `${workspaceDir}/memory`;
   const memoryManager = new MemoryManager(memoryDir);
   let workspaceIndexer: WorkspaceIndexer | null = null;
-  try {
-    workspaceIndexer = new WorkspaceIndexer(workspaceDir, opts.trace);
-  } catch (err: any) {
-    console.warn(`[retrieval] indexer unavailable: ${err.message}`);
+  if (!standalone) {
+    try {
+      workspaceIndexer = new WorkspaceIndexer(workspaceDir, opts.trace);
+    } catch (err: any) {
+      console.warn(`[retrieval] indexer unavailable: ${err.message}`);
+    }
   }
   const planning = createPlanningSystem({
     workspaceDir,
@@ -418,7 +423,7 @@ export async function createQdevBotSession(
   const subagentConfig = resolveSubagentConfig(config);
   let subagentRunner: SubagentRunner | null = null;
   let delegateOrchestrator: import("./subagent/orchestrator.js").DelegateOrchestrator | null = null;
-  if (subagentConfig.enabled) {
+  if (!standalone && subagentConfig.enabled) {
     subagentRunner = new SubagentRunner({
       config,
       subagentConfig,
@@ -443,7 +448,9 @@ export async function createQdevBotSession(
   const toolsConfig = resolveToolsConfig({ ...config, profile });
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
-  const baseToolsOverride = createBaseToolsOverride(effectiveCwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
+  const baseToolsOverride = standalone
+    ? {}
+    : createBaseToolsOverride(effectiveCwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
 
   // Loop + goal mode controllers (Spec 1 + 2) — created before the session so
   // their tools (end_loop / update_goal) can be registered; the session is
@@ -459,30 +466,34 @@ export async function createQdevBotSession(
     recapConfig: resolveRecapConfig(config),
   });
 
-  const customTools = [
-    ...createCustomTools(
-      effectiveCwd,
-      toolsConfig,
-      hooksConfig,
-      snapshots,
-      instrMCPAdapter,
-      memoryManager,
-      workspaceIndexer,
-      bgConfig,
-      delegateOrchestrator,
-      subagentRunner?.getRoles() ?? null,
-      planning.tools,
-      opts.trace,
-      instrumentAccess !== "disabled",
-    ),
-    ...loopController.tools,
-    ...goalController.tools,
-  ];
-  const activeToolNames = Object.keys(baseToolsOverride);
+  const customTools = standalone
+    ? createStandaloneTools(instrMCPAdapter)
+    : [
+        ...createCustomTools(
+          effectiveCwd,
+          toolsConfig,
+          hooksConfig,
+          snapshots,
+          instrMCPAdapter,
+          memoryManager,
+          workspaceIndexer,
+          bgConfig,
+          delegateOrchestrator,
+          subagentRunner?.getRoles() ?? null,
+          planning.tools,
+          opts.trace,
+          instrumentAccess !== "disabled",
+        ),
+        ...loopController.tools,
+        ...goalController.tools,
+      ];
+  const activeToolNames = standalone
+    ? customTools.map((tool) => tool.name)
+    : Object.keys(baseToolsOverride);
 
   // --- Build our system prompt ---
 
-  const systemPrompt = buildQdevBotSystemPrompt({
+  const promptContext = {
     mode,
     workspaceDir,
     activeTools: activeToolNames,
@@ -494,7 +505,10 @@ export async function createQdevBotSession(
     hasDelegate: subagentRunner !== null,
     profile,
     desktopObservability: opts.desktopObservability,
-  });
+  };
+  const systemPrompt = standalone
+    ? buildStandaloneSystemPrompt(promptContext)
+    : buildQdevBotSystemPrompt(promptContext);
 
   // --- Resource Loader (injects our prompt) ---
   const resourceLoader = new DefaultResourceLoader({
@@ -506,8 +520,8 @@ export async function createQdevBotSession(
     // Pi's extension approval UI, so they must never be auto-loaded.
     noExtensions: true,
     noSkills: true, // Skills loaded via workspace context
-    noPromptTemplates: opts.ephemeral,
-    noThemes: opts.ephemeral,
+    noPromptTemplates: standalone || opts.ephemeral,
+    noThemes: standalone || opts.ephemeral,
   });
   await resourceLoader.reload();
 
@@ -526,7 +540,7 @@ export async function createQdevBotSession(
   const autoRecall = createAutoRecallTransform(memoryManager, autoRecallConfig);
   const pendingTodos = planning.transform;
 
-  const transformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
+  const fullTransformContext = async (messages: AgentMessage[], signal?: AbortSignal): Promise<AgentMessage[]> => {
     // Phase 1: prune old large tool results
     const pruned = pruner(messages);
     // Phase 2: inject compaction state files
@@ -539,6 +553,9 @@ export async function createQdevBotSession(
     // doesn't contaminate auto-recall or pending-todos with off-topic text)
     return await doomLoop(withTodos);
   };
+  const transformContext = standalone
+    ? async (messages: AgentMessage[]): Promise<AgentMessage[]> => messages
+    : fullTransformContext;
 
   const agent = new Agent({
     initialState: {
@@ -568,6 +585,7 @@ export async function createQdevBotSession(
     settingsManager,
     modelRuntime,
     initialActiveToolNames: activeToolNames,
+    allowedToolNames: standalone ? activeToolNames : undefined,
     cwd: effectiveCwd,
   });
 
