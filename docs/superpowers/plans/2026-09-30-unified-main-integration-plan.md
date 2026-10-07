@@ -524,6 +524,8 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - **AGENTS.md**：改正"通过 `createAgentSession()` 嵌入 Pi"（实际直接构造 `Agent` 与 `AgentSession`）和 `.Codex/agents/`（实际在 `.claude/agents/`）；补上三种运行面（完整命令行、`--standalone`、Desktop）、Desktop 目录结构、发布门禁命令、Windows 本地门禁、托管 runtime 源码位置、Docker 的 `apiKeyEnv`；"更新 TODO.md"改为"待办以 GitHub issues 为准"。
 - **`TODO.md` 与 backlog** 顶部各加一行迁移说明，历史条目不改。
 
+步骤 6 收尾（2026-10-07）：PR #92 合入 main，merge commit `f638da1`（父提交为 `346b51c` 与 `e6fd943`，文件树与 `e6fd943` 一致；合并未触发新的 CI）。#92 的 CI 跑了两轮：第一轮 Ubuntu、L3 全绿，survey 有一项失败——`c31cc9b` 新加的"写入必须成功"断言抓到了 instrMCP 桥接的原话"Notebook changed on disk while preparing to save; retry the operation"（JupyterLab 每秒自动保存落在桥接两次读哈希之间，桥接会撤回插入的单元并要求重试；PR #86 第五轮那次 30 秒点击超时就是它），`e6fd943` 让夹具只对这句话有限重试，详见 #88 评论。第二轮 Ubuntu、L3（11 个 suite）全绿，survey 第一次被 60 分钟的作业时限取消（测试本身要跑 48–54 分钟，加准备时间正好压线），只重跑 survey 作业后 1671 过、0 失败。本 PR 把 survey 作业时限放宽到 90 分钟。#68 已关闭并指向 #92，它的分支保留。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
