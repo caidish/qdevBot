@@ -4,9 +4,18 @@
 
 Approved product design. This document defines the first Desktop release. It does not authorize implementation until the written PRD review completes.
 
+## Amendments
+
+### 2026-10-07
+
+- Windows x64 is in product scope, native Windows x64 only: no ARM64 and no WSL (see `desktop/README.md:79`).
+- The current Windows installer is **NO-GO** until packaged L4–L7 evidence exists ([#109](https://github.com/caidish/qdevBot/issues/109)).
+- Whether Windows 10 is a supported gate platform remains undecided ([#76](https://github.com/caidish/qdevBot/issues/76)).
+- Code signing is optional and is not a release gate ([#116](https://github.com/caidish/qdevBot/issues/116)).
+
 ## Product summary
 
-QDevBot Desktop is a standalone, macOS-first application for running quantum-device experiments through QDevBot, InstrMCP, QCoDeS, and JupyterLab. It gives a scientist one place to open a local project, create or resume an experiment, work with the Agent, inspect the notebook, supervise measurement, and manage the experiment lifecycle.
+QDevBot Desktop is a standalone application for running quantum-device experiments through QDevBot, InstrMCP, QCoDeS, and JupyterLab. Native Windows x64 is in scope alongside macOS; ARM64 and WSL are not. (amended 2026-10-07) It gives a scientist one place to open a local project, create or resume an experiment, work with the Agent, inspect the notebook, supervise measurement, and manage the experiment lifecycle.
 
 The first release serves both current QDevBot users and experimental scientists with no prior Agent product experience. A user must be able to install the app, configure a model key, run a guided simulated experiment, and set up a real station without treating terminals, localhost ports, or separate launchers as part of the normal workflow.
 
@@ -27,7 +36,7 @@ The first release serves both current QDevBot users and experimental scientists 
 - A native Code - OSS notebook implementation that replaces JupyterLab.
 - LabVIEW VI startup, editing, or repair. A user may provide a QCoDeS-compatible wrapper for a VI.
 - Remote station deployment, SSH setup, or remote lifecycle management.
-- Windows support in the first release.
+- Windows ARM64 and WSL support in the first release. Native Windows x64 is in product scope; whether Windows 10 is a supported gate platform remains undecided. (amended 2026-10-07)
 
 ## Product model
 
@@ -149,7 +158,7 @@ Desktop sends no telemetry. It has no support backend. A user can export logs an
 
 ## Distribution and update policy
 
-The first release targets macOS and ships as an unsigned ordinary application package. It does not require the user to install Node.js, Python, JupyterLab, or QDevBot manually. Desktop shows managed-runtime setup progress and actionable failure diagnostics.
+The first release targets macOS and native Windows x64. The current Windows installer remains NO-GO until packaged L4–L7 evidence exists. It ships as an unsigned ordinary application package; code signing is optional and is not a release gate. (amended 2026-10-07) It does not require the user to install Node.js, Python, JupyterLab, or QDevBot manually. Desktop shows managed-runtime setup progress and actionable failure diagnostics.
 
 Desktop does not install updates automatically. It may show a release notice and lets the user choose when to update. A running Experiment or Station environment cannot be upgraded in place.
 
