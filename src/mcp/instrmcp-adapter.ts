@@ -5,9 +5,10 @@
  */
 
 import { join } from "path";
-import { homedir } from "os";
+import { qdevbotHome } from "../qdevbot-home.js";
 import { InstrMCPManager } from "./manager.js";
 import { ToolMetadataCache } from "./tool-cache.js";
+import { createInstrMcpConsentPageGate } from "./consent-page-gate.js";
 import {
   loadParamFilter,
   saveParamFilter,
@@ -18,6 +19,10 @@ import {
 } from "./param-filter.js";
 import type { MCPToolInfo, MCPResource, ToolAnnotations, InstrumentInventoryEntry } from "./types.js";
 import { loadInstrMCPConfig, saveInstrMCPConfig, type MCPServerConfig } from "../config.js";
+import type {
+  DesktopDeviceWriteBroker,
+  DesktopDeviceWriteLease,
+} from "../desktop/device-write-broker.js";
 
 export interface AdapterStatus {
   connected: boolean;
@@ -48,7 +53,48 @@ export interface ToolDescription {
   inputSchema: Record<string, unknown>;
 }
 
-const cacheDir = (): string => join(homedir(), ".qdevbot", "mcp-cache");
+export interface InstrMCPAdapterOptions {
+  /** Tools hidden from every Agent-facing discovery and call surface. */
+  additionalDisabledTools?: Iterable<string>;
+  /** Lifecycle probes must inspect the real server, independent of user filters. */
+  ignoreConfiguredDisabledTools?: boolean;
+  /** Project-scoped device-write epoch used by every hardware-capable call. */
+  deviceWriteBroker?: DesktopDeviceWriteBroker;
+  /** A caller-issued lease permits composition without silently minting one. */
+  normalWriteLease?: DesktopDeviceWriteLease;
+  /**
+   * Consulted before every send of a consent-gated call, resends included.
+   * A returned message declines the call without sending it; null lets it
+   * proceed. The Desktop passes its nonce-bound gate; every other client
+   * gets the gate on InstrMCP's own consent-page report
+   * (createInstrMcpConsentPageGate). There is no way to have none.
+   */
+  consentedCallGate?: (toolName: string) => Promise<string | null>;
+}
+
+/** The consent gate declined a resend; the call was not sent again. */
+class ConsentedCallRefused extends Error {}
+
+/** InstrMCP tools that wait for the researcher's JupyterLab consent decision. */
+export const INSTRMCP_CONSENTED_TOOLS: ReadonlySet<string> = new Set([
+  "notebook_execute_code",
+  "notebook_execute_cell",
+  "notebook_execute_active_cell",
+  "notebook_apply_patch",
+  "notebook_delete_cell",
+]);
+
+/**
+ * MeasureIt currently exposes these hardware-mutating operations without the
+ * InstrMCP consent manager. Desktop Agents must not see them until upstream
+ * wraps them in the same consent flow as notebook execution/editing tools.
+ */
+export const DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS = [
+  "measureit_kill_sweep",
+  "measureit_wait_for_sweep",
+] as const;
+
+const cacheDir = (): string => join(qdevbotHome(), "mcp-cache");
 
 /**
  * Token-efficient adapter for instrMCP server.
@@ -60,29 +106,48 @@ export class InstrMCPAdapter {
   private config: MCPServerConfig;
   private paramFilter: ParamFilterConfig;
   private disabledTools: Set<string>;
+  private readonly mandatoryDisabledTools: Set<string>;
   private instrumentDriverMap: Map<string, string> = new Map(); // "dac1" → "MockDAC"
   private instrumentInventory: InstrumentInventoryEntry[] = [];
   private discoveryPromise: Promise<void> | null = null;
+  private readonly normalWriteLease?: DesktopDeviceWriteLease;
+  private readonly consentedCallGate: (toolName: string) => Promise<string | null>;
 
-  constructor(config: MCPServerConfig) {
+  constructor(config: MCPServerConfig, options: InstrMCPAdapterOptions = {}) {
     this.config = config;
     this.manager = new InstrMCPManager(config);
     const cachePath = join(cacheDir(), "instrMCP.json");
     this.cache = new ToolMetadataCache(cachePath, config.url || "stdio");
     this.paramFilter = loadParamFilter();
-    this.disabledTools = new Set(loadInstrMCPConfig().disabledTools || []);
+    const configuredDisabledTools = options.ignoreConfiguredDisabledTools
+      ? []
+      : loadInstrMCPConfig().disabledTools || [];
+    this.mandatoryDisabledTools = new Set(options.additionalDisabledTools ?? []);
+    this.disabledTools = new Set([
+      ...configuredDisabledTools,
+      ...this.mandatoryDisabledTools,
+    ]);
+    this.normalWriteLease = options.normalWriteLease
+      ?? options.deviceWriteBroker?.acquireNormalWriteLease("instrmcp");
+    this.consentedCallGate = options.consentedCallGate ?? createInstrMcpConsentPageGate(
+      async (toolName, args) => unwrapMCPResult(await this.manager.callTool(toolName, args)),
+    );
   }
 
   /**
    * Explicitly connect to the instrMCP server.
    */
-  async connect(): Promise<void> {
+  async connect(options: { discoverInstruments?: boolean } = {}): Promise<void> {
     await this.manager.connect();
     // Update cache with fresh tool + resource metadata so search/status
     // remain useful when offline.
     const tools = this.manager.getTools();
     const resources = this.manager.getResources();
     this.cache.save([...tools], [...resources]);
+    if (options.discoverInstruments === false) {
+      this.discoveryPromise = null;
+      return;
+    }
     // Discover instruments at startup so the system prompt can include station context.
     this.discoveryPromise = this.discoverInstruments().catch(() => {});
     await this.discoveryPromise;
@@ -126,9 +191,9 @@ export class InstrMCPAdapter {
    * Get adapter status. Works without connection (uses cache).
    */
   status(): AdapterStatus {
-    const tools = this.manager.isConnected()
+    const tools = (this.manager.isConnected()
       ? [...this.manager.getTools()]
-      : this.cache.getTools();
+      : this.cache.getTools()).filter((tool) => !this.disabledTools.has(tool.name));
     const resources = this.manager.isConnected()
       ? [...this.manager.getResources()]
       : this.cache.getResources();
@@ -204,6 +269,7 @@ export class InstrMCPAdapter {
    * Works from cache if available, connects if not.
    */
   async describe(toolName: string): Promise<ToolDescription | null> {
+    if (this.disabledTools.has(toolName)) return null;
     // Try cache first
     const cachedTools = this.cache.getTools();
     let tool = cachedTools.find((t) => t.name === toolName);
@@ -231,11 +297,11 @@ export class InstrMCPAdapter {
   async call(toolName: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (this.disabledTools.has(toolName)) {
       return { content: [{ type: "text", text: JSON.stringify({
-        error: `Tool "${toolName}" is disabled. Enable it via the TUI (Ctrl+I → Tools tab).`,
+        error: `Tool "${toolName}" is disabled by QDevBot policy.`,
       }) }] };
     }
     await this.ensureConnected();
-    const result = await this.manager.callTool(toolName, args);
+    const result = await this.dispatchToolCall(toolName, args);
 
     if (this.paramFilter.enabled) {
       // Ensure driver map is populated before filtering
@@ -277,7 +343,41 @@ export class InstrMCPAdapter {
    */
   async callUnfiltered(toolName: string, args: Record<string, unknown> = {}): Promise<unknown> {
     await this.ensureConnected();
-    return this.manager.callTool(toolName, args);
+    return this.dispatchToolCall(toolName, args);
+  }
+
+  private async dispatchToolCall(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const gate = INSTRMCP_CONSENTED_TOOLS.has(toolName) ? this.consentedCallGate : null;
+    const refused = (refusal: string) => ({
+      content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }],
+    });
+    if (gate) {
+      const refusal = await gate(toolName);
+      if (refusal !== null) return refused(refusal);
+    }
+    // A consent-gated call is checked before every send: also before the
+    // resend on a session re-established after a server restart, because
+    // the page may have detached in between.
+    const beforeResend = gate
+      ? async () => {
+        const refusal = await gate(toolName);
+        if (refusal !== null) throw new ConsentedCallRefused(refusal);
+      }
+      : undefined;
+    const safeArgs = sideEffectFreeInstrMcpArgs(toolName, args);
+    const source = instrMcpDeviceWriteSource(toolName);
+    const send = () => beforeResend
+      ? this.manager.callTool(toolName, safeArgs, { beforeResend })
+      : this.manager.callTool(toolName, safeArgs);
+    try {
+      const result = !source || !this.normalWriteLease
+        ? await send()
+        : await this.normalWriteLease.dispatch(send, source);
+      return normalizeDesktopInstrMcpGuidance(result);
+    } catch (error) {
+      if (error instanceof ConsentedCallRefused) return refused(error.message);
+      throw error;
+    }
   }
 
   /**
@@ -304,10 +404,7 @@ export class InstrMCPAdapter {
    * Get tool count (from cache or live).
    */
   getToolCount(): number {
-    if (this.manager.isConnected()) {
-      return this.manager.getTools().length;
-    }
-    return this.cache.getTools().length;
+    return this.getTools().length;
   }
 
   /**
@@ -323,12 +420,14 @@ export class InstrMCPAdapter {
    */
   getAnnotations(): Map<string, ToolAnnotations> {
     if (this.manager.isConnected()) {
-      return this.manager.getAnnotations();
+      return new Map(
+        [...this.manager.getAnnotations()].filter(([name]) => !this.disabledTools.has(name)),
+      );
     }
     // Build from cache
     const map = new Map<string, ToolAnnotations>();
     for (const tool of this.cache.getTools()) {
-      if (tool.annotations) {
+      if (tool.annotations && !this.disabledTools.has(tool.name)) {
         map.set(tool.name, tool.annotations);
       }
     }
@@ -430,15 +529,30 @@ export class InstrMCPAdapter {
    * Persists to config immediately.
    */
   toggleTool(toolName: string): boolean {
+    if (this.mandatoryDisabledTools.has(toolName)) {
+      throw new Error(`Tool is disabled by Desktop safety policy and cannot be enabled: ${toolName}.`);
+    }
     if (this.disabledTools.has(toolName)) {
       this.disabledTools.delete(toolName);
     } else {
       this.disabledTools.add(toolName);
     }
     const instrConfig = loadInstrMCPConfig();
-    instrConfig.disabledTools = [...this.disabledTools];
+    instrConfig.disabledTools = [...this.disabledTools]
+      .filter((name) => !this.mandatoryDisabledTools.has(name));
     saveInstrMCPConfig(instrConfig);
     return this.disabledTools.has(toolName);
+  }
+
+  /** Set a known tool to an explicit state without toggle races. */
+  setToolEnabled(toolName: string, enabled: boolean): boolean {
+    if (!this.searchAll("").some((tool) => tool.name === toolName)) {
+      throw new Error(`Unknown InstrMCP tool: ${toolName}.`);
+    }
+    const currentlyEnabled = !this.disabledTools.has(toolName);
+    if (currentlyEnabled === enabled) return enabled;
+    this.toggleTool(toolName);
+    return enabled;
   }
 
   /**
@@ -447,6 +561,49 @@ export class InstrMCPAdapter {
   getDisabledTools(): string[] {
     return [...this.disabledTools];
   }
+}
+
+/**
+ * InstrMCP exposes dataset inspection as read-only, but its default
+ * code_suggestion=true path adds and executes a Jupyter cell in unsafe mode.
+ * Keep inspection side-effect free; notebook changes must use the explicit
+ * notebook_add_cell + notebook_execute_active_cell consent path instead.
+ */
+export function sideEffectFreeInstrMcpArgs(
+  toolName: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (toolName !== "database_get_dataset_info") return args;
+  return { ...args, code_suggestion: false };
+}
+
+const DESKTOP_SWEEP_WAIT_GUIDANCE =
+  "Use bounded measureit_get_status calls with detailed=true. If progress and elapsed time remain at zero after two checks, stop the stalled sweep and return controlled parameters to safe values.";
+
+/** Keep upstream guidance aligned with the smaller, consent-safe Desktop tool surface. */
+export function normalizeDesktopInstrMcpGuidance(result: unknown): unknown {
+  if (!result || typeof result !== "object") return result;
+  const obj = result as Record<string, unknown>;
+  if (!Array.isArray(obj.content)) return result;
+
+  let changed = false;
+  const content = obj.content.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const block = item as Record<string, unknown>;
+    if (block.type !== "text" || typeof block.text !== "string" || !block.text.includes("measureit_wait_for_sweep")) {
+      return item;
+    }
+    changed = true;
+    return {
+      ...block,
+      text: block.text.replace(
+        /Use measureit_wait_for_sweep[^\n"]*/g,
+        DESKTOP_SWEEP_WAIT_GUIDANCE,
+      ),
+    };
+  });
+
+  return changed ? { ...obj, content } : result;
 }
 
 /**
@@ -493,4 +650,12 @@ function extractParameterNames(instr: Record<string, unknown>): string[] {
     return Object.keys(instr.parameters as Record<string, unknown>);
   }
   return [];
+}
+
+function instrMcpDeviceWriteSource(toolName: string): string | null {
+  if (toolName === "notebook_execute_active_cell") return "instrmcp-active-cell";
+  if (toolName === "notebook_execute_code" || toolName === "notebook_execute_cell") {
+    return "instrmcp-execute-code";
+  }
+  return null;
 }

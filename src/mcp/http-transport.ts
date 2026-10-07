@@ -33,6 +33,24 @@ export function parseSSEResponse(text: string): JSONRPCResponse {
 }
 
 /**
+ * The server no longer has the session this request was sent with.
+ *
+ * MCP streamable HTTP: once a server has terminated a session it answers every
+ * request carrying that session id with HTTP 404, and the client starts a new
+ * session. InstrMCP does this after a restart from the control notebook
+ * (`%mcp_restart`, the toolbar Restart, stop then `%mcp_start`): the new server
+ * keeps the port but has no sessions. mcp 1.29.0 and 2.2.0 return this 404
+ * ("Session not found") from their session lookup, before the request body is
+ * parsed or dispatched, so the request was not processed.
+ */
+export class McpSessionNotFoundError extends Error {
+  constructor(readonly url: string, detail: string) {
+    super(`MCP server at ${url} no longer has this client's session (HTTP 404: ${detail}).`);
+    this.name = "McpSessionNotFoundError";
+  }
+}
+
+/**
  * HTTP-based MCP transport using Streamable HTTP with SSE responses.
  */
 export class HttpMCPTransport implements IMCPTransport {
@@ -59,31 +77,23 @@ export class HttpMCPTransport implements IMCPTransport {
       body.params = params;
     }
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      ...this.options.headers,
-    };
-
-    // Include session ID if we have one (required after initialize)
-    if (this.sessionId) {
-      headers["Mcp-Session-Id"] = this.sessionId;
-    }
-
-    const response = await fetch(this.options.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    });
+    // A new session starts with an initialize request that carries no session
+    // id; its response names the new session and replaces the old one.
+    const initializing = method === "initialize";
+    const sentSessionId = initializing ? null : this.sessionId;
+    const response = await this.post(body, sentSessionId);
 
     // Capture session ID from response headers
     const newSessionId = response.headers.get("mcp-session-id");
-    if (newSessionId) {
+    if (initializing || newSessionId) {
       this.sessionId = newSessionId;
     }
 
     if (!response.ok) {
       const errorText = await response.text();
+      if (response.status === 404 && sentSessionId !== null) {
+        throw new McpSessionNotFoundError(this.options.url, errorText);
+      }
       throw new Error(
         `HTTP ${response.status}: ${errorText}`
       );
@@ -112,6 +122,43 @@ export class HttpMCPTransport implements IMCPTransport {
     }
 
     return parsed.result;
+  }
+
+  async notify(method: string, params?: Record<string, unknown>): Promise<void> {
+    if (!this.started) {
+      throw new Error("Transport not started");
+    }
+    const notification = { jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) };
+    const response = await this.post(notification, this.sessionId);
+    const responseText = await response.text();
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${responseText}`);
+    }
+  }
+
+  private async post(body: object, sessionId: string | null): Promise<Response> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      ...this.options.headers,
+    };
+    if (sessionId) {
+      headers["Mcp-Session-Id"] = sessionId;
+    }
+    try {
+      return await fetch(this.options.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      // fetch reports only "fetch failed"; the cause says what happened.
+      const cause = (error as { cause?: { message?: unknown } }).cause;
+      const detail = typeof cause?.message === "string"
+        ? cause.message
+        : error instanceof Error ? error.message : String(error);
+      throw new Error(`MCP server at ${this.options.url} could not be reached: ${detail}`, { cause: error });
+    }
   }
 
   async stop(): Promise<void> {

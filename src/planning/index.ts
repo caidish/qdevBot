@@ -14,15 +14,25 @@ import { createTodoWriteTool } from "./tool-todo-write.js";
 import { createTodoReadTool } from "./tool-todo-read.js";
 import { createPlanTool } from "./tool-plan.js";
 import { extractTodosBlock, restoreFromCompaction } from "./compaction.js";
+import { TodoStore } from "./store.js";
 import type { PlanningConfig } from "./types.js";
 
 export interface CreatePlanningSystemOptions {
   workspaceDir: string;
   config: PlanningConfig;
+  persistence?: {
+    sessionId: string;
+    todosDir: string;
+  };
 }
 
 export function createPlanningSystem(opts: CreatePlanningSystemOptions) {
   const manager = new TodoManager();
+  if (opts.persistence) {
+    manager.attachPersistence(new TodoStore(opts.persistence.sessionId, {
+      todosDir: opts.persistence.todosDir,
+    }));
+  }
   const tools = {
     todo_write: createTodoWriteTool(manager),
     todo_read: createTodoReadTool(manager),
@@ -38,6 +48,7 @@ export function createPlanningSystem(opts: CreatePlanningSystemOptions) {
 
 // Existing exports kept for callers that don't use the facade (tests, etc.)
 export { TodoManager } from "./manager.js";
+export { TodoStore } from "./store.js";
 export type {
   Todo,
   TodoStatus,

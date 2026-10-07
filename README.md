@@ -6,6 +6,8 @@ Quantum device measurement bot built on [Pi-Agent](https://github.com/badlogic/p
 
 - Node.js >= 18
 - npm
+- Windows: a bash-compatible shell. Git for Windows is recommended; Cygwin or
+  MSYS2 can be selected with `tools.bash.shellPath`.
 - (Optional) conda with `instrMCPdev` environment for instrument control
 - (Optional) Python >= 3.10 for qdevbench integration
 
@@ -70,7 +72,7 @@ npx qdevbot --mode rpc
 npx qdevbot --model anthropic/claude-opus-4-5 --thinking high
 
 # Resume an existing session
-npx qdevbot --session abc123
+npx qdevbot --session 0192f6e8-0f2c-7a65-9c10-8e2b8b2f4c71
 
 # Single-shot measurement task
 npx qdevbot -m "Sweep Vg1 from -2V to 0V and plot the pinch-off curve"
@@ -120,6 +122,19 @@ After running `qdevbot onboard`, edit `~/.qdevbot/config.json`:
     "instrMCP": {
       "command": "python",
       "args": ["path/to/claude_launcher.py"]
+    }
+  }
+}
+```
+
+On Windows, Git Bash is discovered automatically from the standard Git for
+Windows installation. To use Cygwin, MSYS2, or another compatible shell, add:
+
+```json
+{
+  "tools": {
+    "bash": {
+      "shellPath": "C:\\cygwin64\\bin\\bash.exe"
     }
   }
 }

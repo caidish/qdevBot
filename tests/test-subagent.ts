@@ -738,6 +738,27 @@ describe("Tool factory — role tool sets", () => {
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("write");
   });
 
+  it("passes the configured bash shell path to subagent tools", async () => {
+    const missingShell = join(tmpDir, "missing-bash");
+    const deps = makeDeps();
+    deps.toolsConfig = resolveToolsConfig({
+      tools: { bash: { shellPath: missingShell } },
+    } as QdevBotConfig);
+    const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.worker, deps);
+
+    const result = await toolSet.baseToolsOverride.bash!.execute(
+      "configured-subagent-shell",
+      { command: "true" },
+    );
+
+    expect(result.content).toEqual([
+      expect.objectContaining({
+        type: "text",
+        text: expect.stringContaining(`Custom shell path not found: ${missingShell}`),
+      }),
+    ]);
+  });
+
   it("analyst gets read, bash, write as base tools (edit removed in Phase 1)", async () => {
     const toolSet = await createSubagentTools(KNOWN_DEFAULT_ROLES.analyst, makeDeps());
     expect(Object.keys(toolSet.baseToolsOverride)).toContain("read");

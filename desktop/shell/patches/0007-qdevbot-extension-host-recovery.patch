@@ -1,0 +1,146 @@
+--- a/src/vs/workbench/services/extensions/common/abstractExtensionService.ts
++++ b/src/vs/workbench/services/extensions/common/abstractExtensionService.ts
+@@ -95,6 +95,7 @@
+ 
+ 	private readonly _extensionHostManagers = this._register(new ExtensionHostCollection());
+ 
++	private _qdevbotWindowShuttingDown = false;
+ 	private _resolveAuthorityAttempt: number = 0;
+ 
+ 	constructor(
+@@ -121,6 +122,15 @@
+ 		@IDialogService private readonly _dialogService: IDialogService,
+ 	) {
+ 		super();
++		this._register(this._lifecycleService.onBeforeShutdown(() => {
++			this._qdevbotWindowShuttingDown = true;
++		}));
++		this._register(this._lifecycleService.onShutdownVeto(() => {
++			this._qdevbotWindowShuttingDown = false;
++		}));
++		this._register(this._lifecycleService.onBeforeShutdownError(() => {
++			this._qdevbotWindowShuttingDown = false;
++		}));
+ 
+ 		this._hasLocalProcess = options.hasLocalProcess;
+ 		this._allowRemoteExtensionsInLocalWebWorker = options.allowRemoteExtensionsInLocalWebWorker;
+@@ -841,7 +851,11 @@
+ 	protected _onExtensionHostCrashed(extensionHost: IExtensionHostManager, code: number, signal: string | null): void {
+ 		console.error(`Extension host (${extensionHost.friendyName}) terminated unexpectedly. Code: ${code}, Signal: ${signal}`);
+ 		if (extensionHost.kind === ExtensionHostKind.LocalProcess) {
+-			this._doStopExtensionHosts();
++			if (this._productService.applicationName === 'qdevbot-desktop' && !this._qdevbotWindowShuttingDown) {
++				void this.startExtensionHosts().catch(error => this._logService.error('QDevBot extension host recovery failed', error));
++			} else {
++				void this._doStopExtensionHosts();
++			}
+ 		} else if (extensionHost.kind === ExtensionHostKind.Remote) {
+ 			if (signal) {
+ 				this._onRemoteExtensionHostCrashed(extensionHost, signal);
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -232,15 +232,35 @@
+-	const rotate = async (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): Promise<void> => {
++	const rotateBridge = (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): void => {
+ 		router.rotate(services.windowId, cause);
+ 		bridgeHandle = router.attach({
+ 			windowId: services.windowId,
+ 			deliver: (event) => {
+ 				const payload = (event as { payload?: unknown }).payload;
+ 				if (payload !== undefined) sendToWebview(payload);
+ 			},
+ 		});
+ 		bridgeGeneration = bridgeHandle.generation;
++	};
++	const rotate = async (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): Promise<void> => {
++		rotateBridge(cause);
+ 		await attachGeneration();
+ 	};
++	let extensionRecoveryPending = false;
++	services.registerExtensionHostLifecycle((state) => {
++		if (state === 'failed') {
++			if (extensionRecoveryPending) return;
++			extensionRecoveryPending = true;
++			root.setAttribute('data-qdevbot-bridge-state', 'recovering');
++			sendToWebview({ channel: 'adapter-diagnostics', diagnostics: { phase: 'failed', detail: 'The QDevBot extension host stopped. Recovering without replay.' } });
++			rotateBridge('extension-host-recovery');
++			return;
++		}
++		if (!extensionRecoveryPending) return;
++		void attachGeneration().then(() => {
++			extensionRecoveryPending = false;
++		}, error => {
++			sendToWebview({ channel: 'adapter-diagnostics', diagnostics: { phase: 'failed', detail: String((error as Error).message ?? error) } });
++		});
++	});
+ 
+ 	const webview = services.webviewService.createWebviewElement({
+ 		providedViewType: 'qdevbot.primaryWorkbench',
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+@@ -28,7 +28,8 @@
+ 	registerDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
+ 	registerNativeDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
+ 	registerDeepLinkSafeStateHandler(listener: () => void): { dispose(): void };
+ 	registerDelivery(listener: (input: unknown) => void): { dispose(): void };
++	registerExtensionHostLifecycle(listener: (state: 'failed' | 'recovered') => void): { dispose(): void };
+ 	pickDirectory(title: string): Promise<string | null>;
+ 	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
+ }
+@@ -41,8 +42,8 @@
+  * behind this boundary prevents the primary host from acquiring editor/view
+  * ownership while still using the concrete Code OSS webview implementation.
+  */
+ export async function resolveQdevbotWorkbenchServices(value: unknown): Promise<QdevbotWorkbenchServices> {
+-	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi, sandboxApi, storageApi] = await Promise.all([
++	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi, sandboxApi, storageApi, extensionApi] = await Promise.all([
+ 		import('../../webview/browser/webview.js'),
+ 		import('../../../../platform/commands/common/commands.js'),
+ 		import('../../../services/environment/electron-sandbox/environmentService.js'),
+@@ -54,6 +55,7 @@
+ 		import('../../../../platform/url/common/url.js'),
+ 		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
+ 		import('../../../../platform/storage/common/storage.js'),
++		import('../../../services/extensions/common/extensions.js'),
+ 	]);
+ 	const instantiationService = value as InstantiationService;
+ 	return instantiationService.invokeFunction((accessor) => {
+@@ -63,6 +65,10 @@
+ 		const fileDialogService = accessor.get<{ showOpenDialog(options: Record<string, unknown>): Promise<Array<{ fsPath: string }> | undefined> }>(dialogApi.IFileDialogService);
+ 		const urlService = accessor.get<{ registerHandler(handler: { handleURL(uri: Parameters<typeof urlApi.isQdevbotDesktopURL>[0]): Promise<boolean> }): { dispose(): void } }>(urlApi.IURLService);
+ 		const storageService = accessor.get<{ remove(key: string, scope: unknown): void }>(storageApi.IStorageService);
++		const extensionService = accessor.get<{
++			onDidChangeExtensionsStatus(listener: (identifiers: Array<{ value: string }>) => void): { dispose(): void };
++			getExtensionsStatus(): Record<string, { activationStarted: boolean }>;
++		}>(extensionApi.IExtensionService);
+ 		storageService.remove('qdevbot.primaryWorkbench.restore', storageApi.StorageScope.PROFILE);
+ 		const extensionRoot = uriApi.URI.file(`${environmentService.appRoot}/extensions/qdevbot-desktop`);
+ 		const asset = (name: string) => webviewUriApi.asWebviewUri(resourceApi.joinPath(extensionRoot, 'webview-ui', 'assets', name)).toString(true);
+@@ -99,6 +105,27 @@
+ 				return { dispose: () => sandboxApi.ipcRenderer.removeListener('vscode:qdevbotDeepLinkSafeState', handler) };
+ 			},
+ 			registerDelivery: (listener) => commandApi.CommandsRegistry.registerCommand('qdevbot.internal.deliver', (_accessor: unknown, input: unknown) => listener(input)),
++			registerExtensionHostLifecycle: (listener) => {
++				const extensionId = 'qdevbot.qdevbot-desktop';
++				let active = extensionService.getExtensionsStatus()[extensionId]?.activationStarted === true;
++				let observedActive = active;
++				let failed = false;
++				return extensionService.onDidChangeExtensionsStatus((identifiers) => {
++					if (!identifiers.some((identifier) => identifier.value.toLowerCase() === extensionId)) return;
++					const nextActive = extensionService.getExtensionsStatus()[extensionId]?.activationStarted === true;
++					if (active && !nextActive && observedActive) {
++						failed = true;
++						listener('failed');
++					} else if (!active && nextActive) {
++						observedActive = true;
++						if (failed) {
++							failed = false;
++							listener('recovered');
++						}
++					}
++					active = nextActive;
++				});
++			},
+ 			async pickDirectory(title) {
+ 				const selected = await fileDialogService.showOpenDialog({ title, qdevbotPurpose: 'project', canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
+ 				return selected?.[0]?.fsPath ?? null;

@@ -41,7 +41,7 @@ export async function runValidation(
 
 function execShell(command: string, timeoutMs: number): Promise<ValidationResult> {
   return new Promise((resolve) => {
-    const proc = spawn(command, { shell: true });
+    const proc = spawn(command, { windowsHide: true, shell: true });
     let stdout = "";
     let stderr = "";
     proc.stdout.on("data", (d) => (stdout += d.toString()));

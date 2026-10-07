@@ -4,10 +4,11 @@
  * InstrMCPAdapter, proxy tool, and transport auto-detection.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { useTestHome } from "./support/test-home.js";
 import { parseSSEResponse, HttpMCPTransport } from "../src/mcp/http-transport.js";
 import { ToolMetadataCache } from "../src/mcp/tool-cache.js";
 import { createTransportFromConfig } from "../src/mcp/manager.js";
@@ -305,6 +306,25 @@ describe("instrmcp proxy tool", () => {
     const result = await tool.execute("t6", { tool: "some_tool", args: {} }, undefined, undefined, undefined as any);
     const parsed = JSON.parse((result as any).content[0].text);
     expect(parsed.error).toContain("Connection refused");
+  });
+
+  it.each([
+    [{ status: "timeout", executed: true, has_output: false }, "instrmcp-timeout"],
+    [{ success: false, error: "No active cell" }, "instrmcp-tool-failed"],
+    [{ success: true, executed: true, has_error: true }, "instrmcp-tool-failed"],
+  ])("should surface semantic MCP failures as structured tool errors", async (mcpResult, code) => {
+    const { createInstrMCPProxyTool } = await import("../src/tools/instrmcp.js");
+    const tool = createInstrMCPProxyTool({ call: async () => ({
+      content: [{ type: "text", text: JSON.stringify(mcpResult) }],
+    }) } as any);
+    const result = await tool.execute("semantic-failure", { tool: "notebook_execute_active_cell", args: {} }, undefined, undefined, undefined as any);
+    const parsed = JSON.parse((result as any).content[0].text);
+    expect(parsed).toMatchObject({
+      ok: false,
+      error: { code },
+      tool: "notebook_execute_active_cell",
+      result: mcpResult,
+    });
   });
 
   it("should handle resources list operation", async () => {
@@ -940,9 +960,11 @@ describe("instrmcp proxy tool — disabled tool filtering", () => {
     const tool = createInstrMCPProxyTool(mockAdapter as any);
     const result = await tool.execute("t2", { tool: "notebook_run_cell", args: {} }, undefined, undefined, undefined as any);
     const parsed = JSON.parse((result as any).content[0].text);
-    // After unwrapMCPResult fix, the MCP envelope is unwrapped before textResult(),
-    // so parsed is the inner error object directly (no double-wrapping)
-    expect(parsed.error).toContain("disabled");
+    expect(parsed).toMatchObject({
+      ok: false,
+      error: { code: "instrmcp-tool-failed", message: expect.stringContaining("disabled") },
+      tool: "notebook_run_cell",
+    });
   });
 
   it("getToolNames excludes disabled tools", () => {
@@ -1044,18 +1066,15 @@ describe("ToolMetadataCache — resources", () => {
 
 describe("InstrMCPAdapter status() — resource counts", () => {
   let tmpHome: string;
-  let originalHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    // Redirect HOME so the adapter's CACHE_DIR points at a temp dir
-    originalHome = process.env.HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-"));
-    process.env.HOME = tmpHome;
+    restoreHome = useTestHome(tmpHome);
   });
 
   afterEach(() => {
-    if (originalHome !== undefined) process.env.HOME = originalHome;
-    else delete process.env.HOME;
+    restoreHome();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -1113,19 +1132,185 @@ describe("InstrMCPAdapter status() — resource counts", () => {
   });
 });
 
+describe("InstrMCPAdapter consent-gated connection", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("can connect transport and tool metadata without reading instrument inventory", async () => {
+    const { InstrMCPManager } = await import("../src/mcp/manager.js");
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    vi.spyOn(InstrMCPManager.prototype, "connect").mockResolvedValue();
+    vi.spyOn(InstrMCPManager.prototype, "getTools").mockReturnValue([]);
+    vi.spyOn(InstrMCPManager.prototype, "getResources").mockReturnValue([]);
+    const discover = vi.spyOn(InstrMCPAdapter.prototype, "discoverInstruments");
+
+    const adapter = new InstrMCPAdapter({ url: "http://127.0.0.1:8123/mcp" });
+    await adapter.connect({ discoverInstruments: false });
+
+    expect(InstrMCPManager.prototype.connect).toHaveBeenCalledOnce();
+    expect(discover).not.toHaveBeenCalled();
+  });
+});
+
+describe("InstrMCPManager failed handshake over STDIO", () => {
+  // A stand-in STDIO MCP server that records its PID and fails initialize,
+  // either with a JSON-RPC error or by agreeing a protocol version qdevBot
+  // does not speak. It stays alive for as long as its stdin is open.
+  const FAKE_STDIO_SERVER = [
+    "import { appendFileSync } from 'node:fs';",
+    "import { createInterface } from 'node:readline';",
+    "const [pidFile, mode] = process.argv.slice(2);",
+    "appendFileSync(pidFile, `${process.pid}\\n`);",
+    "createInterface({ input: process.stdin }).on('line', (line) => {",
+    "  const message = JSON.parse(line);",
+    "  if (message.id === undefined) return;",
+    "  const reply = mode === 'error'",
+    "    ? { jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'unsupported client' } }",
+    "    : { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2099-01-01', capabilities: {} } };",
+    "  process.stdout.write(JSON.stringify(reply) + '\\n');",
+    "});",
+  ].join("\n");
+
+  it("stops the child of every failed handshake, across repeated tool calls", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const root = mkdtempSync(join(tmpdir(), "qdevbot-stdio-handshake-"));
+    const script = join(root, "fake-stdio-mcp.mjs");
+    const pidFile = join(root, "pids.txt");
+    writeFileSync(script, FAKE_STDIO_SERVER);
+    const spawned = (): number[] => existsSync(pidFile)
+      ? readFileSync(pidFile, "utf8").split("\n").filter(Boolean).map(Number)
+      : [];
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      for (const [mode, failure] of [
+        ["error", /MCP error -32602: unsupported client/],
+        ["mismatch", /agreed protocol version "2099-01-01"/],
+      ] as const) {
+        const adapter = new InstrMCPAdapter(
+          { command: process.execPath, args: [script, pidFile, mode] },
+          { ignoreConfiguredDisabledTools: true },
+        );
+        // Each call finds the adapter disconnected and connects again.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          await expect(adapter.call("notebook_server_status")).rejects.toThrow(failure);
+        }
+        expect(adapter.isConnected()).toBe(false);
+      }
+      expect(spawned()).toHaveLength(6);
+      expect(spawned().filter(alive)).toEqual([]);
+    } finally {
+      for (const pid of spawned()) if (alive(pid)) process.kill(pid);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("InstrMCPAdapter consent-page gate", () => {
+  it("asks the gate before every consent-gated call and sends nothing it declines", async () => {
+    const { InstrMCPAdapter, INSTRMCP_CONSENTED_TOOLS } = await import("../src/mcp/instrmcp-adapter.js");
+    let refusal: string | null = "JupyterLab consent page is not attached; reopen the control notebook.";
+    const gate = vi.fn(async () => refusal);
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" }, { consentedCallGate: gate });
+    const manager = (adapter as unknown as { manager: { callTool: ReturnType<typeof vi.fn> } }).manager;
+    manager.callTool = vi.fn(async () => ({ content: [{ type: "text", text: '{"success":true}' }] }));
+    const dispatch = (name: string) => (adapter as unknown as {
+      dispatchToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+    }).dispatchToolCall(name, {});
+
+    for (const tool of INSTRMCP_CONSENTED_TOOLS) {
+      await expect(dispatch(tool)).resolves.toEqual({
+        content: [{ type: "text", text: JSON.stringify({ success: false, error: refusal }) }],
+      });
+    }
+    expect(gate).toHaveBeenCalledTimes(INSTRMCP_CONSENTED_TOOLS.size);
+    expect(manager.callTool).not.toHaveBeenCalled();
+
+    // Reads never wait for consent and are not gated.
+    await dispatch("qcodes_get_parameter_values");
+    expect(gate).toHaveBeenCalledTimes(INSTRMCP_CONSENTED_TOOLS.size);
+    expect(manager.callTool).toHaveBeenCalledWith("qcodes_get_parameter_values", {});
+
+    refusal = null;
+    await expect(dispatch("notebook_apply_patch")).resolves.toEqual({
+      content: [{ type: "text", text: '{"success":true}' }],
+    });
+    // A consent-gated call carries the check to run again before any resend.
+    expect(manager.callTool).toHaveBeenCalledWith("notebook_apply_patch", {}, { beforeResend: expect.any(Function) });
+  });
+});
+
+describe("InstrMCPAdapter side-effect-free dataset inspection", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("forces database_get_dataset_info to return data without adding or executing a notebook cell", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const adapter = new InstrMCPAdapter({ url: "http://test/mcp" });
+    const manager = (adapter as unknown as { manager: { callTool: ReturnType<typeof vi.fn> } }).manager;
+    manager.callTool = vi.fn(async () => ({ content: [] }));
+
+    await (adapter as unknown as {
+      dispatchToolCall: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+    }).dispatchToolCall("database_get_dataset_info", {
+      id: 7,
+      detailed: true,
+      code_suggestion: true,
+    });
+
+    expect(manager.callTool).toHaveBeenCalledWith("database_get_dataset_info", {
+      id: 7,
+      detailed: true,
+      code_suggestion: false,
+    });
+  });
+
+  it("does not rewrite ordinary InstrMCP calls", async () => {
+    const { sideEffectFreeInstrMcpArgs } = await import("../src/mcp/instrmcp-adapter.js");
+    const args = { name: "demo_gate", detailed: false };
+    expect(sideEffectFreeInstrMcpArgs("qcodes_instrument_info", args)).toBe(args);
+  });
+});
+
+describe("InstrMCPAdapter Desktop sweep guidance", () => {
+  it("replaces suggestions for a sweep wait tool that Desktop intentionally hides", async () => {
+    const { normalizeDesktopInstrMcpGuidance } = await import("../src/mcp/instrmcp-adapter.js");
+    const result = {
+      content: [{
+        type: "text",
+        text: '{"suggestion":"Use measureit_wait_for_sweep with sweep name map2d to wait."}',
+      }],
+      details: {},
+    };
+
+    const normalized = normalizeDesktopInstrMcpGuidance(result) as typeof result;
+    expect(normalized.content[0].text).not.toContain("measureit_wait_for_sweep");
+    expect(normalized.content[0].text).toContain("bounded measureit_get_status");
+    expect(normalized.content[0].text).toContain("return controlled parameters to safe values");
+  });
+
+  it("preserves ordinary MCP results by identity", async () => {
+    const { normalizeDesktopInstrMcpGuidance } = await import("../src/mcp/instrmcp-adapter.js");
+    const result = { content: [{ type: "text", text: '{"status":"completed"}' }] };
+    expect(normalizeDesktopInstrMcpGuidance(result)).toBe(result);
+  });
+});
+
 describe("InstrMCPAdapter search() — merges resources", () => {
   let tmpHome: string;
-  let originalHome: string | undefined;
+  let restoreHome: () => void;
 
   beforeEach(() => {
-    originalHome = process.env.HOME;
     tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-search-"));
-    process.env.HOME = tmpHome;
+    restoreHome = useTestHome(tmpHome);
   });
 
   afterEach(() => {
-    if (originalHome !== undefined) process.env.HOME = originalHome;
-    else delete process.env.HOME;
+    restoreHome();
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
@@ -1212,5 +1397,48 @@ describe("InstrMCPAdapter search() — merges resources", () => {
     expect(hits).toHaveLength(1);
     expect(hits[0].kind).toBe("tool");
     expect(hits[0].uri).toBeUndefined();
+  });
+});
+
+describe("InstrMCPAdapter policy-disabled tools", () => {
+  let tmpHome: string;
+  let restoreHome: () => void;
+
+  beforeEach(() => {
+    tmpHome = mkdtempSync(join(tmpdir(), "qdevbot-home-policy-"));
+    restoreHome = useTestHome(tmpHome);
+  });
+
+  afterEach(() => {
+    restoreHome();
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  it("removes policy-disabled tools from every cached discovery surface", async () => {
+    const { InstrMCPAdapter } = await import("../src/mcp/instrmcp-adapter.js");
+    const cachePath = join(tmpHome, ".qdevbot", "mcp-cache", "instrMCP.json");
+    new ToolMetadataCache(cachePath, "http://test/mcp").save([
+      { name: "measureit_get_status", description: "read status", annotations: { readOnlyHint: true } },
+      { name: "measureit_kill_sweep", description: "kill sweep", annotations: { readOnlyHint: false } },
+    ]);
+    const adapter = new InstrMCPAdapter(
+      { url: "http://test/mcp" },
+      { additionalDisabledTools: ["measureit_kill_sweep"] },
+    );
+
+    expect(adapter.getToolNames()).toEqual(["measureit_get_status"]);
+    expect(adapter.getTools().map((tool) => tool.name)).toEqual(["measureit_get_status"]);
+    expect(adapter.getToolCount()).toBe(1);
+    expect(adapter.status()).toMatchObject({ toolCount: 1, categories: { measureit: 1 } });
+    expect(adapter.search("kill")).toEqual([]);
+    await expect(adapter.describe("measureit_kill_sweep")).resolves.toBeNull();
+    expect(adapter.getAnnotations().has("measureit_kill_sweep")).toBe(false);
+    await expect(adapter.call("measureit_kill_sweep")).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify({
+        error: 'Tool "measureit_kill_sweep" is disabled by QDevBot policy.',
+      }) }],
+    });
+    expect(() => adapter.setToolEnabled("measureit_kill_sweep", true)).toThrow(/safety policy/i);
+    expect(() => adapter.setToolEnabled("invented_tool", false)).toThrow(/unknown instrmcp tool/i);
   });
 });

@@ -21,6 +21,11 @@ __pycache__/
 # Testing
 .pytest_cache/
 coverage/
+.cache/
+.tmp/
+tests/desktop-codeoss/artifacts/
+tests/desktop-release/artifacts/
+tests/desktop-release/tests/
 
 # Logs
 logs/
@@ -99,9 +104,20 @@ Thumbs.db
 
 # Brainstorming visual companion (mockups + state)
 .superpowers/
+.worktrees/
 
 # Archives (prompt & plan history — shared)
 *.zip
 
 # Stale artifact
 undefined/
+# Everything the build and the release harness leave behind. The three cache
+# subdirectories were listed individually, which left loose files beside them
+# tracked — the release harness writes its report and several logs straight into
+# .cache/. Nothing under .cache/ is meant to be committed and it reaches several
+# gigabytes, so ignore the directory itself.
+.cache/
+# A pattern containing a slash is anchored to this file's directory, so
+# `artifacts/desktop-release/` never matched the place the harness actually
+# writes, tests/desktop-release/artifacts/. Match it wherever it appears.
+**/artifacts/desktop-release/

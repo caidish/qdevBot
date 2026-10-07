@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, cpSync, existsSync, readFileSync, readdirSync } from "fs";
+import { mkdtempSync, mkdirSync, rmSync, cpSync, existsSync, readFileSync, readdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { resolve, dirname } from "path";
@@ -23,28 +23,34 @@ const mockPrompt = vi.fn<any>().mockResolvedValue(undefined);
 const mockSubscribe = vi.fn();
 const mockGetContextUsage = vi.fn(() => ({ tokens: 5000, contextWindow: 200000, percent: 3 }));
 const mockSessionDispose = vi.fn();
+const mockAbort = vi.fn<any>().mockResolvedValue(undefined);
 const mockSetAutoCompaction = vi.fn();
 const mockReload = vi.fn().mockResolvedValue(undefined);
 
-vi.mock("@mariozechner/pi-agent-core", async () => {
-  const actual = await vi.importActual<typeof import("@mariozechner/pi-agent-core")>("@mariozechner/pi-agent-core");
+vi.mock("@earendil-works/pi-agent-core", async () => {
+  const actual = await vi.importActual<typeof import("@earendil-works/pi-agent-core")>("@earendil-works/pi-agent-core");
   return {
     ...actual,
-    Agent: vi.fn().mockImplementation(() => ({})),
+    Agent: vi.fn().mockImplementation(function MockAgent() {
+      return {};
+    }),
   };
 });
 
-vi.mock("@mariozechner/pi-coding-agent", async () => {
-  const actual = await vi.importActual<typeof import("@mariozechner/pi-coding-agent")>("@mariozechner/pi-coding-agent");
+vi.mock("@earendil-works/pi-coding-agent", async () => {
+  const actual = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>("@earendil-works/pi-coding-agent");
   return {
     ...actual,
-    AgentSession: vi.fn().mockImplementation((opts: any) => ({
-      setAutoCompactionEnabled: mockSetAutoCompaction,
-      subscribe: mockSubscribe,
-      prompt: mockPrompt,
-      getContextUsage: mockGetContextUsage,
-      dispose: mockSessionDispose,
-    })),
+    AgentSession: vi.fn().mockImplementation(function MockAgentSession(_opts: any) {
+      return {
+        setAutoCompactionEnabled: mockSetAutoCompaction,
+        subscribe: mockSubscribe,
+        prompt: mockPrompt,
+        abort: mockAbort,
+        getContextUsage: mockGetContextUsage,
+        dispose: mockSessionDispose,
+      };
+    }),
     SessionManager: {
       ...actual.SessionManager,
       inMemory: vi.fn().mockReturnValue({}),
@@ -53,9 +59,9 @@ vi.mock("@mariozechner/pi-coding-agent", async () => {
       ...actual.SettingsManager,
       inMemory: vi.fn().mockReturnValue({}),
     },
-    DefaultResourceLoader: vi.fn().mockImplementation(() => ({
-      reload: mockReload,
-    })),
+    DefaultResourceLoader: vi.fn().mockImplementation(function MockDefaultResourceLoader() {
+      return { reload: mockReload };
+    }),
   };
 });
 
@@ -66,7 +72,7 @@ import { MemoryManager } from "../src/memory/index.js";
 import type { InstrMCPAdapter } from "../src/mcp/instrmcp-adapter.js";
 import type { ToolAnnotations } from "../src/mcp/types.js";
 import type { QdevBotConfig } from "../src/config.js";
-import { AgentSession } from "@mariozechner/pi-coding-agent";
+import { AgentSession } from "@earendil-works/pi-coding-agent";
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
@@ -152,6 +158,7 @@ describe("SubagentRunner lifecycle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockPrompt.mockResolvedValue(undefined);
+    mockAbort.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -181,6 +188,74 @@ describe("SubagentRunner lifecycle", () => {
     expect(result.findings[0]).toContain("submit_result");
     expect(result.warnings[0]).toContain("submit_result");
     expect(result.transcriptPath).toContain("scout.md");
+  });
+
+  it("builds delegated file tools in the effective session folder", async () => {
+    const setup = createRunnerDeps();
+    tmpDir = setup.tmpDir;
+    logDir = setup.logDir;
+    memoryManager = setup.memoryManager;
+    const recordedFolder = join(tmpDir, "recorded-session-folder");
+    mkdirSync(recordedFolder, { recursive: true });
+    setup.deps.cwd = recordedFolder;
+
+    const runner = new SubagentRunner(setup.deps);
+    await runner.run({ role: "worker", task: "write one delegated file" });
+    const sessionOptions = vi.mocked(AgentSession).mock.calls.at(-1)?.[0] as any;
+    const writeTool = sessionOptions.baseToolsOverride.write;
+    expect(writeTool).toBeDefined();
+    await writeTool.execute("delegated-write", { path: "delegated.txt", content: "recorded cwd" });
+    expect(readFileSync(join(recordedFolder, "delegated.txt"), "utf8")).toBe("recorded cwd");
+    expect(existsSync(join(process.cwd(), "delegated.txt"))).toBe(false);
+  });
+
+  it("publishes active-run state for Desktop supervision", async () => {
+    const setup = createRunnerDeps();
+    tmpDir = setup.tmpDir;
+    logDir = setup.logDir;
+    memoryManager = setup.memoryManager;
+    let release!: () => void;
+    mockPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const runner = new SubagentRunner(setup.deps);
+    const snapshots: number[] = [];
+    const unsubscribe = runner.subscribeActivity(() => snapshots.push(runner.getActiveRuns().length));
+
+    const running = runner.run({ role: "scout", task: "Inspect Station" });
+    await vi.waitFor(() => {
+      expect(mockPrompt).toHaveBeenCalledOnce();
+      expect(runner.getActiveRuns()).toMatchObject([
+        { role: "scout", task: "Inspect Station", status: "running" },
+      ]);
+    });
+    release();
+    await running;
+    unsubscribe();
+
+    expect(runner.getActiveRuns()).toEqual([]);
+    expect(snapshots).toEqual([1, 0]);
+  });
+
+  it("aborts every live subagent execution and waits for authoritative reconciliation", async () => {
+    const setup = createRunnerDeps();
+    tmpDir = setup.tmpDir;
+    logDir = setup.logDir;
+    memoryManager = setup.memoryManager;
+    let release!: () => void;
+    mockPrompt.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    mockAbort.mockImplementationOnce(async () => { release(); });
+    const runner = new SubagentRunner(setup.deps);
+
+    const running = runner.run({ role: "scout", task: "Inspect Station" });
+    await vi.waitFor(() => {
+      expect(mockPrompt).toHaveBeenCalledOnce();
+      expect(runner.getActiveRuns()).toHaveLength(1);
+    });
+    const activeId = runner.getActiveRuns()[0]!.id;
+
+    await expect(runner.abortAll(1_000)).resolves.toEqual({ requestedIds: [activeId], remainingIds: [] });
+    expect(mockAbort).toHaveBeenCalledOnce();
+    await running;
+    expect(runner.getActiveRuns()).toEqual([]);
   });
 
   it("captures submit_result when subagent calls it", async () => {

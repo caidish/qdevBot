@@ -1,0 +1,1809 @@
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -38,5 +38,4 @@ const portable = configurePortable(product);
+ 
+-const args = parseCLIArgs();
+ // qdevbot-extension-policy: user extensions disabled
+ const qdevbotForbiddenExtensionArguments = [
+ 	'--extensions-dir',
+@@ -59,6 +58,26 @@
+ 	app.exit(64);
+ 	throw new Error(message);
+ }
++// Code OSS parses process.argv again inside its main bundle. Sanitize that
++// canonical source before either parser can restore stock editor inputs.
++const qdevbotArgumentsWithValues = new Set(['--file-uri', '--folder-uri', '--profile']);
++const qdevbotArgumentsWithoutValues = new Set(['--profile-temp', '--goto', '--diff', '--merge', '--add']);
++const qdevbotSanitizedArgv = process.argv.slice(0, 1);
++for (let index = 1; index < process.argv.length; index++) {
++	const argument = process.argv[index];
++	const equals = argument.indexOf('=');
++	const flag = equals === -1 ? argument : argument.slice(0, equals);
++	if (qdevbotArgumentsWithValues.has(flag)) {
++		if (equals === -1) index++;
++		continue;
++	}
++	if (qdevbotArgumentsWithoutValues.has(flag)) continue;
++	if (argument.startsWith('-') || argument.startsWith(`${product.urlProtocol}://`)) {
++		qdevbotSanitizedArgv.push(argument);
++	}
++}
++process.argv.splice(0, process.argv.length, ...qdevbotSanitizedArgv);
++const args = parseCLIArgs();
+ // Code - OSS interprets this as disabling non-built-in extensions. The
+ // packaged built-in directory is independently reduced to our allowlist.
+ args['disable-extensions'] = true;
+@@ -174,5 +193,8 @@
+ // Load our code once ready
+ app.once('ready', function () {
++	// Expose the native QDevBot window and its safety controls to Windows UI Automation.
++	if (process.platform === 'win32' && product.applicationName === 'qdevbot-desktop') app.setAccessibilitySupportEnabled(true);
++
+ 	if (args['trace']) {
+ 		const traceOptions = {
+ 			categoryFilter: args['trace-category-filter'] || '*',
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -77,7 +77,7 @@
+ import { LinuxUpdateService } from '../../platform/update/electron-main/updateService.linux.js';
+ import { SnapUpdateService } from '../../platform/update/electron-main/updateService.snap.js';
+ import { Win32UpdateService } from '../../platform/update/electron-main/updateService.win32.js';
+-import { IOpenURLOptions, IURLService } from '../../platform/url/common/url.js';
++import { IOpenURLOptions, isQdevbotDesktopURL, IURLService } from '../../platform/url/common/url.js';
+ import { URLHandlerChannelClient, URLHandlerRouter } from '../../platform/url/common/urlIpc.js';
+ import { NativeURLService } from '../../platform/url/common/urlService.js';
+ import { ElectronURLListener } from '../../platform/url/electron-main/electronUrlListener.js';
+@@ -118,7 +118,19 @@
+ import { AuxiliaryWindowsMainService } from '../../platform/auxiliaryWindow/electron-main/auxiliaryWindowsMainService.js';
+ import { normalizeNFC } from '../../base/common/normalization.js';
+ import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
++import { QdevbotMainSupervisorClient } from './qdevbotMainSupervisorClient.js';
++import { QdevbotSafetyAuthority } from './qdevbotSafetyMain.js';
+ 
++type QdevbotSafetyOwner = { ownerId: string; revision: number };
++type QdevbotSafetyTarget = { projectId: string; experimentId: string };
++type QdevbotSafetySnapshot = {
++	state: 'idle' | 'control' | 'degraded';
++	projectId: string | null;
++	experimentId: string | null;
++	ownerId?: string;
++	revision?: number;
++};
++
+ /**
+  * The main VS Code application. There will only ever be one instance,
+  * even if the user starts many instances (e.g. from the command line).
+@@ -133,6 +145,13 @@
+ 	private windowsMainService: IWindowsMainService | undefined;
+ 	private auxiliaryWindowsMainService: IAuxiliaryWindowsMainService | undefined;
+ 	private nativeHostMainService: INativeHostMainService | undefined;
++	private qdevbotSupervisorClient: QdevbotMainSupervisorClient | undefined;
++	private qdevbotSafetyAuthority: QdevbotSafetyAuthority | undefined;
++	private qdevbotSafetyOwner: QdevbotSafetyOwner | null = null;
++	private qdevbotSafetyOwnerKey: string | undefined;
++	private qdevbotSafetyRevision = 0;
++	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
++	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
+ 
+ 	constructor(
+ 		private readonly mainProcessNodeIpcServer: NodeIPCServer,
+@@ -149,11 +168,106 @@
+ 		@IUserDataProfilesMainService private readonly userDataProfilesMainService: IUserDataProfilesMainService
+ 	) {
+ 		super();
++		if (this.productService.applicationName === 'qdevbot-desktop') this.registerQdevbotSafetyAuthority();
+ 
+ 		this.configureSession();
+ 		this.registerListeners();
++	}
++
++	private registerQdevbotSafetyAuthority(): void {
++		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient();
++		this.qdevbotSafetyAuthority = new QdevbotSafetyAuthority({
++			now: () => Date.now(),
++			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
++			currentOwner: () => this.qdevbotSafetyOwner,
++			dispatch: input => this.dispatchQdevbotSafety(input),
++		});
++		validatedIpcMain.handle('vscode:qdevbotSafety', async (event, action: unknown, input: unknown) => {
++			if (!['refresh', 'stop', 'emergencyStop'].includes(String(action))) throw new Error('Unknown QDevBot main-process safety action.');
++			const snapshot = await this.refreshQdevbotSafety();
++			if (action === 'refresh') return snapshot;
++			const owner = this.qdevbotSafetyOwner;
++			const candidate = input && typeof input === 'object' ? input as Record<string, unknown> : {};
++			if (!owner || candidate.ownerId !== owner.ownerId || candidate.revision !== owner.revision) throw new Error('STALE_SAFETY_OWNER');
++			const operationKey = `${owner.ownerId}:${owner.revision}:${String(action)}`;
++			let operation = this.qdevbotSafetyOperations.get(operationKey);
++			if (!operation) {
++				operation = this.executeQdevbotSafety(String(action) as 'stop' | 'emergencyStop', event.sender.id, owner)
++					.catch(error => { this.qdevbotSafetyOperations.delete(operationKey); throw error; });
++				this.qdevbotSafetyOperations.set(operationKey, operation);
++			}
++			return operation;
++		});
++		this._register({ dispose: () => {
++			validatedIpcMain.removeHandler('vscode:qdevbotSafety');
++			client.dispose();
++		} });
++	}
++
++	private async executeQdevbotSafety(action: 'stop' | 'emergencyStop', senderId: number, owner: QdevbotSafetyOwner): Promise<QdevbotSafetySnapshot> {
++		const authority = this.qdevbotSafetyAuthority!;
++		const operationId = generateUuid();
++		if (action === 'stop') {
++			const preview = await authority.previewStop({ senderId, ...owner });
++			if (!preview.ok) throw new Error(preview.code);
++			const result = await authority.executeStop({ senderId, ...owner, previewToken: preview.value.token, operationId });
++			if (!result.ok) throw new Error(result.code);
++		} else {
++			const result = await authority.executeEmergencyStop({ senderId, ...owner, operationId });
++			if (!result.ok) throw new Error(result.code);
++		}
++		return await this.refreshQdevbotSafety();
+ 	}
+ 
++	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
++		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
++		if (!target) throw new Error('STALE_SAFETY_OWNER');
++		if (input.method === 'experiment.stop') {
++			this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('experiment.stop.preview', target));
++			return this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('experiment.stop', target));
++		}
++		if (input.method === 'experiment.emergencyStop') {
++			return this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('experiment.emergencyStop', { ...target, reason: 'native-main-safety-authority' }));
++		}
++		throw new Error('Unknown QDevBot safety dispatch.');
++	}
++
++	private async refreshQdevbotSafety(): Promise<QdevbotSafetySnapshot> {
++		const payload = this.unwrapQdevbotResponse(await this.qdevbotSupervisorClient!.request('desktop.state.get', {}));
++		const project = payload.project as { projectId?: unknown } | null | undefined;
++		const runtime = payload.runtime as { controlExperimentId?: unknown; controlSessionId?: unknown; safetyLock?: unknown } | undefined;
++		if (typeof project?.projectId !== 'string' || typeof runtime?.controlExperimentId !== 'string') {
++			this.qdevbotSafetyOwner = null;
++			this.qdevbotSafetyOwnerKey = undefined;
++			this.qdevbotSafetyTargets.clear();
++			this.qdevbotSafetyOperations.clear();
++			return { state: runtime?.safetyLock === true ? 'degraded' : 'idle', projectId: null, experimentId: null };
++		}
++		const ownerKey = `${project.projectId}:${runtime.controlExperimentId}:${String(runtime.controlSessionId ?? 'starting')}`;
++		if (ownerKey !== this.qdevbotSafetyOwnerKey) {
++			this.qdevbotSafetyOwnerKey = ownerKey;
++			this.qdevbotSafetyRevision += 1;
++			this.qdevbotSafetyTargets.clear();
++			this.qdevbotSafetyOperations.clear();
++		}
++		const owner = this.qdevbotSafetyOwner = { ownerId: ownerKey, revision: this.qdevbotSafetyRevision };
++		this.qdevbotSafetyTargets.set(owner.ownerId, { projectId: project.projectId, experimentId: runtime.controlExperimentId });
++		return {
++			state: runtime.safetyLock === true ? 'degraded' : 'control',
++			projectId: project.projectId,
++			experimentId: runtime.controlExperimentId,
++			...owner,
++		};
++	}
++
++	private unwrapQdevbotResponse(response: Record<string, unknown>): Record<string, unknown> {
++		if (response.ok !== true || !response.payload || typeof response.payload !== 'object') {
++			const error = response.error as { message?: unknown } | undefined;
++			throw new Error(typeof error?.message === 'string' ? error.message : 'QDevBot supervisor rejected the main-process request.');
++		}
++		return response.payload as Record<string, unknown>;
++	}
++
+ 	private configureSession(): void {
+ 
+ 		//#region Security related measures (https://electronjs.org/docs/tutorial/security)
+@@ -400,5 +514,16 @@
+ 		app.on('web-contents-created', (event, contents) => {
+ 
++			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
++				contents.on('before-input-event', (event, input) => {
++					if (input.type !== 'keyDown' || input.key.toLowerCase() !== 'w' || !input.meta || input.control || input.alt || input.shift || input.isAutoRepeat) return;
++					const owner = BrowserWindow.fromWebContents(contents)
++						?? BrowserWindow.fromWebContents(contents.hostWebContents);
++					if (!owner) return;
++					event.preventDefault();
++					owner.close();
++				});
++			}
++
+ 			// Auxiliary Window: delegate to `AuxiliaryWindow` class
+ 			if (contents?.opener?.url.startsWith(`${Schemas.vscodeFileResource}://${VSCODE_AUTHORITY}/`)) {
+ 				this.logService.trace('[aux window]  app.on("web-contents-created"): Registering auxiliary window');
+@@ -878,6 +1003,10 @@
+ 
+ 	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
+ 		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
++		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
++			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
++			return true;
++		}
+ 
+ 		// Support 'workspace' URLs (https://github.com/microsoft/vscode/issues/124263)
+ 		if (uri.scheme === this.productService.urlProtocol && uri.path === 'workspace') {
+--- a/src/vs/code/electron-sandbox/workbench/workbench.ts
++++ b/src/vs/code/electron-sandbox/workbench/workbench.ts
+@@ -22,6 +22,16 @@
+ 
+ 	function showSplash(configuration: INativeWindowConfiguration) {
+ 		performance.mark('code/willShowPartsSplash');
++		if (configuration.appRoot) {
++			const brandedSplash = document.createElement('div');
++			brandedSplash.id = 'qdevbot-bootstrap-skeleton';
++			brandedSplash.setAttribute('aria-label', 'Starting QDevBot Desktop');
++			brandedSplash.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;background:#0b1018;color:#94a3b8;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
++			brandedSplash.textContent = 'Starting QDevBot Desktop…';
++			window.document.body.appendChild(brandedSplash);
++			performance.mark('code/didShowPartsSplash');
++			return;
++		}
+ 
+ 		let data = configuration.partsSplash;
+ 		if (data) {
+--- a/src/vs/workbench/electron-sandbox/desktop.main.ts
++++ b/src/vs/workbench/electron-sandbox/desktop.main.ts
+@@ -61,6 +61,7 @@
+ import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
+ import { applyZoom } from '../../platform/window/electron-sandbox/window.js';
+ import { mainWindow } from '../../base/browser/window.js';
++import '../contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.js';
+ 
+ export class DesktopMain extends Disposable {
+ 
+@@ -129,6 +130,7 @@
+ 
+ 		// Startup
+ 		const instantiationService = workbench.startup();
++		globalThis.__qdevbotAttachWorkbenchServices?.(instantiationService);
+ 
+ 		// Window
+ 		this._register(instantiationService.createInstance(NativeWindow));
+--- a/src/vs/workbench/electron-sandbox/window.ts
++++ b/src/vs/workbench/electron-sandbox/window.ts
+@@ -136,6 +136,11 @@
+ 	}
+ 
+ 	protected registerListeners(): void {
++		this._register(addDisposableListener(mainWindow, EventType.KEY_DOWN, (event: KeyboardEvent) => {
++			const key = event.key.toLowerCase();
++			const blocked = key === 'f1' || (event.metaKey && ['p', 'b', 'j', 'e', 'x', 'o'].includes(key));
++			if (blocked) EventHelper.stop(event, true);
++		}));
+ 
+ 		// Layout
+ 		this._register(addDisposableListener(mainWindow, EventType.RESIZE, () => this.layoutService.layout()));
+--- a/src/vs/workbench/browser/workbench.ts
++++ b/src/vs/workbench/browser/workbench.ts
+@@ -119,6 +119,7 @@
+ 
+ 	startup(): IInstantiationService {
+ 		try {
++			this.parent.setAttribute('data-qdevbot-stock-workbench', 'inert-pending-host');
+ 
+ 			// Configure emitter leak warning threshold
+ 			this._register(setGlobalLeakWarningThreshold(175));
+--- a/src/vs/workbench/contrib/webview/browser/webview.ts
++++ b/src/vs/workbench/contrib/webview/browser/webview.ts
+@@ -78,6 +78,14 @@
+ 	readonly contentOptions: WebviewContentOptions;
+ 
+ 	readonly extension: WebviewExtensionDescription | undefined;
++
++	/** Body-level QDevBot host callbacks, intentionally outside editor/view ownership. */
++	readonly qdevbotHost?: {
++		onCreated(send: (message: unknown) => Promise<boolean>): void;
++		onMessage(message: unknown, send: (message: unknown) => Promise<boolean>): void;
++		onReload(): void;
++		onFatalError(message: string): void;
++	};
+ }
+ 
+ export const enum WebviewContentPurpose {
+@@ -269,6 +277,12 @@
+  * Basic webview rendered directly in the dom
+  */
+ export interface IWebviewElement extends IWebview {
++	/** CSP source used by content mounted in this concrete webview. */
++	readonly cspSource: string;
++
++	/** HTML content for body-level hosts that do not use an editor input. */
++	html: string;
++
+ 	/**
+ 	 * Append the webview to a HTML element.
+ 	 *
+--- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
++++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+@@ -313,7 +313,15 @@
+ 		this._register(this.on('drag', (event) => {
+ 			this.handleDragEvent('drag', event);
+ 		}));
+ 
++		if (initInfo.qdevbotHost) {
++			const send = (message: unknown) => this.postMessage(message);
++			initInfo.qdevbotHost.onCreated(send);
++			this._register(this.onMessage((event) => initInfo.qdevbotHost!.onMessage(event.message, send)));
++			this._register(this.onDidReload(() => initInfo.qdevbotHost!.onReload()));
++			this._register(this.onFatalError((event) => initInfo.qdevbotHost!.onFatalError(event.message)));
++		}
++
+ 		if (initInfo.options.enableFindWidget) {
+ 			this._webviewFindWidget = this._register(instantiationService.createInstance(WebviewFindWidget, this));
+ 		}
+@@ -610,8 +618,20 @@
+ 			this._onDidReload.fire();
+ 			subscription.dispose();
+ 		}));
++	}
++
++	public get cspSource(): string {
++		return webviewGenericCspSource;
++	}
++
++	public get html(): string {
++		return this._content.html;
+ 	}
+ 
++	public set html(value: string) {
++		this.setHtml(value);
++	}
++
+ 	public setHtml(html: string) {
+ 		this.doUpdateContent({ ...this._content, html });
+ 		this._onDidHtmlChange.fire(html);
+--- a/src/vs/platform/dialogs/common/dialogs.ts
++++ b/src/vs/platform/dialogs/common/dialogs.ts
+@@ -226,6 +226,8 @@
+ }
+ 
+ export interface IOpenDialogOptions {
++	/** Restricts a native selection to one QDevBot-owned picker transaction. */
++	readonly qdevbotPurpose?: 'project' | 'station' | 'driver' | 'runtime' | 'diagnostics' | 'output' | 'import';
+ 
+ 	/**
+ 	 * A human-readable string for the dialog title
+--- a/src/vs/workbench/services/dialogs/electron-sandbox/fileDialogService.ts
++++ b/src/vs/workbench/services/dialogs/electron-sandbox/fileDialogService.ts
+@@ -170,6 +170,9 @@
+ 	}
+ 
+ 	async showOpenDialog(options: IOpenDialogOptions): Promise<URI[] | undefined> {
++		if (options.qdevbotPurpose && (options.canSelectMany || options.canSelectFiles === options.canSelectFolders)) {
++			throw new Error('QDevBot pickers require exactly one file or one folder selection.');
++		}
+ 		const schema = this.getFileSystemSchema(options);
+ 		if (this.shouldUseSimplified(schema).useSimplified) {
+ 			return this.showOpenDialogSimplified(schema, options);
+--- a/src/vs/platform/url/common/url.ts
++++ b/src/vs/platform/url/common/url.ts
+@@ -26,6 +26,17 @@
+ 	handleURL(uri: URI, options?: IOpenURLOptions): Promise<boolean>;
+ }
+ 
++export function isQdevbotDesktopURL(uri: URI): boolean {
++	if (uri.scheme !== 'qdevbot-desktop' || uri.authority !== 'open' || (uri.path !== '' && uri.path !== '/') || uri.fragment) return false;
++	const parameters = new URLSearchParams(uri.query);
++	const allowed = new Set(['projectId', 'experimentId', 'sessionId']);
++	for (const name of parameters.keys()) {
++		const values = parameters.getAll(name);
++		if (!allowed.has(name) || values.length !== 1 || !/^[A-Za-z0-9._-]{1,256}$/.test(values[0])) return false;
++	}
++	return true;
++}
++
+ export interface IURLService {
+ 
+ 	readonly _serviceBrand: undefined;
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotBridgeRouter.ts
+@@ -0,0 +1,209 @@
++export type QdevbotBridgeRotationCause = 'reload' | 'webview-crash' | 'extension-host-recovery';
++
++export interface QdevbotBridgeRouterOptions {
++	randomBytes(size: number): Uint8Array;
++	dispatch(input: unknown): Promise<unknown>;
++	log(record: unknown): void;
++}
++
++type Delivery = (event: unknown) => void;
++type Pending = { reject(error: Error & { code?: string }): void };
++type WindowState = {
++	generation: number;
++	commitment: string;
++	cause: 'initial' | QdevbotBridgeRotationCause;
++	pending: Map<string, Pending>;
++	deliver?: Delivery;
++	critical: unknown[];
++	observations: unknown[];
++};
++
++function codedError(code: string, message = code): Error & { code: string } {
++	return Object.assign(new Error(message), { code });
++}
++
++function canceledDispatch(error: unknown): boolean {
++	return error instanceof Error && error.name === 'Canceled' && error.message === 'Canceled';
++}
++
++function rotateRight(value: number, bits: number): number {
++	return (value >>> bits) | (value << (32 - bits));
++}
++
++/** Small dependency-free SHA-256 used for non-secret operational commitments. */
++export function qdevbotSha256(input: string | Uint8Array): string {
++	const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
++	const bitLength = bytes.length * 8;
++	const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
++	const padded = new Uint8Array(paddedLength);
++	padded.set(bytes);
++	padded[bytes.length] = 0x80;
++	const view = new DataView(padded.buffer);
++	view.setUint32(paddedLength - 4, bitLength >>> 0);
++	view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x100000000));
++	const constants = [
++		0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++		0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++		0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++		0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++		0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++		0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++		0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++		0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++	];
++	const hash = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
++	const schedule = new Uint32Array(64);
++	for (let offset = 0; offset < padded.length; offset += 64) {
++		for (let index = 0; index < 16; index += 1) schedule[index] = view.getUint32(offset + index * 4);
++		for (let index = 16; index < 64; index += 1) {
++			const x = schedule[index - 15];
++			const y = schedule[index - 2];
++			const s0 = rotateRight(x, 7) ^ rotateRight(x, 18) ^ (x >>> 3);
++			const s1 = rotateRight(y, 17) ^ rotateRight(y, 19) ^ (y >>> 10);
++			schedule[index] = (schedule[index - 16] + s0 + schedule[index - 7] + s1) >>> 0;
++		}
++		let [a, b, c, d, e, f, g, h] = hash;
++		for (let index = 0; index < 64; index += 1) {
++			const s1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25);
++			const choice = (e & f) ^ (~e & g);
++			const first = (h + s1 + choice + constants[index] + schedule[index]) >>> 0;
++			const s0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22);
++			const majority = (a & b) ^ (a & c) ^ (b & c);
++			const second = (s0 + majority) >>> 0;
++			h = g; g = f; f = e; e = (d + first) >>> 0; d = c; c = b; b = a; a = (first + second) >>> 0;
++		}
++		hash[0] = (hash[0] + a) >>> 0; hash[1] = (hash[1] + b) >>> 0;
++		hash[2] = (hash[2] + c) >>> 0; hash[3] = (hash[3] + d) >>> 0;
++		hash[4] = (hash[4] + e) >>> 0; hash[5] = (hash[5] + f) >>> 0;
++		hash[6] = (hash[6] + g) >>> 0; hash[7] = (hash[7] + h) >>> 0;
++	}
++	return Array.from(hash, value => value.toString(16).padStart(8, '0')).join('');
++}
++
++function validateJson(value: unknown): void {
++	const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
++	const seen = new Set<object>();
++	let nodes = 0;
++	while (stack.length) {
++		const current = stack.pop()!;
++		nodes += 1;
++		if (nodes > 50_000 || current.depth > 128) throw codedError('INVALID_BRIDGE_ENVELOPE');
++		if (current.value === null || ['string', 'number', 'boolean'].includes(typeof current.value)) continue;
++		if (typeof current.value !== 'object') throw codedError('INVALID_BRIDGE_ENVELOPE');
++		const object = current.value as object;
++		if (seen.has(object)) throw codedError('INVALID_BRIDGE_ENVELOPE');
++		seen.add(object);
++		if (!Array.isArray(object) && Object.getPrototypeOf(object) !== Object.prototype) throw codedError('INVALID_BRIDGE_ENVELOPE');
++		for (const child of Array.isArray(object) ? object : Object.values(object)) stack.push({ value: child, depth: current.depth + 1 });
++	}
++}
++
++function validateEnvelope(value: unknown): { correlationId: string; method: string; payload?: unknown } {
++	validateJson(value);
++	if (!value || typeof value !== 'object' || Array.isArray(value)) throw codedError('INVALID_BRIDGE_ENVELOPE');
++	const envelope = value as { correlationId?: unknown; method?: unknown; payload?: unknown };
++	if (typeof envelope.correlationId !== 'string' || !/^[\x20-\x7e]{1,128}$/.test(envelope.correlationId)) throw codedError('INVALID_BRIDGE_ENVELOPE');
++	if (typeof envelope.method !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(envelope.method)) throw codedError('INVALID_BRIDGE_ENVELOPE');
++	let encoded: string;
++	try { encoded = JSON.stringify(value); } catch { throw codedError('INVALID_BRIDGE_ENVELOPE'); }
++	if (new TextEncoder().encode(encoded).byteLength > 1_048_576) throw codedError('INVALID_BRIDGE_ENVELOPE');
++	return envelope as { correlationId: string; method: string; payload?: unknown };
++}
++
++function newState(options: QdevbotBridgeRouterOptions, generation: number, cause: WindowState['cause']): WindowState {
++	const bytes = options.randomBytes(32);
++	if (!(bytes instanceof Uint8Array) || bytes.byteLength !== 32) throw new Error('QDevBot bridge requires exactly 256 random bits.');
++	return { generation, commitment: qdevbotSha256(bytes), cause, pending: new Map(), critical: [], observations: [] };
++}
++
++export function createQdevbotBridgeRouter(options: QdevbotBridgeRouterOptions) {
++	const windows = new Map<string, WindowState>();
++	const lifecycle = (state: WindowState, retired?: WindowState, rejected: string[] = []) => ({
++		channel: 'qdevbot-bridge-lifecycle',
++		lifecycle: {
++			generation: state.generation,
++			capabilityCommitmentSha256: state.commitment,
++			state: retired ? 'rotated' : 'attached',
++			cause: state.cause,
++			...(retired ? { retired: {
++				generation: retired.generation,
++				capabilityCommitmentSha256: retired.commitment,
++				rejectionCode: 'STALE_BRIDGE_GENERATION',
++				rejectedPendingCorrelationSha256: rejected.map(qdevbotSha256),
++			} } : {}),
++		},
++	});
++	return {
++		attach(input: { windowId: string; deliver(event: unknown): void }) {
++			let state = windows.get(input.windowId);
++			let created = false;
++			if (!state) {
++				state = newState(options, 1, 'initial');
++				windows.set(input.windowId, state);
++				created = true;
++			}
++			state.deliver = input.deliver;
++			if (created) options.log(lifecycle(state));
++			const attached = state;
++			return {
++				generation: attached.generation,
++				async request(raw: unknown): Promise<unknown> {
++					if (windows.get(input.windowId) !== attached) throw codedError('STALE_BRIDGE_GENERATION');
++					const envelope = validateEnvelope(raw);
++					if (envelope.method === 'experiment.emergencyStop') throw codedError('HOST_SAFETY_AUTHORITY');
++					if (attached.pending.has(envelope.correlationId)) throw codedError('DUPLICATE_CORRELATION_ID');
++					if (attached.pending.size >= 64) throw codedError('BRIDGE_IN_FLIGHT_LIMIT');
++					return await new Promise((resolve, reject) => {
++						attached.pending.set(envelope.correlationId, { reject });
++						options.dispatch({ ...(raw as object), windowId: input.windowId }).then(result => {
++							if (windows.get(input.windowId) !== attached) return;
++							attached.pending.delete(envelope.correlationId);
++							validateJson(result);
++							if (new TextEncoder().encode(JSON.stringify(result)).byteLength > 8 * 1024 * 1024) throw codedError('BRIDGE_RESPONSE_LIMIT');
++							resolve(result);
++						}, error => {
++							const settle = () => {
++								if (windows.get(input.windowId) !== attached || !attached.pending.delete(envelope.correlationId)) return;
++								reject(error);
++							};
++							// RPC disposal precedes the extension-failure event; preserve cancellation for recovery rotation.
++							if (canceledDispatch(error)) setTimeout(settle, 5_000);
++							else settle();
++						}).catch(reject);
++					});
++				},
++				detach(): void { if (windows.get(input.windowId) === attached) attached.deliver = undefined; },
++			};
++		},
++		rotate(windowId: string, cause: QdevbotBridgeRotationCause): void {
++			const old = windows.get(windowId);
++			if (!old) return;
++			const rejected = [...old.pending.keys()];
++			for (const pending of old.pending.values()) pending.reject(codedError('STALE_BRIDGE_GENERATION'));
++			old.pending.clear();
++			const next = newState(options, old.generation + 1, cause);
++			next.deliver = old.deliver;
++			windows.set(windowId, next);
++			options.log(lifecycle(next, old, rejected));
++		},
++		publish(input: { windowId: string; type: string; payload: unknown }): void {
++			const state = windows.get(input.windowId);
++			if (!state) return;
++			validateJson(input.payload);
++			if (new TextEncoder().encode(JSON.stringify(input)).byteLength > 8 * 1024 * 1024) return;
++			const event = { windowId: input.windowId, type: input.type, payload: input.payload };
++			if (['runtime.failed', 'approval', 'safety'].includes(input.type)) state.critical.push(event);
++			else {
++				state.observations.push(event);
++				if (state.observations.length > 256) state.observations.shift();
++			}
++		},
++		flush(windowId: string): void {
++			const state = windows.get(windowId);
++			if (!state?.deliver) return;
++			for (const event of [...state.critical, ...state.observations]) state.deliver(event);
++			state.critical.length = 0;
++			state.observations.length = 0;
++		},
++	};
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotDeepLink.ts
+@@ -0,0 +1,17 @@
++type Result<T> = { ok: true; value: T } | { ok: false; code: string };
++
++export function parseQdevbotDeepLink(value: string): Result<Record<string, string>> {
++	if (typeof value !== 'string' || value.length > 4096) return { ok: false, code: 'INVALID_DEEP_LINK' };
++	let url: URL;
++	try { url = new URL(value); } catch { return { ok: false, code: 'INVALID_DEEP_LINK' }; }
++	if (url.protocol !== 'qdevbot-desktop:' || url.hostname !== 'open' || (url.pathname !== '' && url.pathname !== '/') || url.username || url.password || url.hash) return { ok: false, code: 'INVALID_DEEP_LINK' };
++	const allowed = new Set(['projectId', 'experimentId', 'sessionId']);
++	const result: Record<string, string> = { route: 'open' };
++	for (const key of url.searchParams.keys()) {
++		if (!allowed.has(key) || url.searchParams.getAll(key).length !== 1) return { ok: false, code: 'INVALID_DEEP_LINK' };
++		const item = url.searchParams.get(key)!;
++		if (!/^[A-Za-z0-9._-]{1,256}$/.test(item) || /%[0-9a-f]{2}/i.test(item)) return { ok: false, code: 'INVALID_DEEP_LINK' };
++		result[key] = item;
++	}
++	return { ok: true, value: result };
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotJupyterPolicy.ts
+@@ -0,0 +1,10 @@
++type Result<T> = { ok: true; value: T } | { ok: false; code: string };
++
++export function validateQdevbotJupyterFrame(input: Record<string, unknown>): Result<string> {
++	if (input.projectId !== input.activeProjectId || input.sessionId !== input.activeSessionId || input.pid !== input.attestedPid || input.tokenDigest !== input.attestedTokenDigest) return { ok: false, code: 'JUPYTER_ATTESTATION_MISMATCH' };
++	if (typeof input.url !== 'string' || typeof input.attestedOrigin !== 'string') return { ok: false, code: 'INVALID_JUPYTER_URL' };
++	let url: URL;
++	try { url = new URL(input.url); } catch { return { ok: false, code: 'INVALID_JUPYTER_URL' }; }
++	if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.origin !== input.attestedOrigin || url.pathname.includes('..') || !url.pathname.split('/').includes('lab')) return { ok: false, code: 'INVALID_JUPYTER_URL' };
++	return { ok: true, value: input.url };
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotLifecycleState.ts
+@@ -0,0 +1,8 @@
++export function reduceQdevbotLifecycle(state: Record<string, unknown>, event: Record<string, unknown>): { state: Record<string, unknown>; effects: string[] } {
++	const next = structuredClone(state);
++	const type = String(event.type ?? '');
++	if (type === 'window.closed') next.windows = Math.max(0, Number(next.windows ?? 0) - 1);
++	if (type === 'application.reopen') next.windows = Math.max(1, Number(next.windows ?? 0));
++	if (type === 'webview.crashed' || type === 'extensionHost.recovered') next.bridgeGeneration = Number(next.bridgeGeneration ?? 0) + 1;
++	return { state: next, effects: type === 'application.reopen' ? ['open-window', 'reattach-session'] : [] };
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotPathPolicy.ts
+@@ -0,0 +1,29 @@
++type Result<T> = { ok: true; value: T } | { ok: false; code: string };
++
++function normalized(value: string): string {
++	const slash = value.replace(/\\/g, '/');
++	const trimmed = slash.length > 1 ? slash.replace(/\/+$/, '') : slash;
++	return /^[A-Za-z]:\//.test(trimmed) || trimmed.startsWith('//') ? trimmed.toLowerCase() : trimmed;
++}
++
++function contains(parent: string, child: string): boolean {
++	const normalizedParent = normalized(parent);
++	const normalizedChild = normalized(child);
++	const base = normalizedParent.endsWith('/') ? normalizedParent : `${normalizedParent}/`;
++	return normalizedChild === normalizedParent || normalizedChild.startsWith(base);
++}
++
++function absolute(value: string): boolean { return normalized(value).startsWith('/') || /^[A-Za-z]:[\\/]/.test(value); }
++function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/?$/i.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
++
++export function validateQdevbotSelectedPath(input: Record<string, unknown>): Result<string> {
++	const selected = input.selected;
++	const canonical = input.canonical;
++	const home = input.home;
++	const productState = input.productState;
++	const legacyWorkspace = input.legacyWorkspace;
++	if (![selected, canonical, home, productState, legacyWorkspace].every(value => typeof value === 'string')) return { ok: false, code: 'INVALID_PATH' };
++	const normalizedCanonical = normalized(String(canonical));
++	if (!absolute(String(selected)) || selected !== canonical || root(normalizedCanonical) || normalizedCanonical === normalized(String(home)) || contains(String(productState), normalizedCanonical) || contains(String(legacyWorkspace), normalizedCanonical)) return { ok: false, code: 'INVALID_PATH' };
++	return { ok: true, value: String(canonical) };
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotRestorePolicy.ts
+@@ -0,0 +1,5 @@
++export function sanitizeQdevbotRestore(input: Record<string, unknown>): Record<string, unknown> {
++	const qdevbot = input.qdevbot && typeof input.qdevbot === 'object' && !Array.isArray(input.qdevbot)
++		? structuredClone(input.qdevbot) : {};
++	return { qdevbot, editors: [], panels: [], views: [] };
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/common/qdevbotTerminalPolicy.ts
+@@ -0,0 +1,30 @@
++type Result<T> = { ok: true; value: T } | { ok: false; code: string };
++
++const SAFE_ENVIRONMENT = new Map(['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'COLORTERM', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH'].map(name => [name.toLowerCase(), name]));
++
++function normalized(value: string): string {
++	const slash = value.replace(/\\/g, '/');
++	const trimmed = slash.length > 1 ? slash.replace(/\/+$/, '') : slash;
++	return /^[A-Za-z]:\//.test(trimmed) || trimmed.startsWith('//') ? trimmed.toLowerCase() : trimmed;
++}
++
++function contains(parent: string, child: string): boolean {
++	const normalizedParent = normalized(parent);
++	const normalizedChild = normalized(child);
++	return normalizedChild === normalizedParent || normalizedChild.startsWith(normalizedParent.endsWith('/') ? normalizedParent : `${normalizedParent}/`);
++}
++
++function absolute(value: string): boolean { return normalized(value).startsWith('/') || /^[A-Za-z]:[\\/]/.test(value); }
++function root(value: string): boolean { return normalized(value) === '/' || /^[a-z]:\/?$/i.test(normalized(value)) || /^\/\/[^/]+\/[^/]+$/.test(normalized(value)); }
++
++export function createQdevbotTerminalLaunch(input: Record<string, unknown>): Result<{ cwd: string; env: Record<string, string> }> {
++	const project = input.projectPath;
++	const canonical = input.canonicalProjectPath;
++	const home = input.home;
++	const state = input.productState;
++	const normalizedCanonical = normalized(String(canonical));
++	if (![project, canonical, home, state].every(value => typeof value === 'string') || project !== canonical || !absolute(normalizedCanonical) || root(normalizedCanonical) || normalizedCanonical === normalized(String(home)) || contains(String(state), normalizedCanonical) || normalizedCanonical === normalized(`${home}/.qdevbot/workspace`)) return { ok: false, code: 'INVALID_TERMINAL_CWD' };
++	const source = input.environment && typeof input.environment === 'object' ? input.environment as Record<string, unknown> : {};
++	const env = Object.fromEntries(Object.entries(source).filter(([key, value]) => SAFE_ENVIRONMENT.has(key.toLowerCase()) && typeof value === 'string').map(([key, value]) => [SAFE_ENVIRONMENT.get(key.toLowerCase())!, value])) as Record<string, string>;
++	return { ok: true, value: { cwd: String(canonical), env } };
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -0,0 +1,221 @@
++type SafetyRequest = (method: string, payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
++
++export interface QdevbotSafetySnapshot {
++	state: 'checking' | 'idle' | 'control' | 'stopping' | 'estopping' | 'degraded';
++	projectId: string | null;
++	experimentId: string | null;
++	ownerId?: string;
++	revision?: number;
++}
++
++export interface QdevbotSafetyClient {
++	refresh(): Promise<QdevbotSafetySnapshot>;
++	stop(): Promise<QdevbotSafetySnapshot>;
++	emergencyStop(): Promise<QdevbotSafetySnapshot>;
++}
++
++export function createQdevbotSafetyClient(
++	request: SafetyRequest,
++	invokeMainSafety?: (action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>) => Promise<unknown>,
++): QdevbotSafetyClient {
++	let current: QdevbotSafetySnapshot = { state: 'checking', projectId: null, experimentId: null };
++	const refresh = async (): Promise<QdevbotSafetySnapshot> => {
++		if (invokeMainSafety) {
++			current = await invokeMainSafety('refresh', {}) as QdevbotSafetySnapshot;
++			return current;
++		}
++		const recent = await request('project.recent.list', {});
++		const projects = (recent.payload as { projects?: Array<{ projectId?: unknown }> } | undefined)?.projects ?? [];
++		for (const project of projects) {
++			if (typeof project.projectId !== 'string') continue;
++			const status = await request('runtime.status', { projectId: project.projectId });
++			const runtime = (status.payload as { runtime?: { controlExperimentId?: unknown; safetyState?: unknown } } | undefined)?.runtime;
++			if (typeof runtime?.controlExperimentId === 'string') {
++				current = {
++					state: runtime.safetyState === 'unknown' ? 'degraded' : 'control',
++					projectId: project.projectId,
++					experimentId: runtime.controlExperimentId,
++				};
++				return current;
++			}
++		}
++		current = { state: 'idle', projectId: null, experimentId: null };
++		return current;
++	};
++	return {
++		refresh,
++		async stop() {
++			if (!current.projectId || !current.experimentId) return refresh();
++			if (invokeMainSafety) {
++				current = await invokeMainSafety('stop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
++				return current;
++			}
++			const target = { projectId: current.projectId, experimentId: current.experimentId };
++			current = { ...current, state: 'stopping' };
++			await request('experiment.stop.preview', target);
++			await request('experiment.stop', target);
++			return refresh();
++		},
++		async emergencyStop() {
++			if (!current.projectId || !current.experimentId) return refresh();
++			if (invokeMainSafety) {
++				current = await invokeMainSafety('emergencyStop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
++				return current;
++			}
++			const target = { projectId: current.projectId, experimentId: current.experimentId, reason: 'native-safety-chrome' };
++			current = { ...current, state: 'estopping' };
++			await request('experiment.emergencyStop', target);
++			return refresh();
++		},
++	};
++}
++
++export interface QdevbotSafetyChrome {
++	refresh(): Promise<void>;
++	observe(message: unknown): void;
++}
++
++const safetyChromeByRoot = new WeakMap<HTMLElement, QdevbotSafetyChrome>();
++
++function createConfirmationDialog(
++	attribute: string,
++	title: string,
++	description: string,
++	confirmLabel: string,
++): HTMLDialogElement {
++	const dialog = document.createElement('dialog');
++	dialog.setAttribute(attribute, 'true');
++	const form = document.createElement('form');
++	form.method = 'dialog';
++	const heading = document.createElement('h3');
++	heading.textContent = title;
++	const body = document.createElement('p');
++	body.textContent = description;
++	const confirm = document.createElement('button');
++	confirm.value = 'confirm';
++	confirm.textContent = confirmLabel;
++	const cancel = document.createElement('button');
++	cancel.value = 'cancel';
++	cancel.textContent = 'Cancel';
++	form.append(heading, body, confirm, cancel);
++	dialog.appendChild(form);
++	return dialog;
++}
++
++export function createQdevbotSafetyChrome(root: HTMLElement, client: QdevbotSafetyClient): void {
++	const chrome = document.createElement('div');
++	chrome.setAttribute('data-qdevbot-safety-chrome', 'true');
++	chrome.style.cssText = `height:44px;display:flex;align-items:center;gap:12px;padding:0 16px 0 ${navigator.userAgent.includes('Macintosh') ? '84px' : '16px'};background:#111827;color:#f8fafc;border-bottom:1px solid #263244;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-sizing:border-box;z-index:2`;
++	const state = document.createElement('span');
++	state.setAttribute('data-qdevbot-safety-state', 'checking');
++	state.setAttribute('role', 'status');
++	state.setAttribute('aria-live', 'polite');
++	state.textContent = 'Checking safety…';
++	const owner = document.createElement('span');
++	owner.setAttribute('data-qdevbot-control-owner', 'none');
++	owner.style.cssText = 'flex:1;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
++	owner.textContent = 'No active control Experiment';
++	const stop = document.createElement('button');
++	stop.setAttribute('data-qdevbot-native-stop', 'true');
++	stop.textContent = 'Stop Experiment';
++	const estop = document.createElement('button');
++	estop.setAttribute('data-qdevbot-native-estop', 'true');
++	estop.textContent = 'Emergency Stop';
++	estop.style.cssText = 'background:#b42318;color:white;border:0;border-radius:6px;padding:7px 11px;font-weight:650';
++	stop.style.cssText = 'background:#273449;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:6px 11px';
++
++	const stopDialog = createConfirmationDialog(
++		'data-qdevbot-native-stop-dialog',
++		'Stop Experiment?',
++		'Stop the control owner and run safety finalization.',
++		'Stop and run safety finalization',
++	);
++	const estopDialog = createConfirmationDialog(
++		'data-qdevbot-native-estop-dialog',
++		'Emergency Stop?',
++		'This bypasses the Agent and the notebook, aborts control immediately, and reconciles final instrument state.',
++		'Emergency Stop now',
++	);
++
++	const render = (snapshot: QdevbotSafetySnapshot): void => {
++		state.setAttribute('data-qdevbot-safety-state', snapshot.state);
++		state.textContent = snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state;
++		owner.setAttribute('data-qdevbot-control-owner', snapshot.experimentId ?? 'none');
++		owner.textContent = snapshot.experimentId ? `Control owner: ${snapshot.experimentId}` : 'No active control Experiment';
++		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
++		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
++	};
++	const completeSafetyAction = (snapshot: QdevbotSafetySnapshot, message: string): void => {
++		render(snapshot);
++		state.textContent = message;
++		state.tabIndex = -1;
++		state.focus();
++	};
++	const refresh = async (): Promise<void> => {
++		try { render(await client.refresh()); } catch { render({ state: 'degraded', projectId: null, experimentId: null }); }
++	};
++	let activeDialog: HTMLDialogElement | null = null;
++	let dialogFocusFrame = 0;
++	const retainDialogFocus = (event: FocusEvent): void => {
++		const dialog = activeDialog;
++		if (!dialog?.open) return;
++		if (event.target instanceof Node && dialog.contains(event.target)) return;
++		dialog.querySelector<HTMLElement>('button:not([disabled])')?.focus();
++	};
++	document.addEventListener('focusin', retainDialogFocus, true);
++	const enforceDialogFocus = (): void => {
++		const dialog = activeDialog;
++		if (!dialog?.open) { dialogFocusFrame = 0; return; }
++		if (!dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>('button:not([disabled])')?.focus();
++		dialogFocusFrame = requestAnimationFrame(enforceDialogFocus);
++	};
++	const setWebviewModalState = (active: boolean): void => {
++		const mount = root.querySelector<HTMLElement>(':scope > [data-qdevbot-webview-mount]');
++		if (active) mount?.setAttribute('inert', '');
++		else mount?.removeAttribute('inert');
++	};
++	const openDialog = (dialog: HTMLDialogElement): void => {
++		activeDialog = dialog;
++		setWebviewModalState(true);
++		dialog.showModal();
++		dialogFocusFrame = requestAnimationFrame(enforceDialogFocus);
++	};
++	stop.addEventListener('click', () => openDialog(stopDialog));
++	estop.addEventListener('click', () => openDialog(estopDialog));
++	stopDialog.addEventListener('close', () => {
++		activeDialog = null;
++		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);
++		dialogFocusFrame = 0;
++		setWebviewModalState(false);
++		stop.focus();
++		if (stopDialog.returnValue !== 'confirm') return;
++		state.setAttribute('data-qdevbot-safety-state', 'stopping');
++		void client.stop().then(snapshot => completeSafetyAction(snapshot, 'Experiment stopped; safety finalization complete.'), () => render({ state: 'degraded', projectId: null, experimentId: null }));
++	});
++	estopDialog.addEventListener('close', () => {
++		activeDialog = null;
++		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);
++		dialogFocusFrame = 0;
++		setWebviewModalState(false);
++		estop.focus();
++		if (estopDialog.returnValue !== 'confirm') return;
++		state.setAttribute('data-qdevbot-safety-state', 'estopping');
++		void client.emergencyStop().then(snapshot => completeSafetyAction(snapshot, 'Emergency Stop complete; safety state reconciled.'), () => render({ state: 'degraded', projectId: null, experimentId: null }));
++	});
++	chrome.append(state, owner, stop, estop);
++	root.prepend(chrome);
++	root.append(stopDialog, estopDialog);
++	safetyChromeByRoot.set(root, {
++		refresh,
++		observe(message) {
++			const eventType = (message as { channel?: unknown; event?: { eventType?: unknown } } | null)?.event?.eventType;
++			if (eventType === 'runtime.status' || eventType === 'experiment.control.ready' || eventType === 'experiment.control.safety-only.ready' || eventType === 'runtime.recovered' || eventType === 'experiment.stopped' || eventType === 'runtime.failed') void refresh();
++		},
++	});
++}
++
++export function getQdevbotSafetyChrome(root: HTMLElement): QdevbotSafetyChrome {
++	const chrome = safetyChromeByRoot.get(root);
++	if (!chrome) throw new Error('QDevBot safety chrome has not been created.');
++	return chrome;
++}
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -0,0 +1,360 @@
++import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
++import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
++import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
++import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
++import { resolveQdevbotWorkbenchServices } from './qdevbotWorkbenchServices.js';
++
++declare global {
++	var __qdevbotAttachWorkbenchServices: ((services: unknown) => void) | undefined;
++}
++
++let acceptWorkbenchServices: (services: unknown) => void;
++const workbenchServicesReady = new Promise<unknown>((resolve) => acceptWorkbenchServices = resolve);
++globalThis.__qdevbotAttachWorkbenchServices = (services) => acceptWorkbenchServices(services);
++
++const fatalActions = ['Retry', 'Diagnostics', 'Quit'];
++KeybindingsRegistry.registerKeybindingRule({
++	id: 'workbench.action.closeWindow',
++	weight: KeybindingWeight.WorkbenchContrib + 100,
++	primary: KeyMod.CtrlCmd | KeyCode.KeyW,
++});
++
++document.addEventListener('keydown', event => {
++	const stockWorkbenchShortcut = event.code === 'F1' || (event.metaKey && [
++		'KeyP',
++		'KeyB',
++		'KeyJ',
++		'KeyE',
++		'KeyX',
++		'KeyO',
++		'KeyK',
++	].includes(event.code));
++	if (!stockWorkbenchShortcut) return;
++	event.preventDefault();
++	event.stopImmediatePropagation();
++}, true);
++
++async function startQdevbotWorkbench(): Promise<void> {
++	const productTitle = 'QDevBot Desktop';
++	const enforceProductTitle = (): void => {
++		if (document.title !== productTitle) document.title = productTitle;
++	};
++	enforceProductTitle();
++	new MutationObserver(enforceProductTitle).observe(document.head, { childList: true, characterData: true, subtree: true });
++	const root = document.createElement('main');
++	root.id = 'qdevbot-primary-workbench';
++	root.setAttribute('data-qdevbot-primary-workbench', 'true');
++	root.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;background:#0b1018;color:#e5e7eb;z-index:100000;overflow:hidden';
++	const slot = document.createElement('div');
++	slot.setAttribute('data-qdevbot-webview-mount', 'true');
++	slot.style.cssText = 'position:relative;flex:1;min-height:0';
++	document.body.appendChild(root);
++	document.getElementById('qdevbot-bootstrap-skeleton')?.remove();
++	root.appendChild(slot);
++	root.setAttribute("data-qdevbot-state", "skeleton");
++	const skeleton = document.createElement('div');
++	skeleton.setAttribute('data-qdevbot-skeleton', 'true');
++	skeleton.style.cssText = 'position:absolute;inset:0;display:grid;place-items:center;background:#0b1018;color:#94a3b8;font:13px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif';
++	skeleton.textContent = 'Starting QDevBot Desktop…';
++	root.appendChild(skeleton);
++	performance.mark("qdevbot-skeleton-painted");
++
++	const services = await resolveQdevbotWorkbenchServices(await workbenchServicesReady);
++	performance.mark('qdevbot-workbench-startup');
++	const stock = document.querySelector('.monaco-workbench') as HTMLElement & { inert: boolean } | null;
++	if (stock) {
++		stock.inert = true;
++		stock.setAttribute('aria-hidden', 'true');
++		stock.style.display = 'none';
++	}
++
++	let bridgeGeneration = 1;
++	let deliverToWebview: ((message: unknown) => Promise<boolean>) | undefined;
++	let webviewReady = false;
++	let attachmentReady: Promise<void> | undefined;
++	const queuedDeliveries: unknown[] = [];
++	const sendToWebview = (message: unknown): void => {
++		if (deliverToWebview && webviewReady) void deliverToWebview(message);
++		else queuedDeliveries.push(message);
++	};
++	services.registerDeepLinkHandler((target) => sendToWebview({ channel: 'deep-link', target }));
++	const request = async (method: string, payload: Record<string, unknown>): Promise<Record<string, unknown>> => {
++		if (!attachmentReady) throw new Error('QDevBot Desktop supervisor attachment has not started.');
++		await attachmentReady;
++		const requestId = `native-${Date.now()}-${Math.random().toString(36).slice(2)}`;
++		return await services.executeCommand('qdevbot.internal.request', {
++			windowId: services.windowId,
++			generation: bridgeGeneration,
++			envelope: { schemaVersion: '1.0.0', requestId, sessionId: null, method, payload },
++		}) as Record<string, unknown>;
++	};
++	const safetyClient = createQdevbotSafetyClient(request, services.invokeMainSafety);
++	createQdevbotSafetyChrome(root, safetyClient);
++	const safetyChrome = getQdevbotSafetyChrome(root);
++	const nativeChrome = root.querySelector<HTMLElement>('[data-qdevbot-safety-chrome]');
++	if (!nativeChrome) throw new Error('QDevBot native chrome is unavailable.');
++	const terminalContext = document.createElement('div');
++	terminalContext.setAttribute('data-qdevbot-terminal-context', 'true');
++	terminalContext.hidden = true;
++	terminalContext.style.cssText = 'min-width:0;display:flex;align-items:baseline;gap:8px;color:#cbd5e1';
++	const terminalTitle = document.createElement('strong');
++	terminalTitle.setAttribute('data-qdevbot-terminal-title', 'true');
++	terminalTitle.style.cssText = 'color:#f8fafc;font-size:12px;white-space:nowrap';
++	const terminalProjectPath = document.createElement('span');
++	terminalProjectPath.setAttribute('data-qdevbot-terminal-project-path', 'true');
++	terminalProjectPath.style.cssText = 'max-width:48vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px';
++	terminalContext.append(terminalTitle, terminalProjectPath);
++	const terminalLauncher = document.createElement('button');
++	terminalLauncher.setAttribute('data-qdevbot-advanced-terminal', 'true');
++	terminalLauncher.textContent = 'Advanced Terminal';
++	terminalLauncher.disabled = true;
++	terminalLauncher.style.cssText = 'background:transparent;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:6px 10px';
++	const terminalBack = document.createElement('button');
++	terminalBack.setAttribute('data-qdevbot-terminal-back', 'true');
++	terminalBack.textContent = 'Back to QDevBot';
++	terminalBack.hidden = true;
++	terminalBack.style.cssText = terminalLauncher.style.cssText;
++	nativeChrome.insertBefore(terminalContext, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
++	nativeChrome.insertBefore(terminalLauncher, nativeChrome.querySelector('[data-qdevbot-native-stop]'));
++	nativeChrome.insertBefore(terminalBack, terminalLauncher);
++	const terminalStyle = document.createElement('style');
++	terminalStyle.textContent = `
++		[data-qdevbot-native-stop]:focus-visible,
++		[data-qdevbot-native-estop]:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.titlebar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.activitybar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.sidebar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.editor,
++		body.qdevbot-terminal-mode .monaco-workbench .part.auxiliarybar,
++		body.qdevbot-terminal-mode .monaco-workbench .part.statusbar { display:none !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel { display:flex !important; flex-direction:column !important; position:fixed !important; inset:44px 0 0 !important; width:auto !important; height:auto !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .composite.title { display:none !important; }
++		body.qdevbot-terminal-mode .monaco-workbench .part.panel > .content { position:absolute !important; inset:0 !important; width:auto !important; height:auto !important; }
++		@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration:0s!important; animation-delay:0s!important; transition-duration:0s!important; scroll-behavior:auto!important; } }
++	`;
++	document.head.appendChild(terminalStyle);
++	let activeTerminalProjectPath: string | undefined;
++	terminalLauncher.addEventListener('click', () => {
++		void (async () => {
++			terminalLauncher.disabled = true;
++			try {
++				const state = await request('desktop.state.get', {});
++				const project = (state.payload as { project?: { path?: unknown } | null } | undefined)?.project;
++				if (typeof project?.path !== 'string' || !project.path) throw new Error('Open a Project before launching Advanced Terminal.');
++				document.body.classList.add('qdevbot-terminal-mode');
++				stock?.removeAttribute('aria-hidden');
++				if (stock) { stock.inert = false; stock.style.display = ''; }
++				slot.style.display = 'none';
++				root.style.background = 'transparent';
++				root.style.pointerEvents = 'none';
++				nativeChrome.style.pointerEvents = 'auto';
++				terminalLauncher.hidden = true;
++				terminalBack.hidden = false;
++				terminalTitle.textContent = `Advanced Terminal · ${project.path.split('/').filter(Boolean).at(-1) ?? 'Project'}`;
++				terminalProjectPath.textContent = project.path;
++				terminalProjectPath.title = project.path;
++				terminalContext.hidden = false;
++				root.setAttribute('data-qdevbot-state', 'terminal');
++				if (activeTerminalProjectPath === project.path) await services.executeCommand('workbench.action.terminal.focus', {});
++				else {
++					await services.executeCommand('workbench.action.terminal.newWithCwd', { cwd: project.path });
++					activeTerminalProjectPath = project.path;
++				}
++			} catch (error) {
++				root.setAttribute('data-qdevbot-terminal-error', String((error as Error).message ?? error));
++				terminalLauncher.title = String((error as Error).message ?? error);
++				terminalLauncher.disabled = false;
++				terminalLauncher.focus();
++			}
++		})();
++	});
++	const leaveTerminal = (): void => {
++		void services.executeCommand('workbench.action.closePanel', {});
++		document.body.classList.remove('qdevbot-terminal-mode');
++		if (stock) {
++			stock.inert = true;
++			stock.setAttribute('aria-hidden', 'true');
++			stock.style.display = 'none';
++		}
++		slot.style.display = '';
++		root.style.background = '#0b1018';
++		root.style.pointerEvents = '';
++		terminalBack.hidden = true;
++		terminalContext.hidden = true;
++		terminalLauncher.hidden = false;
++		terminalLauncher.disabled = false;
++		root.setAttribute('data-qdevbot-state', 'live');
++		terminalLauncher.focus();
++	};
++	terminalBack.addEventListener('click', leaveTerminal);
++	const navigate = (target: 'home' | 'stations' | 'settings'): void => {
++		if (root.getAttribute('data-qdevbot-state') === 'terminal') leaveTerminal();
++		sendToWebview({ channel: 'native-navigation', target });
++	};
++	services.registerCommand('qdevbot.action.home', () => navigate('home'));
++	services.registerCommand('qdevbot.action.stations', () => navigate('stations'));
++	services.registerCommand('qdevbot.action.settings', () => navigate('settings'));
++	services.registerCommand('qdevbot.action.stop', () => nativeChrome.querySelector<HTMLButtonElement>('[data-qdevbot-native-stop]')?.click());
++	services.registerCommand('qdevbot.action.emergencyStop', () => nativeChrome.querySelector<HTMLButtonElement>('[data-qdevbot-native-estop]')?.click());
++	services.registerCommand('qdevbot.action.advancedTerminal', () => terminalLauncher.click());
++	services.registerCommand('qdevbot.action.backToQdevbot', () => {
++		if (root.getAttribute('data-qdevbot-state') === 'terminal') leaveTerminal();
++	});
++	const router = createQdevbotBridgeRouter({
++		randomBytes: (size) => crypto.getRandomValues(new Uint8Array(size)),
++		dispatch: async (input) => await services.executeCommand('qdevbot.internal.request', {
++			windowId: services.windowId,
++			generation: bridgeGeneration,
++			envelope: input,
++		}),
++		log: sendToWebview,
++	});
++	let bridgeHandle = router.attach({
++		windowId: services.windowId,
++		deliver: (event) => {
++			const payload = (event as { payload?: unknown }).payload;
++			if (payload !== undefined) sendToWebview(payload);
++		},
++	});
++	bridgeGeneration = bridgeHandle.generation;
++	let requestedReloadCause: 'reload' | 'webview-crash' | undefined;
++	const attachGeneration = (): Promise<void> => {
++		const generation = bridgeGeneration;
++		const pending = services.executeCommand('qdevbot.internal.attach', { windowId: services.windowId, generation }).then(() => {
++			if (generation === bridgeGeneration) root.setAttribute('data-qdevbot-bridge-state', 'attached');
++		});
++		attachmentReady = pending;
++		return pending;
++	};
++
++	const rotate = async (cause: 'reload' | 'webview-crash' | 'extension-host-recovery'): Promise<void> => {
++		router.rotate(services.windowId, cause);
++		bridgeHandle = router.attach({
++			windowId: services.windowId,
++			deliver: (event) => {
++				const payload = (event as { payload?: unknown }).payload;
++				if (payload !== undefined) sendToWebview(payload);
++			},
++		});
++		bridgeGeneration = bridgeHandle.generation;
++		await attachGeneration();
++	};
++
++	const webview = services.webviewService.createWebviewElement({
++		providedViewType: 'qdevbot.primaryWorkbench',
++		title: 'QDevBot Desktop',
++		options: { disableServiceWorker: false },
++		contentOptions: { allowScripts: true, allowForms: true, enableCommandUris: false, localResourceRoots: [services.extensionRoot] },
++		extension: undefined,
++		qdevbotHost: {
++			onCreated(send: (message: unknown) => Promise<boolean>) {
++				deliverToWebview = send;
++			},
++			async onMessage(message: unknown, send: (message: unknown) => Promise<boolean>) {
++				const inbound = message as { channel?: unknown; request?: Record<string, unknown>; nonce?: unknown; title?: unknown; filters?: unknown };
++				if (inbound.channel === 'webview-ready') {
++					await attachmentReady;
++					webviewReady = true;
++					for (const queued of queuedDeliveries.splice(0)) await send(queued);
++					root.setAttribute('data-qdevbot-state', 'live');
++					root.querySelector('[data-qdevbot-skeleton]')?.remove();
++					terminalLauncher.disabled = false;
++					return;
++				}
++				if (inbound.channel === 'desktop-request' && inbound.request) {
++					const requestId = String(inbound.request.requestId ?? '');
++					try {
++						await attachmentReady;
++						const response = await bridgeHandle.request({ ...inbound.request, correlationId: requestId });
++						await send({ channel: 'desktop-response', response });
++					} catch (error) {
++						await send({ channel: 'desktop-response', response: { schemaVersion: '1.0.0', requestId, ok: false, error: { code: (error as { code?: string }).code ?? 'HOST_BRIDGE_ERROR', message: String((error as Error).message ?? error), recoverable: true } } });
++					}
++					return;
++				}
++				if (inbound.channel === 'native-stop-focus') {
++					nativeChrome.querySelector<HTMLButtonElement>('[data-qdevbot-native-stop]')?.focus();
++					return;
++				}
++				if (inbound.channel === 'pick-directory' && typeof inbound.nonce === 'string') {
++					await send({ channel: 'pick-result', nonce: inbound.nonce, path: await services.pickDirectory(String(inbound.title ?? 'Choose a folder')) });
++					return;
++				}
++				if (inbound.channel === 'pick-file' && typeof inbound.nonce === 'string') {
++					const filters = Array.isArray(inbound.filters) ? inbound.filters as Array<{ name: string; extensions: string[] }> : [];
++					await send({ channel: 'pick-result', nonce: inbound.nonce, path: await services.pickFile(String(inbound.title ?? 'Choose a file'), filters) });
++				}
++			},
++			onReload() {
++				webviewReady = false;
++				const cause = requestedReloadCause ?? 'reload';
++				requestedReloadCause = undefined;
++				void rotate(cause).then(async () => {
++					if (!deliverToWebview) return;
++					webviewReady = true;
++					for (const queued of queuedDeliveries.splice(0)) await deliverToWebview(queued);
++				});
++			},
++			onFatalError(message: string) {
++				root.setAttribute('data-qdevbot-state', 'fatal');
++				if (root.querySelector('[data-qdevbot-fatal]')) return;
++				const fatal = document.createElement('div');
++				fatal.setAttribute('data-qdevbot-fatal', 'true');
++				fatal.setAttribute('role', 'alert');
++				fatal.style.cssText = 'position:absolute;inset:44px 0 0;display:grid;place-content:center;justify-items:center;gap:12px;padding:32px;background:#0b1018;color:#e5e7eb;z-index:4;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
++				const heading = document.createElement('h2');
++				heading.textContent = 'QDevBot workspace needs attention';
++				const summary = document.createElement('p');
++				summary.textContent = 'The workspace renderer stopped. Instrument safety controls remain available above.';
++				const actions = document.createElement('div');
++				actions.style.cssText = 'display:flex;gap:8px';
++				for (const label of fatalActions) {
++					const action = document.createElement('button');
++					action.setAttribute('data-qdevbot-fatal-action', label);
++					action.textContent = label;
++					action.style.cssText = 'border:1px solid #475569;border-radius:6px;padding:7px 12px;background:#1e293b;color:#f8fafc';
++					if (label === 'Retry') action.addEventListener('click', () => {
++						requestedReloadCause = 'webview-crash';
++						root.setAttribute('data-qdevbot-state', 'skeleton');
++						fatal.remove();
++						webview.reload();
++					});
++					else if (label === 'Diagnostics') action.addEventListener('click', () => {
++						let diagnostics = fatal.querySelector<HTMLElement>('[data-qdevbot-fatal-diagnostics]');
++						if (!diagnostics) {
++							diagnostics = document.createElement('pre');
++							diagnostics.setAttribute('data-qdevbot-fatal-diagnostics', 'true');
++							diagnostics.style.cssText = 'max-width:min(760px,80vw);white-space:pre-wrap;color:#94a3b8';
++							fatal.insertBefore(diagnostics, actions);
++						}
++						diagnostics.textContent = `WebApp renderer: ${message.slice(0, 500)}\nBridge generation: ${bridgeGeneration}\nBridge state: ${root.getAttribute('data-qdevbot-bridge-state') ?? 'unknown'}`;
++					});
++					else action.addEventListener('click', () => { void services.executeCommand('workbench.action.quit', {}); });
++					actions.appendChild(action);
++				}
++				fatal.append(heading, summary, actions);
++				root.appendChild(fatal);
++				fatal.querySelector<HTMLButtonElement>('[data-qdevbot-fatal-action="Retry"]')?.focus();
++			},
++		},
++	});
++	webview.contentOptions = { allowScripts: true, allowForms: true, enableCommandUris: false, localResourceRoots: [services.extensionRoot] };
++	const nonce = crypto.randomUUID().replace(/-/g, '');
++	const nonceAttribute = `nonce="${nonce}"`;
++	webview.html = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>QDevBot Desktop</title><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src-elem ${webview.cspSource} 'nonce-${nonce}'; style-src-attr 'unsafe-inline'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource}; frame-src http://127.0.0.1:* http://localhost:*; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none';"><meta name="viewport" content="width=device-width,initial-scale=1"><link ${nonceAttribute} rel="stylesheet" href="${services.styleUri}"></head><body><div id="root"></div><script ${nonceAttribute} type="module" src="${services.scriptUri}"></script></body></html>`;
++
++	services.registerDelivery((input) => {
++		const delivery = input as { windowId?: unknown; generation?: unknown; message?: unknown };
++		if (delivery.windowId !== services.windowId || delivery.generation !== bridgeGeneration || delivery.message === undefined) return;
++		safetyChrome.observe(delivery.message);
++		const channel = (delivery.message as { channel?: unknown }).channel;
++		const type = channel === 'adapter-diagnostics' ? 'runtime.failed' : channel === 'desktop-event' ? String((delivery.message as { event?: { eventType?: unknown } }).event?.eventType ?? 'observation') : 'observation';
++		router.publish({ windowId: services.windowId, type, payload: delivery.message });
++		router.flush(services.windowId);
++	});
++	await attachGeneration();
++	webview.mountTo(slot, services.targetWindow);
++	await safetyChrome.refresh();
++}
++
++startQdevbotWorkbench();
+--- /dev/null
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+@@ -0,0 +1,100 @@
++export interface QdevbotWebviewElement {
++	readonly cspSource: string;
++	contentOptions: {
++		allowScripts?: boolean;
++		allowForms?: boolean;
++		enableCommandUris?: boolean;
++		localResourceRoots?: readonly unknown[];
++	};
++	html: string;
++	mountTo(parent: HTMLElement, targetWindow: Window): void;
++	onMessage(listener: (event: { message: unknown }) => void): { dispose(): void };
++	onDidReload(listener: () => void): { dispose(): void };
++	onFatalError(listener: (event: { message: string }) => void): { dispose(): void };
++	postMessage(message: unknown): Promise<boolean>;
++	reload(): void;
++}
++
++export interface QdevbotWorkbenchServices {
++	readonly windowId: string;
++	readonly targetWindow: Window;
++	readonly extensionRoot: unknown;
++	readonly scriptUri: string;
++	readonly styleUri: string;
++	readonly webviewService: { createWebviewElement(input: Record<string, unknown>): QdevbotWebviewElement };
++	executeCommand(command: string, input: unknown): Promise<unknown>;
++	invokeMainSafety(action: 'refresh' | 'stop' | 'emergencyStop', input: Record<string, unknown>): Promise<unknown>;
++	registerCommand(command: string, handler: () => void | Promise<void>): { dispose(): void };
++	registerDeepLinkHandler(listener: (target: { projectId?: string; experimentId?: string; sessionId?: string }) => void): { dispose(): void };
++	registerDelivery(listener: (input: unknown) => void): { dispose(): void };
++	pickDirectory(title: string): Promise<string | null>;
++	pickFile(title: string, filters: Array<{ name: string; extensions: string[] }>): Promise<string | null>;
++}
++
++type ServiceAccessor = { get<T>(identifier: unknown): T };
++type InstantiationService = { invokeFunction<T>(callback: (accessor: ServiceAccessor) => T): T };
++
++/**
++ * Resolve the stock Workbench services lazily. Keeping the upstream imports
++ * behind this boundary prevents the primary host from acquiring editor/view
++ * ownership while still using the concrete Code OSS webview implementation.
++ */
++export async function resolveQdevbotWorkbenchServices(value: unknown): Promise<QdevbotWorkbenchServices> {
++	const [webviewApi, commandApi, environmentApi, dialogApi, webviewUriApi, uriApi, resourceApi, windowApi, urlApi, sandboxApi, storageApi] = await Promise.all([
++		import('../../webview/browser/webview.js'),
++		import('../../../../platform/commands/common/commands.js'),
++		import('../../../services/environment/electron-sandbox/environmentService.js'),
++		import('../../../../platform/dialogs/common/dialogs.js'),
++		import('../../webview/common/webview.js'),
++		import('../../../../base/common/uri.js'),
++		import('../../../../base/common/resources.js'),
++		import('../../../../base/browser/window.js'),
++		import('../../../../platform/url/common/url.js'),
++		import('../../../../base/parts/sandbox/electron-sandbox/globals.js'),
++		import('../../../../platform/storage/common/storage.js'),
++	]);
++	const instantiationService = value as InstantiationService;
++	return instantiationService.invokeFunction((accessor) => {
++		const webviewService = accessor.get<{ createWebviewElement(input: Record<string, unknown>): QdevbotWebviewElement }>(webviewApi.IWebviewService);
++		const commandService = accessor.get<{ executeCommand(command: string, input: unknown): Promise<unknown> }>(commandApi.ICommandService);
++		const environmentService = accessor.get<{ appRoot: string }>(environmentApi.INativeWorkbenchEnvironmentService);
++		const fileDialogService = accessor.get<{ showOpenDialog(options: Record<string, unknown>): Promise<Array<{ fsPath: string }> | undefined> }>(dialogApi.IFileDialogService);
++		const urlService = accessor.get<{ registerHandler(handler: { handleURL(uri: Parameters<typeof urlApi.isQdevbotDesktopURL>[0]): Promise<boolean> }): { dispose(): void } }>(urlApi.IURLService);
++		const storageService = accessor.get<{ remove(key: string, scope: unknown): void }>(storageApi.IStorageService);
++		storageService.remove('qdevbot.primaryWorkbench.restore', storageApi.StorageScope.PROFILE);
++		const extensionRoot = uriApi.URI.file(`${environmentService.appRoot}/extensions/qdevbot-desktop`);
++		const asset = (name: string) => webviewUriApi.asWebviewUri(resourceApi.joinPath(extensionRoot, 'webview-ui', 'assets', name)).toString(true);
++		return {
++			windowId: String(windowApi.mainWindow.vscodeWindowId),
++			targetWindow: windowApi.mainWindow,
++			extensionRoot,
++			scriptUri: asset('index.js'),
++			styleUri: asset('index.css'),
++			webviewService,
++			executeCommand: (command, input) => commandService.executeCommand(command, input),
++			invokeMainSafety: (action, input) => sandboxApi.ipcRenderer.invoke('vscode:qdevbotSafety', action, input),
++			registerCommand: (command, handler) => commandApi.CommandsRegistry.registerCommand(command, () => handler()),
++			registerDeepLinkHandler: (listener) => urlService.registerHandler({
++				async handleURL(uri) {
++					if (!urlApi.isQdevbotDesktopURL(uri)) return false;
++					const parameters = new URLSearchParams(uri.query);
++					const target = Object.fromEntries(['projectId', 'experimentId', 'sessionId'].flatMap((name) => {
++						const value = parameters.get(name);
++						return value ? [[name, value]] : [];
++					}));
++					listener(target);
++					return true;
++				},
++			}),
++			registerDelivery: (listener) => commandApi.CommandsRegistry.registerCommand('qdevbot.internal.deliver', (_accessor: unknown, input: unknown) => listener(input)),
++			async pickDirectory(title) {
++				const selected = await fileDialogService.showOpenDialog({ title, qdevbotPurpose: 'project', canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
++				return selected?.[0]?.fsPath ?? null;
++			},
++			async pickFile(title, filters) {
++				const selected = await fileDialogService.showOpenDialog({ title, filters, qdevbotPurpose: 'import', canSelectFiles: true, canSelectFolders: false, canSelectMany: false });
++				return selected?.[0]?.fsPath ?? null;
++			},
++		};
++	});
++}
+--- /dev/null
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -0,0 +1,178 @@
++import { createHash } from 'node:crypto';
++import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
++import { homedir } from 'node:os';
++import { dirname, isAbsolute, join, resolve } from 'node:path';
++import { createConnection, Socket } from 'node:net';
++
++type Pending = {
++	resolve(value: Record<string, unknown>): void;
++	reject(error: Error): void;
++	timer: NodeJS.Timeout;
++};
++
++function runtimeDirectory(): string {
++	const productHome = process.env.QDEVBOT_HOME ?? join(homedir(), '.qdevbot');
++	const candidate = resolve(productHome, 'runtime', 'desktop-supervisor');
++	if (!isAbsolute(candidate)) throw new Error('QDevBot supervisor runtime directory must be absolute.');
++	return candidate;
++}
++
++function socketPath(directory: string): string {
++	const digest = createHash('sha256').update(directory).digest('hex').slice(0, 24);
++	if (process.platform === 'win32') return `\\\\.\\pipe\\qdevbot-desktop-${digest}`;
++	const candidate = join(directory, 'qdevbot-desktop.sock');
++	if (Buffer.byteLength(candidate, 'utf8') <= 103) return candidate;
++	const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
++	return join('/tmp', `qdevbot-${uid}-${digest}.sock`);
++}
++
++function validateSocket(path: string): void {
++	if (process.platform === 'win32') return;
++	if (!existsSync(path)) throw new Error('QDevBot supervisor socket is unavailable.');
++	const info = lstatSync(path);
++	if (!info.isSocket() || info.isSymbolicLink()) throw new Error('QDevBot supervisor endpoint is not a Unix socket.');
++	if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('QDevBot supervisor socket has the wrong owner.');
++	if ((info.mode & 0o077) !== 0) throw new Error('QDevBot supervisor socket is not private.');
++	const directory = dirname(path);
++	if (directory !== '/tmp') {
++		const directoryInfo = lstatSync(directory);
++		if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink() || realpathSync(directory) !== directory) {
++			throw new Error('QDevBot supervisor runtime directory is not canonical.');
++		}
++		if (typeof process.getuid === 'function' && statSync(directory).uid !== process.getuid()) throw new Error('QDevBot supervisor runtime directory has the wrong owner.');
++	}
++}
++
++export class QdevbotMainSupervisorClient {
++	readonly runtimeDirectory = runtimeDirectory();
++	readonly socketPath = socketPath(this.runtimeDirectory);
++	private socket: Socket | undefined;
++	private connecting: Promise<void> | undefined;
++	private buffer = '';
++	private sequence = 0;
++	private disposed = false;
++	private reconnectTimer: NodeJS.Timeout | undefined;
++	private readonly pending = new Map<string, Pending>();
++	private readonly eventListeners = new Set<(event: Record<string, unknown>) => void>();
++
++	onEvent(listener: (event: Record<string, unknown>) => void): { dispose(): void } {
++		this.eventListeners.add(listener);
++		this.scheduleReconnect(0);
++		return { dispose: () => this.eventListeners.delete(listener) };
++	}
++
++	async request(method: string, payload: Record<string, unknown>, timeoutMs = 180_000): Promise<Record<string, unknown>> {
++		if (!/^[a-z][A-Za-z0-9.]{0,127}$/.test(method)) throw new Error('Invalid QDevBot supervisor method.');
++		await this.connectWithDeadline(15_000);
++		const requestId = `main-${process.pid}-${Date.now()}-${++this.sequence}`;
++		return await new Promise<Record<string, unknown>>((resolvePromise, rejectPromise) => {
++			const timer = setTimeout(() => {
++				this.pending.delete(requestId);
++				rejectPromise(new Error(`QDevBot supervisor request timed out: ${method}`));
++			}, timeoutMs);
++			this.pending.set(requestId, { resolve: resolvePromise, reject: rejectPromise, timer });
++			this.socket!.write(`${JSON.stringify({ schemaVersion: '1.0.0', requestId, sessionId: null, method, payload })}\n`, error => {
++				if (!error) return;
++				const pending = this.pending.get(requestId);
++				if (!pending) return;
++				clearTimeout(pending.timer);
++				this.pending.delete(requestId);
++				pending.reject(error);
++			});
++		});
++	}
++
++	dispose(): void {
++		this.disposed = true;
++		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
++		this.socket?.destroy();
++		this.socket = undefined;
++		for (const pending of this.pending.values()) {
++			clearTimeout(pending.timer);
++			pending.reject(new Error('QDevBot main supervisor client was disposed.'));
++		}
++		this.pending.clear();
++		this.eventListeners.clear();
++	}
++
++	private async connectWithDeadline(timeoutMs: number): Promise<void> {
++		const deadline = Date.now() + timeoutMs;
++		let error: unknown;
++		do {
++			try {
++				await this.ensureConnected();
++				return;
++			} catch (candidate) {
++				error = candidate;
++				await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
++			}
++		} while (Date.now() < deadline);
++		throw error instanceof Error ? error : new Error('QDevBot supervisor connection timed out.');
++	}
++
++	private ensureConnected(): Promise<void> {
++		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
++		if (this.socket && !this.socket.destroyed) return Promise.resolve();
++		if (this.connecting) return this.connecting;
++		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
++			if (process.platform !== 'win32') { try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; } }
++			const socket = createConnection(this.socketPath);
++			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
++			socket.once('error', fail);
++			socket.once('connect', () => {
++				socket.removeListener('error', fail);
++				this.socket = socket;
++				this.buffer = '';
++				socket.on('data', data => this.consume(data.toString('utf8')));
++				socket.on('error', () => socket.destroy());
++				socket.on('close', () => this.onClose(socket));
++				resolvePromise();
++			});
++		}).finally(() => this.connecting = undefined);
++		return this.connecting;
++	}
++
++	private consume(chunk: string): void {
++		this.buffer += chunk;
++		for (;;) {
++			const newline = this.buffer.indexOf('\n');
++			if (newline < 0) return;
++			const line = this.buffer.slice(0, newline).trim();
++			this.buffer = this.buffer.slice(newline + 1);
++			if (!line) continue;
++			let message: Record<string, unknown>;
++			try { message = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
++			if (typeof message.eventType === 'string') {
++				for (const listener of this.eventListeners) listener(message);
++				continue;
++			}
++			const requestId = typeof message.requestId === 'string' ? message.requestId : '';
++			const pending = this.pending.get(requestId);
++			if (!pending || typeof message.ok !== 'boolean') continue;
++			clearTimeout(pending.timer);
++			this.pending.delete(requestId);
++			pending.resolve(message);
++		}
++	}
++
++	private onClose(socket: Socket): void {
++		if (this.socket !== socket) return;
++		this.socket = undefined;
++		const error = new Error('QDevBot supervisor connection closed; in-flight main-process requests were not replayed.');
++		for (const pending of this.pending.values()) {
++			clearTimeout(pending.timer);
++			pending.reject(error);
++		}
++		this.pending.clear();
++		this.scheduleReconnect(250);
++	}
++
++	private scheduleReconnect(delay: number): void {
++		if (this.disposed || this.reconnectTimer || this.eventListeners.size === 0) return;
++		this.reconnectTimer = setTimeout(() => {
++			this.reconnectTimer = undefined;
++			void this.ensureConnected().catch(() => this.scheduleReconnect(250));
++		}, delay);
++		this.reconnectTimer.unref();
++	}
++}
+--- /dev/null
++++ b/src/vs/code/electron-main/qdevbotSafetyMain.ts
+@@ -0,0 +1,67 @@
++import { randomBytes } from 'node:crypto';
++
++type Result<T> = { ok: true; value: T } | { ok: false; code: string };
++type Owner = { ownerId: string; revision: number };
++
++export interface QdevbotSafetyAuthorityOptions {
++	now(): number;
++	attestSender(senderId: number): boolean;
++	currentOwner(): Owner | null;
++	dispatch(input: Record<string, unknown>): Promise<unknown>;
++}
++
++type Preview = Owner & { senderId: number; expiresAt: number };
++
++export class QdevbotSafetyAuthority {
++	private readonly previews = new Map<string, Preview>();
++	private readonly operations = new Map<string, Promise<Result<Record<string, unknown>>>>();
++
++	constructor(private readonly options: QdevbotSafetyAuthorityOptions) {}
++
++	async previewStop(input: Record<string, unknown>): Promise<Result<{ token: string }>> {
++		const binding = this.binding(input);
++		if (!binding.ok) return binding;
++		const token = randomBytes(32).toString('hex');
++		this.previews.set(token, { ...binding.value, expiresAt: this.options.now() + 30_000 });
++		return { ok: true, value: { token } };
++	}
++
++	async executeStop(input: Record<string, unknown>): Promise<Result<Record<string, unknown>>> {
++		const binding = this.binding(input);
++		if (!binding.ok) return binding;
++		const operationId = typeof input.operationId === 'string' ? input.operationId : '';
++		if (!/^[A-Za-z0-9._-]{1,128}$/.test(operationId)) return { ok: false, code: 'INVALID_OPERATION_ID' };
++		const existing = this.operations.get(operationId);
++		if (existing) return existing;
++		const token = typeof input.previewToken === 'string' ? input.previewToken : '';
++		const preview = this.previews.get(token);
++		if (!preview || preview.expiresAt < this.options.now() || preview.senderId !== binding.value.senderId || preview.ownerId !== binding.value.ownerId || preview.revision !== binding.value.revision) return { ok: false, code: 'INVALID_STOP_PREVIEW' };
++		this.previews.delete(token);
++		return this.once(input, 'experiment.stop');
++	}
++
++	async executeEmergencyStop(input: Record<string, unknown>): Promise<Result<Record<string, unknown>>> {
++		const binding = this.binding(input);
++		if (!binding.ok) return binding;
++		return this.once(input, 'experiment.emergencyStop');
++	}
++
++	private binding(input: Record<string, unknown>): Result<Owner & { senderId: number }> {
++		const senderId = Number(input.senderId);
++		const owner = this.options.currentOwner();
++		if (!Number.isSafeInteger(senderId) || !this.options.attestSender(senderId)) return { ok: false, code: 'UNATTESTED_SAFETY_SENDER' };
++		if (!owner || input.ownerId !== owner.ownerId || input.revision !== owner.revision) return { ok: false, code: 'STALE_SAFETY_OWNER' };
++		return { ok: true, value: { ...owner, senderId } };
++	}
++
++	private once(input: Record<string, unknown>, method: string): Promise<Result<Record<string, unknown>>> {
++		const operationId = typeof input.operationId === 'string' ? input.operationId : '';
++		if (!/^[A-Za-z0-9._-]{1,128}$/.test(operationId)) return Promise.resolve({ ok: false, code: 'INVALID_OPERATION_ID' });
++		let operation = this.operations.get(operationId);
++		if (!operation) {
++			operation = this.options.dispatch({ method, operationId, ownerId: input.ownerId, revision: input.revision }).then(value => ({ ok: true as const, value: value as Record<string, unknown> }), () => ({ ok: false as const, code: 'SAFETY_DISPATCH_FAILED' }));
++			this.operations.set(operationId, operation);
++		}
++		return operation;
++	}
++}
+--- a/src/vs/platform/menubar/electron-main/menubar.ts
++++ b/src/vs/platform/menubar/electron-main/menubar.ts
+@@ -261,6 +261,10 @@
+ 		if (oldMenu) {
+ 			this.oldMenus.push(oldMenu);
+ 		}
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			this.installQdevbotMenu();
++			return;
++		}
+ 
+ 		// If we don't have a menu yet, set it to null to avoid the electron menu.
+ 		// This should only happen on the first launch ever
+@@ -374,6 +378,55 @@
+ 		}
+ 
+ 		// Dispose of older menus after some time
++		this.menuGC.schedule();
++	}
++
++	private closeQdevbotWindow(): void {
++		const window = this.windowsMainService.getFocusedWindow() ?? this.windowsMainService.getLastActiveWindow();
++		window?.win?.close();
++	}
++
++	private installQdevbotMenu(): void {
++		const menubar = new Menu();
++		const invoke = (commandId: string) => () => this.runActionInRenderer({ type: 'commandId', commandId });
++		if (isMacintosh) {
++			const applicationMenu = new Menu();
++			applicationMenu.append(new MenuItem({ id: 'qdevbot.about', label: 'About QDevBot Desktop', click: invoke('workbench.action.showAboutDialog') }));
++			applicationMenu.append(__separator__());
++			applicationMenu.append(new MenuItem({ id: 'qdevbot.settings', label: 'Settings', accelerator: 'Command+,', click: invoke('qdevbot.action.settings') }));
++			applicationMenu.append(__separator__());
++			applicationMenu.append(new MenuItem({ id: 'qdevbot.closeWindow', label: 'Close Window', accelerator: 'Command+W', click: () => this.closeQdevbotWindow() }));
++			applicationMenu.append(__separator__());
++			applicationMenu.append(new MenuItem({ label: 'Hide QDevBot Desktop', accelerator: 'Command+H', role: 'hide' }));
++			applicationMenu.append(new MenuItem({ label: 'Hide Others', accelerator: 'Command+Alt+H', role: 'hideOthers' }));
++			applicationMenu.append(new MenuItem({ label: 'Show All', role: 'unhide' }));
++			applicationMenu.append(__separator__());
++			applicationMenu.append(new MenuItem({ label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', role: 'quit' }));
++			menubar.append(new MenuItem({ label: 'QDevBot Desktop', submenu: applicationMenu }));
++			if (!this.appMenuInstalled) {
++				this.appMenuInstalled = true;
++				app.dock.setMenu(new Menu());
++			}
++		}
++
++		const navigate = new Menu();
++		navigate.append(new MenuItem({ id: 'qdevbot.home', label: 'Home', accelerator: 'CommandOrControl+1', click: invoke('qdevbot.action.home') }));
++		navigate.append(new MenuItem({ id: 'qdevbot.stations', label: 'Stations', accelerator: 'CommandOrControl+2', click: invoke('qdevbot.action.stations') }));
++		navigate.append(new MenuItem({ id: 'qdevbot.advancedTerminal', label: 'Advanced Terminal', accelerator: 'CommandOrControl+`', click: invoke('qdevbot.action.advancedTerminal') }));
++		navigate.append(new MenuItem({ id: 'qdevbot.backToQdevbot', label: 'Back to QDevBot', click: invoke('qdevbot.action.backToQdevbot') }));
++		menubar.append(new MenuItem({ label: 'Navigate', submenu: navigate }));
++
++		const experiment = new Menu();
++		experiment.append(new MenuItem({ id: 'qdevbot.stop', label: 'Stop Experiment', click: invoke('qdevbot.action.stop') }));
++		experiment.append(new MenuItem({ id: 'qdevbot.emergencyStop', label: 'Emergency Stop', click: invoke('qdevbot.action.emergencyStop') }));
++		menubar.append(new MenuItem({ label: 'Experiment', submenu: experiment }));
++
++		const display = new Menu();
++		display.append(new MenuItem({ label: 'Zoom In', accelerator: 'CommandOrControl+Plus', role: 'zoomIn' }));
++		display.append(new MenuItem({ label: 'Zoom Out', accelerator: 'CommandOrControl+-', role: 'zoomOut' }));
++		display.append(new MenuItem({ label: 'Reset Zoom', accelerator: 'CommandOrControl+0', role: 'resetZoom' }));
++		menubar.append(new MenuItem({ label: 'Display', submenu: display }));
++		this.doSetApplicationMenu(menubar);
+ 		this.menuGC.schedule();
+ 	}
+ 
+--- a/src/vs/platform/windows/electron-main/windows.ts
++++ b/src/vs/platform/windows/electron-main/windows.ts
+@@ -136,7 +136,7 @@ export function defaultBrowserWindowOptions(accessor: ServicesAccessor, windowSt
+-		minWidth: WindowMinimumSize.WIDTH,
++		minWidth: productService.applicationName === 'qdevbot-desktop' ? 320 : WindowMinimumSize.WIDTH,
+ 		minHeight: WindowMinimumSize.HEIGHT,
+ 		title: productService.nameLong,
+-		show: windowState.mode !== WindowMode.Maximized && windowState.mode !== WindowMode.Fullscreen, // reduce flicker by showing later
++		show: productService.applicationName === 'qdevbot-desktop' ? false : windowState.mode !== WindowMode.Maximized && windowState.mode !== WindowMode.Fullscreen, // QDevBot shows only after its branded renderer is ready
+ 		x: windowState.x,
+ 		y: windowState.y,
+ 		width: windowState.width,
+@@ -143,6 +143,7 @@ export function defaultBrowserWindowOptions(accessor: ServicesAccessor, windowSt
+ 		height: windowState.height,
+ 		webPreferences: {
+ 			...webPreferences,
++			...(productService.applicationName === 'qdevbot-desktop' ? { backgroundThrottling: false } : {}),
+ 			enableWebSQL: false,
+ 			spellcheck: false,
+ 			zoomFactor: zoomLevelToZoomFactor(windowState.zoomLevel ?? windowSettings?.zoomLevel),
+--- a/src/vs/platform/windows/electron-main/windowImpl.ts
++++ b/src/vs/platform/windows/electron-main/windowImpl.ts
+@@ -218,7 +218,7 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
+ 		super();
+ 	}
+ 
+-	protected applyState(state: IWindowState, hasMultipleDisplays = electron.screen.getAllDisplays().length > 0): void {
++	protected applyState(state: IWindowState, hasMultipleDisplays = electron.screen.getAllDisplays().length > 0, showWindow = true): void {
+ 
+ 		// TODO@electron (Electron 4 regression): when running on multiple displays where the target display
+ 		// to open the window has a larger resolution than the primary display, the window will not size
+@@ -258,6 +258,6 @@ export abstract class BaseWindow extends Disposable implements IBaseWindow {
+ 			// to reduce flicker from the default window size
+ 			// to maximize or fullscreen, we only show after
+-			this._win?.show();
++			if (showWindow) this._win?.show();
+ 		}
+ 	}
+ 
+@@ -619,7 +619,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
+ 			this.setWin(this._win, options);
+ 
+ 			// Apply some state after window creation
+-			this.applyState(this.windowState, hasMultipleDisplays);
++			this.applyState(this.windowState, hasMultipleDisplays, productService.applicationName !== 'qdevbot-desktop');
+ 
+ 			this._lastFocusTime = Date.now(); // since we show directly, we need to set the last focus time too
+ 		}
+@@ -640,6 +640,10 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
+ 	setReady(): void {
+ 		this.logService.trace(`window#load: window reported ready (id: ${this._id})`);
+ 
++		if (this.productService.applicationName === 'qdevbot-desktop' && this._win && !this._win.isVisible() && !this._win.isMinimized()) {
++			this._win.show();
++		}
++
+ 		this.readyState = ReadyState.READY;
+ 
+ 		// inform all waiting promises that we are ready now
+
+--- a/src/vs/platform/url/electron-main/electronUrlListener.ts
++++ b/src/vs/platform/url/electron-main/electronUrlListener.ts
+@@ -49,7 +49,9 @@ export class ElectronURLListener extends Disposable {
+ 		}
+ 
+ 		// Windows: install as protocol handler
+-		if (isWindows) {
++		// QDevBot's verified user installer owns this registration. Re-registering
++		// from Electron changes its attested metadata after every application launch.
++		if (isWindows && productService.applicationName !== 'qdevbot-desktop') {
+ 			const windowsParameters = environmentMainService.isBuilt ? [] : [`"${environmentMainService.appRoot}"`];
+ 			windowsParameters.push('--open-url', '--');
+ 			app.setAsDefaultProtocolClient(productService.urlProtocol, process.execPath, windowsParameters);

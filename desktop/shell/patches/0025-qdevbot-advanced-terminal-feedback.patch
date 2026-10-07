@@ -1,0 +1,99 @@
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -75,6 +75,11 @@ export function createQdevbotSafetyClient(
+ export interface QdevbotSafetyChrome {
+ 	refresh(): Promise<void>;
+ 	observe(message: unknown): void;
++	/**
++	 * Shows a short message in the status area (announced to screen readers) in place of the safety
++	 * status, until it is replaced, cleared with null, the safety state changes, or 8 seconds pass.
++	 */
++	notify(message: string | null): void;
+ }
+ 
+ const safetyChromeByRoot = new WeakMap<HTMLElement, QdevbotSafetyChrome>();
+@@ -162,10 +167,25 @@ export function createQdevbotSafetyChrome(root: HTMLElement, client: QdevbotSafe
+ 	);
+ 
+ 	let terminalAnnouncement: string | null = null;
++	let lastSnapshot: QdevbotSafetySnapshot = { state: 'checking', projectId: null, experimentId: null };
++	let notice: { text: string; state: QdevbotSafetySnapshot['state'] } | null = null;
++	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
++	// Only the text: a notice never touches the safety actions' enabled state.
++	const showStatusText = (): void => {
++		state.textContent = notice?.text ?? terminalAnnouncement ?? (lastSnapshot.state === 'control' ? 'Control active' : lastSnapshot.state === 'degraded' ? 'Safety state unknown' : lastSnapshot.state);
++		state.toggleAttribute('data-qdevbot-notice', notice !== null);
++		state.style.color = notice ? '#fcd34d' : '';
++	};
+ 	const render = (snapshot: QdevbotSafetySnapshot): void => {
+ 		state.setAttribute('data-qdevbot-safety-state', snapshot.state);
+ 		if (snapshot.experimentId || snapshot.state === 'checking' || snapshot.state === 'degraded') terminalAnnouncement = null;
+-		state.textContent = terminalAnnouncement ?? (snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state);
++		// A change of safety state always replaces a notice.
++		if (notice && notice.state !== snapshot.state) {
++			notice = null;
++			clearTimeout(noticeTimer);
++		}
++		lastSnapshot = snapshot;
++		showStatusText();
+ 		owner.setAttribute('data-qdevbot-control-owner', snapshot.experimentId ?? 'none');
+ 		owner.textContent = snapshot.experimentId ? `Control owner: ${snapshot.experimentId}` : 'No active control Experiment';
+ 		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
+@@ -257,6 +277,15 @@ export function createQdevbotSafetyChrome(root: HTMLElement, client: QdevbotSafe
+ 	root.append(stopDialog, estopDialog);
+ 	safetyChromeByRoot.set(root, {
+ 		refresh,
++		notify(message) {
++			clearTimeout(noticeTimer);
++			notice = message === null ? null : { text: message, state: lastSnapshot.state };
++			showStatusText();
++			if (notice) noticeTimer = setTimeout(() => {
++				notice = null;
++				showStatusText();
++			}, 8_000);
++		},
+ 		observe(message) {
+ 			const eventType = (message as { channel?: unknown; event?: { eventType?: unknown } } | null)?.event?.eventType;
+ 			if (eventType === 'runtime.status' || eventType === 'experiment.control.ready' || eventType === 'experiment.control.safety-only.ready' || eventType === 'runtime.recovered' || eventType === 'experiment.stopped' || eventType === 'runtime.failed') void refresh();
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -208,13 +208,18 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		new ResizeObserver(() => document.documentElement.style.setProperty('--qdevbot-safety-chrome-height', `${nativeChrome.offsetHeight}px`)).observe(nativeChrome);
+ 	}
+ 	let activeTerminalProjectPath: string | undefined;
++	const noProjectError = 'Open a Project before launching Advanced Terminal.';
+ 	terminalLauncher.addEventListener('click', () => {
+ 		void (async () => {
+ 			terminalLauncher.disabled = true;
++			terminalLauncher.title = 'Advanced Terminal';
++			root.removeAttribute('data-qdevbot-terminal-error');
++			// Every click shows something in the bar: the launch, then the terminal itself or why it did not open.
++			safetyChrome.notify('Opening Advanced Terminal…');
+ 			try {
+ 				const state = await request('desktop.state.get', {});
+ 				const project = (state.payload as { project?: { path?: unknown } | null } | undefined)?.project;
+-				if (typeof project?.path !== 'string' || !project.path) throw new Error('Open a Project before launching Advanced Terminal.');
++				if (typeof project?.path !== 'string' || !project.path) throw new Error(noProjectError);
+ 				document.body.classList.add('qdevbot-terminal-mode');
+ 				stock?.removeAttribute('aria-hidden');
+ 				if (stock) { stock.inert = false; stock.style.display = ''; }
+@@ -235,9 +240,15 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 					await services.launchAdvancedTerminal(project.path);
+ 					activeTerminalProjectPath = project.path;
+ 				}
++				safetyChrome.notify(null);
+ 			} catch (error) {
+-				root.setAttribute('data-qdevbot-terminal-error', String((error as Error).message ?? error));
+-				terminalLauncher.title = String((error as Error).message ?? error);
++				const message = String((error as Error).message ?? error);
++				root.setAttribute('data-qdevbot-terminal-error', message);
++				if (message === noProjectError) safetyChrome.notify('Open a Project first');
++				else {
++					safetyChrome.notify('Advanced Terminal did not open');
++					terminalLauncher.title = message;
++				}
+ 				terminalLauncher.disabled = false;
+ 				terminalLauncher.focus();
+ 			}

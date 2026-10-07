@@ -3,8 +3,8 @@
  * Creates base tool overrides and custom tools for AgentSession.
  */
 
-import type { AgentTool } from "@mariozechner/pi-agent-core";
-import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { BackgroundTaskManager } from "../background/manager.js";
 import type { BackgroundSignal } from "../background/signal.js";
@@ -41,6 +41,7 @@ export interface BackgroundWrapConfig {
   signal: BackgroundSignal;
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
+  delegateTimeoutMs: number;
   enabled: boolean;
 }
 
@@ -61,7 +62,7 @@ export function createBaseToolsOverride(
   bgConfig?: BackgroundWrapConfig,
   trace?: TraceEmitter,
 ): Record<string, AgentTool> {
-  let bash: AgentTool = createBashTool(cwd);
+  let bash: AgentTool = createBashTool(cwd, toolsConfig.bash.shellPath);
   if (bgConfig?.enabled && bgConfig.bashTimeoutMs > 0) {
     bash = wrapToolForBackground(bash, {
       autoBackgroundMs: bgConfig.bashTimeoutMs,
@@ -95,6 +96,7 @@ export function createCustomTools(
   roles?: Map<string, RoleConfig> | null,
   planningTools?: PlanningTools | null,
   trace?: TraceEmitter,
+  includeInstrMcpTool = true,
 ): ToolDefinition[] {
   let instrmcp: ToolDefinition = createInstrMCPProxyTool(adapter);
   if (bgConfig?.enabled && bgConfig.instrMcpTimeoutMs > 0) {
@@ -116,7 +118,7 @@ export function createCustomTools(
     wrap(createFsSearchTool(cwd, toolsConfig.search)),
     wrap(createFindFilesTool(cwd, toolsConfig.findFiles)),
     // Domain
-    instrmcp,
+    ...(includeInstrMcpTool ? [instrmcp] : []),
     createSafetyCheckTool(),       // intentionally NOT wrapped (in neverReflectTools default)
     wrap(createMeasurementPlanTool()),
     wrap(createMemorySaveTool(memoryManager)),
@@ -134,7 +136,15 @@ export function createCustomTools(
   }
 
   if (orchestrator && roles) {
-    tools.push(wrap(createDelegateTool(orchestrator, roles)));
+    let delegate: ToolDefinition = createDelegateTool(orchestrator, roles);
+    if (bgConfig?.enabled && bgConfig.delegateTimeoutMs > 0) {
+      delegate = wrapToolDefinitionForBackground(delegate, {
+        autoBackgroundMs: bgConfig.delegateTimeoutMs,
+        manager: bgConfig.manager,
+        signal: bgConfig.signal,
+      }) as ToolDefinition;
+    }
+    tools.push(wrap(delegate));
   }
 
   return tools;

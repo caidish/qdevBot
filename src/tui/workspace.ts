@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "fs";
 import { join, relative } from "path";
-import { exec } from "child_process";
+import { spawn } from "child_process";
 import { getWorkspaceDir } from "../config.js";
 
 export interface WorkspaceFile {
@@ -73,6 +73,21 @@ export function listWorkspaceFiles(): WorkspaceFile[] {
 /**
  * Open a file with the system default application.
  */
+export function resolveOpenCommand(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[] } {
+  const command = platform === "win32" ? "explorer.exe" : "open";
+  return { command, args: [filePath] };
+}
+
 export function openFile(filePath: string): void {
-  exec(`open "${filePath}"`);
+  const { command, args } = resolveOpenCommand(filePath);
+  const child = spawn(command, args, {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.on("error", () => {});
+  child.unref();
 }

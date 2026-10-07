@@ -1,0 +1,29 @@
+# Patch queue for the pinned Code - OSS base, applied in order by prepare.mjs.
+# One patch per line, paths relative to desktop/shell/patches/. Keep patches
+# small, reviewable, and regenerable against UPSTREAM.json's commit.
+0001-qdevbot-build-info.patch
+0002-qdevbot-extension-policy.patch
+0003-qdevbot-extension-mutation-lockdown.patch
+0004-qdevbot-vscode-type-resolution.patch
+0005-qdevbot-primary-workbench.patch
+0006-qdevbot-background-notifications.patch
+0007-qdevbot-extension-host-recovery.patch
+0008-qdevbot-webview-content-nonce.patch
+0009-qdevbot-main-supervisor-owner.patch
+0010-qdevbot-safety-readiness.patch
+0011-qdevbot-renderer-recovery.patch
+0012-qdevbot-reload-interface.patch
+0013-qdevbot-advanced-terminal-policy.patch
+0014-qdevbot-native-lifecycle.patch
+0015-qdevbot-terminal-persistence.patch
+0016-qdevbot-compact-safety-chrome.patch
+0017-qdevbot-zoom-aware-safety-chrome.patch
+0018-qdevbot-zoom-viewport-width.patch
+0019-qdevbot-ultracompact-safety-labels.patch
+0020-qdevbot-main-supervisor-windows-pipe-proxy.patch
+0021-qdevbot-native-navigation-state.patch
+0022-qdevbot-window-controls-overlay.patch
+0023-qdevbot-terminal-mode-safety-pointer.patch
+0024-qdevbot-inactive-safety-controls.patch
+0025-qdevbot-advanced-terminal-feedback.patch
+0026-qdevbot-macos-drag-and-safety-hints.patch

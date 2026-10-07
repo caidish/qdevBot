@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 2,
+  "executableTestFiles": [
+    "tests/desktop/test-cli-parity-executable.ts"
+  ],
+  "sourceHashes": {
+    "src/tui/commands.ts": "3187377c21269b2a12722ff693781ca55bbb3af6b4e43c7b14a4067c66525e89",
+    "src/tui/mode-commands.ts": "1ed1c6e42a5ced5b03bb0aeac7bd9d2071dcd9e77ed7b300ace4ada3ddc47536",
+    "src/desktop/harness-commands.ts": "562e7527df237f30d834a69706d0ac303470cd9ee337b750f4d3fcda894129d2"
+  },
+  "commands": [
+    {
+      "command": "/help",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-HELP-001", "input": "/help", "semantic": "shared help output and keybindings" }
+      ]
+    },
+    {
+      "command": "/clear",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-CLEAR-001", "input": "/clear", "semantic": "clear rendered view but preserve Agent context" }
+      ]
+    },
+    {
+      "command": "/memory",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-MEMORY-001", "input": "/memory", "semantic": "memory exists" },
+        { "caseId": "CLI-MEMORY-002", "input": "/memory", "semantic": "memory absent or empty" }
+      ]
+    },
+    {
+      "command": "/context",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-CONTEXT-001", "input": "/context", "semantic": "all context sections and values" }
+      ]
+    },
+    {
+      "command": "/compact",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-COMPACT-001", "input": "/compact", "semantic": "default physics-aware compaction" },
+        { "caseId": "CLI-COMPACT-002", "input": "/compact retain calibration", "semantic": "user instructions forwarded" },
+        { "caseId": "CLI-COMPACT-003", "input": "/compact", "semantic": "failure and usage refresh" }
+      ]
+    },
+    {
+      "command": "/mcp",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-MCP-001", "input": "/mcp", "semantic": "default status" },
+        { "caseId": "CLI-MCP-002", "input": "/mcp status", "semantic": "explicit status" },
+        { "caseId": "CLI-MCP-003", "input": "/mcp tools", "semantic": "tool list and annotations" },
+        { "caseId": "CLI-MCP-004", "input": "/mcp search voltage", "semantic": "tool search results" },
+        { "caseId": "CLI-MCP-005", "input": "/mcp search no-match", "semantic": "empty search" },
+        { "caseId": "CLI-MCP-006", "input": "/mcp describe qcodes_get", "semantic": "tool description" },
+        { "caseId": "CLI-MCP-007", "input": "/mcp describe missing", "semantic": "missing tool" },
+        { "caseId": "CLI-MCP-008", "input": "/mcp resources", "semantic": "resource list" },
+        { "caseId": "CLI-MCP-009", "input": "/mcp reconnect", "semantic": "successful reconnect" },
+        { "caseId": "CLI-MCP-010", "input": "/mcp reconnect", "semantic": "failed reconnect" },
+        { "caseId": "CLI-MCP-011", "input": "/mcp", "semantic": "not configured" }
+      ]
+    },
+    {
+      "command": "/model",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-MODEL-001", "input": "/model", "semantic": "current and available models" },
+        { "caseId": "CLI-MODEL-002", "input": "/model openai/gpt-5.6-terra", "semantic": "provider-qualified switch" },
+        { "caseId": "CLI-MODEL-003", "input": "/model gpt-5.6-terra", "semantic": "default-provider switch" },
+        { "caseId": "CLI-MODEL-004", "input": "/model missing/model", "semantic": "model-not-found error" },
+        { "caseId": "CLI-MODEL-005", "input": "/model thinking xhigh", "semantic": "thinking switch" },
+        { "caseId": "CLI-MODEL-006", "input": "/model thinking invalid", "semantic": "invalid thinking error" },
+        { "caseId": "CLI-MODEL-007", "input": "/model", "semantic": "no current model" }
+      ]
+    },
+    {
+      "command": "/instrmcp-config",
+      "aliases": ["/params"],
+      "cases": [
+        { "caseId": "CLI-INSTRCFG-001", "input": "/instrmcp-config", "semantic": "open tool and parameter visibility configuration" },
+        { "caseId": "CLI-INSTRCFG-002", "input": "/params", "semantic": "alias has identical semantics" },
+        { "caseId": "CLI-INSTRCFG-003", "input": "/instrmcp-config", "semantic": "open the persisted Desktop tool and driver parameter filter surface without an Agent turn" }
+      ]
+    },
+    {
+      "command": "/index",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-INDEX-001", "input": "/index", "semantic": "status" },
+        { "caseId": "CLI-INDEX-002", "input": "/index rebuild", "semantic": "rebuild" },
+        { "caseId": "CLI-INDEX-003", "input": "/index unknown", "semantic": "unknown shows status with warning" },
+        { "caseId": "CLI-INDEX-004", "input": "/index", "semantic": "indexer unavailable" }
+      ]
+    },
+    {
+      "command": "/search",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-SEARCH-001", "input": "/search", "semantic": "usage error" },
+        { "caseId": "CLI-SEARCH-002", "input": "/search calibration", "semantic": "top ten local results" },
+        { "caseId": "CLI-SEARCH-003", "input": "/search no-match", "semantic": "no results" },
+        { "caseId": "CLI-SEARCH-004", "input": "/search calibration", "semantic": "indexer unavailable" }
+      ]
+    },
+    {
+      "command": "/loop",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-LOOP-001", "input": "/loop inspect station", "semantic": "default iterations" },
+        { "caseId": "CLI-LOOP-002", "input": "/loop 3 inspect station", "semantic": "explicit iteration cap" },
+        { "caseId": "CLI-LOOP-003", "input": "/loop", "semantic": "usage error" },
+        { "caseId": "CLI-LOOP-004", "input": "/loop 3 inspect station", "semantic": "live iteration events" },
+        { "caseId": "CLI-LOOP-005", "input": "/loop 30 repeat", "semantic": "Esc abort" },
+        { "caseId": "CLI-LOOP-006", "input": "/loop 30 repeat", "semantic": "doom-loop stop" },
+        { "caseId": "CLI-LOOP-007", "input": "/loop 999 repeat", "semantic": "hard cap" }
+      ]
+    },
+    {
+      "command": "/goal",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-GOAL-001", "input": "/goal", "semantic": "status when no objective" },
+        { "caseId": "CLI-GOAL-002", "input": "/goal status", "semantic": "explicit status" },
+        { "caseId": "CLI-GOAL-003", "input": "/goal characterize", "semantic": "bare start" },
+        { "caseId": "CLI-GOAL-004", "input": "/goal start characterize --turn-budget 2", "semantic": "explicit start and budget" },
+        { "caseId": "CLI-GOAL-005", "input": "/goal pause", "semantic": "pause" },
+        { "caseId": "CLI-GOAL-006", "input": "/goal resume", "semantic": "resume" },
+        { "caseId": "CLI-GOAL-007", "input": "/goal cancel", "semantic": "cancel and promote" },
+        { "caseId": "CLI-GOAL-008", "input": "/goal skip", "semantic": "skip and promote" },
+        { "caseId": "CLI-GOAL-009", "input": "/goal budget 100 turns", "semantic": "budget conversion prompt" },
+        { "caseId": "CLI-GOAL-010", "input": "/goal budget", "semantic": "missing budget usage" },
+        { "caseId": "CLI-GOAL-011", "input": "/goal budget 100 turns", "semantic": "budget without active goal" },
+        { "caseId": "CLI-GOAL-012", "input": "/goal queue", "semantic": "queue default list" },
+        { "caseId": "CLI-GOAL-013", "input": "/goal queue list", "semantic": "queue list" },
+        { "caseId": "CLI-GOAL-014", "input": "/goal queue add later", "semantic": "queue add" },
+        { "caseId": "CLI-GOAL-015", "input": "/goal queue rm goal-1", "semantic": "queue remove" },
+        { "caseId": "CLI-GOAL-016", "input": "/goal queue mv goal-1 up", "semantic": "queue move up" },
+        { "caseId": "CLI-GOAL-017", "input": "/goal queue mv goal-1 down", "semantic": "queue move down" },
+        { "caseId": "CLI-GOAL-018", "input": "/goal queue clear", "semantic": "queue clear" },
+        { "caseId": "CLI-GOAL-019", "input": "/goal queue unknown", "semantic": "unknown queue subcommand lists queue" },
+        { "caseId": "CLI-GOAL-020", "input": "/goal characterize", "semantic": "Esc abort parks paused" },
+        { "caseId": "CLI-GOAL-021", "input": "/goal characterize", "semantic": "restart persistence and queue auto-drain" }
+      ]
+    },
+    {
+      "command": "/exit",
+      "aliases": [],
+      "cases": [
+        { "caseId": "CLI-EXIT-001", "input": "/exit", "semantic": "Agent approves YES EXIT" },
+        { "caseId": "CLI-EXIT-002", "input": "/exit", "semantic": "Agent declines and explains critical work" },
+        { "caseId": "CLI-EXIT-003", "input": "/exit then /exit", "semantic": "second exit forces" },
+        { "caseId": "CLI-EXIT-004", "input": "/quit", "semantic": "legacy alias follows exit guard" },
+        { "caseId": "CLI-EXIT-005", "input": "/exit", "semantic": "approved exit emits the host-owned request used for Stop finalization" }
+      ]
+    }
+  ],
+  "harnessCases": [
+    { "caseId": "CLI-HARNESS-001", "semantic": "ordinary prompt uses persistent AgentSession" },
+    { "caseId": "CLI-HARNESS-002", "semantic": "prompt during turn uses session steer" },
+    { "caseId": "CLI-HARNESS-003", "semantic": "ordinary Esc abort" },
+    { "caseId": "CLI-HARNESS-004", "semantic": "measurement profile" },
+    { "caseId": "CLI-HARNESS-005", "semantic": "coding profile or documented v1 exclusion" },
+    { "caseId": "CLI-HARNESS-006", "semantic": "hook invocation" },
+    { "caseId": "CLI-HARNESS-007", "semantic": "skill loading" },
+    { "caseId": "CLI-HARNESS-008", "semantic": "prompt composition" },
+    { "caseId": "CLI-HARNESS-009", "semantic": "permission and safety policy" },
+    { "caseId": "CLI-HARNESS-010", "semantic": "shared physics-aware compaction thresholds and completion notification" },
+    { "caseId": "CLI-HARNESS-011", "semantic": "background completion event and follow-up notification drain" },
+    { "caseId": "CLI-HARNESS-012", "semantic": "live Session fields consumed by command and harness state surfaces" },
+    { "caseId": "CLI-HARNESS-013", "semantic": "persistent Session resume" },
+    { "caseId": "CLI-HARNESS-014", "semantic": "unknown slash-like input remains ordinary prompt" },
+    { "caseId": "CLI-HARNESS-015", "semantic": "adapter unavailable causes no Desktop-side command execution" }
+  ],
+  "desktopExclusions": [
+    { "surface": "--mode json / -m", "reason": "automation-only presentation" },
+    { "surface": "--mode rpc", "reason": "qdevbench presentation remains CLI" },
+    { "surface": "setup <run_dir>", "reason": "benchmark automation only" },
+    { "surface": "uninstall", "reason": "destructive CLI command intentionally absent" }
+  ]
+}

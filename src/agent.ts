@@ -4,17 +4,18 @@
  * MCP manager, and event handling — bypassing Pi's createAgentSession().
  */
 
-import { Agent } from "@mariozechner/pi-agent-core";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import { Agent } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   AgentSession,
   SessionManager,
   SettingsManager,
   DefaultResourceLoader,
-  AuthStorage,
   ModelRegistry,
+  ModelRuntime,
   convertToLlm,
-} from "@mariozechner/pi-coding-agent";
+} from "@earendil-works/pi-coding-agent";
 
 import {
   loadConfig,
@@ -33,6 +34,7 @@ import {
   resolveRecapConfig,
   type QdevBotConfig,
   type CompactionConfig,
+  type MCPServerConfig,
   type Profile,
 } from "./config.js";
 import { LoopController } from "./loop/controller.js";
@@ -40,7 +42,10 @@ import { GoalController } from "./goal/controller.js";
 import { SnapshotMap } from "./tools/internal/snapshots.js";
 import { buildQdevBotSystemPrompt, PromptMode } from "./prompts/index.js";
 import { createBaseToolsOverride, createCustomTools } from "./tools/index.js";
-import { InstrMCPAdapter } from "./mcp/instrmcp-adapter.js";
+import {
+  DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS,
+  InstrMCPAdapter,
+} from "./mcp/instrmcp-adapter.js";
 import { BackgroundTaskManager } from "./background/manager.js";
 import { BackgroundSignal } from "./background/signal.js";
 import { MemoryManager } from "./memory/index.js";
@@ -51,22 +56,28 @@ import { createToolResultPruner, buildCompactInstructions, extractStateFiles, cr
 import { createPlanningSystem } from "./planning/index.js";
 import type { TodoManager } from "./planning/index.js";
 import { SubagentRunner } from "./subagent/runner.js";
-import { resolveSubagentConfig } from "./config.js";
+import { resolveSubagentConfig, resolveProviderApiKey } from "./config.js";
 import { TraceEmitter } from "./telemetry/trace.js";
-import { resolveModelFromConfig } from "./model-resolver.js";
+import { firstConfiguredProviderApiKey, registerConfiguredProviders, resolveModelFromConfig } from "./model-resolver.js";
+import { preserveExactOpenAIThinking } from "./exact-model-payload.js";
+import { persistSessionFileImmediately } from "./session-file-persistence.js";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
-import { existsSync, readdirSync } from "fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 
 export interface CreateQdevBotSessionOptions {
   /** Working directory for the agent (default: process.cwd()) */
   cwd?: string;
   /** Resume a persisted session by ID, unique ID prefix, file name, or path (default: new random session) */
   sessionId?: string;
+  /** Treat cwd as an explicit --cwd override when resuming a persisted session. */
+  cwdOverride?: boolean;
   /** Resume an existing session file path */
   resumeSession?: string;
   /** Override model (format: "provider/modelId") */
   model?: string;
+  /** Desktop uses exact to reject provider/model fallbacks; CLI defaults to compatible. */
+  modelResolution?: "compatible" | "exact";
   /** Override thinking level */
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
   /** Run without persistent state (in-memory session) */
@@ -77,6 +88,23 @@ export interface CreateQdevBotSessionOptions {
   profile?: Profile;
   /** Optional trace emitter — receives doom_loop_detected and reflection_injected events. */
   trace?: TraceEmitter;
+  /** Desktop-scoped InstrMCP endpoint override; never persisted to user config. */
+  instrMcpConfig?: MCPServerConfig;
+  /**
+   * Desktop-owned, health-verified InstrMCP adapter. When supplied, the Agent
+   * borrows the existing control connection instead of opening a second MCP
+   * Session against the same Jupyter kernel.
+   */
+  instrMcpAdapter?: InstrMCPAdapter;
+  /**
+   * Instrument access policy. CLI keeps `configured`; Desktop uses `disabled`
+   * until its Station health gate passes, then `required` with a frozen endpoint.
+   */
+  instrumentAccess?: "configured" | "disabled" | "required";
+  /** Enable the preloaded live Dashboard publisher in Desktop control kernels. */
+  desktopObservability?: boolean;
+  /** Persist even a zero-turn Session so Desktop can resume it after restart. */
+  persistSessionImmediately?: boolean;
 }
 
 export interface ContextUsageInfo {
@@ -87,6 +115,7 @@ export interface ContextUsageInfo {
 
 export interface QdevBotSession {
   session: AgentSession;
+  modelRegistry: ModelRegistry;
   sessionManager: SessionManager;
   config: QdevBotConfig;
   compactionConfig: CompactionConfig;
@@ -97,6 +126,8 @@ export interface QdevBotSession {
   bgSignal: BackgroundSignal | null;
   /** Todo manager for the session todo list. */
   todoManager: TodoManager;
+  /** Filesystem-backed categorized memory for live surface status. */
+  memoryManager: MemoryManager;
   /** Subagent runner for delegation — null when subagents are disabled. */
   subagentRunner: SubagentRunner | null;
   /** Loop mode controller (Spec 1) — runs the continuation driver for /loop. */
@@ -117,6 +148,86 @@ export interface QdevBotSession {
   dispose: () => Promise<void>;
   /** Trace emitter (if provided) — for downstream consumers. */
   trace?: TraceEmitter;
+}
+
+export interface ResolvedSessionFile {
+  path: string;
+  recordedCwd: string;
+}
+
+function readSessionHeader(path: string): { id: string; cwd: string } {
+  const firstLine = readFileSync(path, "utf8").split(/\r?\n/, 1)[0];
+  const header = JSON.parse(firstLine) as { type?: unknown; id?: unknown; cwd?: unknown };
+  if (header.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string" || !header.cwd) {
+    throw new Error(`Session file '${path}' has an invalid session header.`);
+  }
+  return { id: header.id, cwd: resolve(header.cwd) };
+}
+
+function canonicalCwd(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function sameCwd(left: string, right: string): boolean {
+  const a = canonicalCwd(left);
+  const b = canonicalCwd(right);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+export async function resolveSessionFileById(sessionId: string, cwd = process.cwd()): Promise<string> {
+  return (await resolveSessionReference(sessionId, cwd)).path;
+}
+
+export async function resolveSessionReference(sessionId: string, _cwd = process.cwd()): Promise<ResolvedSessionFile> {
+  const normalizedId = sessionId.trim();
+  if (!normalizedId) throw new Error("Session ID must be non-empty.");
+
+  const sessionsDir = getSessionsDir();
+  // --cwd selects where the resumed session runs, not where its file is found.
+  const relativeCandidate = resolve(process.cwd(), normalizedId);
+  const pathLike = normalizedId.includes("/") || normalizedId.includes("\\") || (
+    normalizedId.endsWith(".jsonl") && existsSync(relativeCandidate)
+  );
+  if (pathLike) {
+    const path = relativeCandidate;
+    if (!existsSync(path) || !lstatSync(path).isFile() || lstatSync(path).isSymbolicLink()) {
+      throw new Error(`Session '${normalizedId}' was not found. Use an existing session ID or file path.`);
+    }
+    const header = readSessionHeader(path);
+    return { path, recordedCwd: header.cwd };
+  }
+  const candidates = existsSync(sessionsDir) ? readdirSync(sessionsDir).filter((name) => name.endsWith(".jsonl")) : [];
+  const matches: Array<{ path: string; name: string; id: string; recordedCwd: string }> = [];
+  for (const name of candidates) {
+    const path = join(sessionsDir, name);
+    try {
+      const header = readSessionHeader(path);
+      if (name === normalizedId || header.id === normalizedId || header.id.startsWith(normalizedId)) {
+        matches.push({ path, name, id: header.id, recordedCwd: header.cwd });
+      }
+    } catch {
+      // Ignore unrelated malformed files during global lookup.
+    }
+  }
+  if (matches.length === 0) {
+    throw new Error(
+      `Session '${normalizedId}' was not found in ${sessionsDir}. ` +
+      "Use a session ID, unique ID prefix, session file name, or .jsonl path.",
+    );
+  }
+  const exactMatches = matches.filter((match) => match.id === normalizedId);
+  if (exactMatches.length === 1) return exactMatches[0]!;
+  if (exactMatches.length > 1) {
+    throw new Error(`Session '${normalizedId}' is ambiguous: ${exactMatches.map((match) => `${match.id} (${match.recordedCwd})`).join(", ")}.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`Session '${normalizedId}' is ambiguous: ${matches.map((match) => `${match.id} (${match.recordedCwd})`).join(", ")}.`);
+  }
+  return matches[0]!;
 }
 
 /**
@@ -144,68 +255,95 @@ export async function createQdevBotSession(
   if (opts.ephemeral) {
     sessionManager = SessionManager.inMemory(cwd);
   } else if (opts.resumeSession) {
-    sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir());
+    sessionManager = SessionManager.open(opts.resumeSession, getSessionsDir(), cwd);
   } else if (opts.sessionId) {
-    const sessionsDir = getSessionsDir();
-    sessionManager = SessionManager.open(
-      resolveSessionFile(opts.sessionId, sessionsDir),
-      sessionsDir
-    );
+    const resolved = await resolveSessionReference(opts.sessionId, cwd);
+    const selectedCwd = opts.cwdOverride === true ? cwd : resolved.recordedCwd;
+    if (opts.cwdOverride !== true && !existsSync(resolved.recordedCwd)) {
+      throw new Error(`The recorded session folder '${resolved.recordedCwd}' no longer exists. Re-run with --cwd <path>.`);
+    }
+    if (!sameCwd(cwd, resolved.recordedCwd)) {
+      process.stderr.write(opts.cwdOverride === true
+        ? `Warning: session recorded folder '${resolved.recordedCwd}' differs from --cwd override '${cwd}'.\n`
+        : `Warning: session recorded folder '${resolved.recordedCwd}' differs from current folder '${cwd}'; using the recorded folder.\n`);
+    }
+    sessionManager = SessionManager.open(resolved.path, getSessionsDir(), selectedCwd);
   } else {
     sessionManager = SessionManager.create(cwd, getSessionsDir());
   }
+  const effectiveCwd = sessionManager.getCwd();
 
   const settingsManager = opts.ephemeral
     ? SettingsManager.inMemory({
         defaultThinkingLevel: opts.thinkingLevel || config.agent.thinkingLevel,
       })
-    : SettingsManager.create(cwd, agentDir);
+    : SettingsManager.create(effectiveCwd, agentDir);
 
   // --- Auth & Model Registry ---
-  const authStorage = opts.ephemeral
-    ? AuthStorage.inMemory()
-    : AuthStorage.create(`${agentDir}/auth.json`);
+  // QDevBot supplies credentials from its own config. Do not let the embedded
+  // Pi layer create or mutate a second auth file.
+  const modelRuntime = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: opts.ephemeral ? null : `${agentDir}/models.json`,
+    refreshOnCreate: false,
+  });
+  const modelRegistry = new ModelRegistry(modelRuntime);
 
-  const modelRegistry = opts.ephemeral
-    ? ModelRegistry.inMemory(authStorage)
-    : ModelRegistry.create(authStorage, `${agentDir}/models.json`);
-
-  for (const [providerName, providerConfig] of Object.entries(
-    config.models.providers
-  )) {
-    modelRegistry.registerProvider(providerName, {
-      baseUrl: providerConfig.baseUrl,
-      apiKey: providerConfig.apiKey,
-      api: providerConfig.api as "anthropic-messages",
-      models: providerConfig.models,
-    });
-    if (providerConfig.apiKey) {
-      authStorage.setRuntimeApiKey(providerName, providerConfig.apiKey);
-    }
-  }
+  await registerConfiguredProviders(modelRegistry, modelRuntime, config.models.providers);
 
   // --- Resolve model from config providers first (correct baseUrl + apiKey) ---
   const modelRef = opts.model || config.agent.defaultModel;
   const { provider, modelId } = parseModelRef(modelRef);
-  let model = resolveModelFromConfig(modelRegistry, config, provider, modelId);
+  const modelResolution = opts.modelResolution ?? "compatible";
+  let model = resolveModelFromConfig(modelRegistry, config, provider, modelId, modelResolution);
+  if (modelResolution === "exact" && !model) {
+    throw new Error(`Exact model ${provider}/${modelId} is not configured and available; fallback is disabled for Desktop Sessions.`);
+  }
 
-  // Ensure authStorage has the API key for the model's provider name
-  if (model && !authStorage.hasAuth(model.provider)) {
-    const firstKey = Object.values(config.models.providers).find(p => p.apiKey)?.apiKey;
-    if (firstKey) {
-      authStorage.setRuntimeApiKey(model.provider, firstKey);
+  // The selected provider is in use at startup. Unconfigured built-ins retain
+  // the compatibility fallback; configured providers must resolve their own
+  // credential and may never receive another provider's key.
+  if (model && !modelRuntime.hasConfiguredAuth(model.provider)) {
+    const configured = config.models.providers[model.provider];
+    if (configured) {
+      const selectedKey = resolveProviderApiKey(model.provider, configured);
+      if (!selectedKey) throw new Error(`Provider ${model.provider} has no configured credential.`);
+      await modelRuntime.setRuntimeApiKey(model.provider, selectedKey);
+    } else if (modelResolution !== "exact") {
+      const firstKey = firstConfiguredProviderApiKey(config.models.providers);
+      if (firstKey) await modelRuntime.setRuntimeApiKey(model.provider, firstKey);
     }
   }
 
   // --- InstrMCP Adapter (eager connection) ---
   let instrMCPAdapter: InstrMCPAdapter | null = null;
-  const mcpConfig = config.mcp?.instrMCP;
-  if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
-    instrMCPAdapter = new InstrMCPAdapter(mcpConfig);
+  const instrumentAccess = opts.instrumentAccess ?? "configured";
+  if (instrumentAccess === "required" && !opts.instrMcpConfig && !opts.instrMcpAdapter) {
+    throw new Error("Instrument access is required but no health-verified Desktop InstrMCP endpoint was provided.");
+  }
+  const mcpConfig = instrumentAccess === "disabled"
+    ? undefined
+    : opts.instrMcpConfig ?? (instrumentAccess === "configured" ? config.mcp?.instrMCP : undefined);
+  const borrowedInstrMCPAdapter = opts.instrMcpAdapter !== undefined;
+  if (opts.instrMcpAdapter) {
+    if (!opts.instrMcpAdapter.isConnected()) {
+      throw new Error("The health-verified Desktop InstrMCP connection is no longer active.");
+    }
+    instrMCPAdapter = opts.instrMcpAdapter;
+  } else if (mcpConfig && (mcpConfig.url || mcpConfig.command)) {
+    instrMCPAdapter = new InstrMCPAdapter(mcpConfig, {
+      additionalDisabledTools: instrumentAccess === "required"
+        ? DESKTOP_AGENT_BLOCKED_INSTRMCP_TOOLS
+        : undefined,
+    });
     try {
       await instrMCPAdapter.connect();
     } catch (err: any) {
-      // Log warning but don't crash — degrade gracefully
+      if (instrumentAccess === "required") {
+        await instrMCPAdapter.disconnect().catch(() => {});
+        throw new Error(`Health-verified InstrMCP endpoint could not be attached to the Desktop Agent: ${err.message}`);
+      }
+      // CLI configured mode retains its existing offline degradation.
       console.error(`instrMCP: ${err.message}`);
     }
   }
@@ -229,6 +367,7 @@ export async function createQdevBotSession(
       signal: bgSignal,
       instrMcpTimeoutMs: bgSettings.instrMcpTimeoutMs,
       bashTimeoutMs: bgSettings.bashTimeoutMs,
+      delegateTimeoutMs: bgSettings.delegateTimeoutMs,
       enabled: true,
     };
   }
@@ -237,12 +376,23 @@ export async function createQdevBotSession(
   const configApiKeyResolver = async (_prov: string): Promise<string | undefined> => {
     // Exact provider name match
     const exact = config.models.providers[_prov];
-    if (exact?.apiKey) return exact.apiKey;
+    const exactKey = exact ? resolveProviderApiKey(_prov, exact) : undefined;
+    if (exactKey) return exactKey;
     // Fallback: return first available API key from any configured provider
-    for (const pc of Object.values(config.models.providers)) {
-      if (pc.apiKey) return pc.apiKey;
+    return firstConfiguredProviderApiKey(config.models.providers);
+  };
+
+  // Pi checks auth before invoking Agent.getApiKey. Apply the strict provider
+  // resolver there too, so an unavailable selected/subagent provider reports
+  // its configuration error at request time rather than a generic SDK error.
+  const checkAuth = modelRuntime.checkAuth.bind(modelRuntime);
+  modelRuntime.checkAuth = async (requestedProvider, options) => {
+    const configured = config.models.providers[requestedProvider];
+    if (configured) {
+      const key = resolveProviderApiKey(requestedProvider, configured);
+      if (key) await modelRuntime.setRuntimeApiKey(requestedProvider, key);
     }
-    return undefined;
+    return checkAuth(requestedProvider, options);
   };
 
   // --- Build our tools ---
@@ -257,6 +407,10 @@ export async function createQdevBotSession(
   const planning = createPlanningSystem({
     workspaceDir,
     config: { pendingReminderEnabled: true },
+    persistence: opts.ephemeral ? undefined : {
+      sessionId: sessionManager.getSessionId(),
+      todosDir: join(agentDir, "todos"),
+    },
   });
   const todoManager = planning.manager;
 
@@ -270,12 +424,16 @@ export async function createQdevBotSession(
       subagentConfig,
       workspaceDir,
       parentAdapter: instrMCPAdapter,
-      mcpConfig: config.mcp?.instrMCP,
+      // Desktop control Sessions must not create another MCP connection from
+      // an own-readwrite subagent. They inherit the same reviewed parent
+      // adapter instead.
+      mcpConfig: instrumentAccess === "disabled" || borrowedInstrMCPAdapter ? undefined : mcpConfig,
       memoryManager,
       indexer: workspaceIndexer,
       modelRegistry,
-      authStorage,
+      modelRuntime,
       getApiKey: configApiKeyResolver,
+      cwd: effectiveCwd,
     });
     const { DelegateOrchestrator } = await import("./subagent/orchestrator.js");
     delegateOrchestrator = new DelegateOrchestrator(subagentRunner, opts.trace);
@@ -285,7 +443,7 @@ export async function createQdevBotSession(
   const toolsConfig = resolveToolsConfig({ ...config, profile });
   const hooksConfig = resolveHooksConfig(config);
   const snapshots = new SnapshotMap();
-  const baseToolsOverride = createBaseToolsOverride(cwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
+  const baseToolsOverride = createBaseToolsOverride(effectiveCwd, toolsConfig, hooksConfig, bgConfig, opts.trace);
 
   // Loop + goal mode controllers (Spec 1 + 2) — created before the session so
   // their tools (end_loop / update_goal) can be registered; the session is
@@ -303,7 +461,7 @@ export async function createQdevBotSession(
 
   const customTools = [
     ...createCustomTools(
-      cwd,
+      effectiveCwd,
       toolsConfig,
       hooksConfig,
       snapshots,
@@ -315,6 +473,7 @@ export async function createQdevBotSession(
       subagentRunner?.getRoles() ?? null,
       planning.tools,
       opts.trace,
+      instrumentAccess !== "disabled",
     ),
     ...loopController.tools,
     ...goalController.tools,
@@ -334,15 +493,18 @@ export async function createQdevBotSession(
     disabledTools: instrMCPAdapter ? new Set(instrMCPAdapter.getDisabledTools()) : undefined,
     hasDelegate: subagentRunner !== null,
     profile,
+    desktopObservability: opts.desktopObservability,
   });
 
   // --- Resource Loader (injects our prompt) ---
   const resourceLoader = new DefaultResourceLoader({
-    cwd,
+    cwd: effectiveCwd,
     agentDir,
     settingsManager,
     systemPrompt,
-    noExtensions: opts.ephemeral,
+    // Project-local Pi extensions are executable code. QDevBot does not expose
+    // Pi's extension approval UI, so they must never be auto-loaded.
+    noExtensions: true,
     noSkills: true, // Skills loaded via workspace context
     noPromptTemplates: opts.ephemeral,
     noThemes: opts.ephemeral,
@@ -385,7 +547,15 @@ export async function createQdevBotSession(
     },
     convertToLlm,
     getApiKey: configApiKeyResolver,
+    streamFn: (requestModel, context, options) => modelRuntime.streamSimple(requestModel, context, options),
     transformContext,
+    onPayload: opts.modelResolution === "exact" && model
+      ? (payload, requestModel) => preserveExactOpenAIThinking(payload, requestModel, {
+          provider: model.provider,
+          modelId: model.id,
+          thinkingLevel,
+        })
+      : undefined,
   });
 
   // --- AgentSession with our tools ---
@@ -396,13 +566,17 @@ export async function createQdevBotSession(
     resourceLoader,
     sessionManager,
     settingsManager,
-    modelRegistry,
+    modelRuntime,
     initialActiveToolNames: activeToolNames,
-    cwd,
+    cwd: effectiveCwd,
   });
 
   // --- Disable SDK auto-compaction (we manage it ourselves) ---
   session.setAutoCompactionEnabled(false);
+
+  if (opts.persistSessionImmediately) {
+    persistSessionFileImmediately(sessionManager);
+  }
 
   // --- Attach the session to the mode controllers (Spec 1 + 2) ---
   loopController.attachSession(session);
@@ -421,8 +595,7 @@ export async function createQdevBotSession(
     const result = await session.compact(instructions);
     // Extract structured state files from the compaction summary
     if (result?.summary) {
-      extractStateFiles(result.summary, workspaceDir);
-      planning.compaction.restore();
+      extractStateFiles(result.summary, workspaceDir, { includeLegacyTodos: false });
     }
   }
 
@@ -432,13 +605,14 @@ export async function createQdevBotSession(
     if (bgManager) bgManager.dispose();
     if (bgSignal) bgSignal.dispose();
     if (workspaceIndexer) workspaceIndexer.close();
-    if (instrMCPAdapter) {
+    if (instrMCPAdapter && !borrowedInstrMCPAdapter) {
       await instrMCPAdapter.disconnect();
     }
   }
 
   return {
     session,
+    modelRegistry,
     sessionManager,
     config,
     compactionConfig,
@@ -446,6 +620,7 @@ export async function createQdevBotSession(
     bgManager,
     bgSignal,
     todoManager,
+    memoryManager,
     subagentRunner,
     loopController,
     goalController,
@@ -459,39 +634,6 @@ export async function createQdevBotSession(
   };
 }
 
-
-/**
- * Resolve a session reference (ID, unique ID prefix, file name, or path) to an
- * existing session file. Session files are named `<timestamp>_<sessionId>.jsonl`.
- * Throws when nothing matches — SessionManager.open() on a nonexistent path
- * would silently start a new session, which is exactly the bug this prevents
- * (issue #61: `--session <id>` created a new session instead of resuming).
- */
-export function resolveSessionFile(ref: string, sessionsDir: string): string {
-  const asPath = resolve(ref);
-  if (ref.endsWith(".jsonl") && existsSync(asPath)) return asPath;
-
-  const files = existsSync(sessionsDir)
-    ? readdirSync(sessionsDir).filter((f) => f.endsWith(".jsonl"))
-    : [];
-  const matches = files.filter((f) => {
-    if (f === ref) return true;
-    const id = f.slice(f.indexOf("_") + 1, -".jsonl".length);
-    return id.startsWith(ref);
-  });
-
-  if (matches.length === 0) {
-    throw new Error(
-      `Session "${ref}" not found in ${sessionsDir}. Pass a session ID, unique ID prefix, or session file path.`
-    );
-  }
-  if (matches.length > 1) {
-    throw new Error(
-      `Session "${ref}" is ambiguous (matches ${matches.join(", ")}). Use a longer prefix or the file name.`
-    );
-  }
-  return join(sessionsDir, matches[0]);
-}
 
 /**
  * Get path to the default workspace template bundled with the package.

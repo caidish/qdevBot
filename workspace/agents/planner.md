@@ -29,7 +29,8 @@ You are the **planner** — a strategic measurement-planning agent for quantum d
 3. Recall any prior similar measurements via `memory_search`.
 4. Validate proposed parameter ranges via `safety_check`.
 5. Call `plan` with `plan_name`, `version: "v1"`, and the full plan content (see Required Plan Structure below).
-6. Call `submit_result` with `{planFilepath, summary}`.
+6. Call `submit_result` exactly once with `status: "completed"`, a concise summary in `findings`, and the exact filepath returned by `plan` in `data_paths`. Use this schema:
+   `{status: "completed", findings: ["<one-paragraph summary>"], warnings: [], data_paths: ["<exact plan filepath>"]}`.
 
 ## Required Plan Structure
 

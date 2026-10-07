@@ -1,0 +1,63 @@
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -1,5 +1,5 @@
+ import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+-import { isWindows } from '../../../../base/common/platform.js';
++import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+ import { KeybindingWeight, KeybindingsRegistry } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+ import { createQdevbotBridgeRouter } from '../common/qdevbotBridgeRouter.js';
+ import { createQdevbotSafetyChrome, createQdevbotSafetyClient, getQdevbotSafetyChrome } from './qdevbotSafetyClient.js';
+@@ -144,11 +144,15 @@
+ 	// overlay's area free and is the window's drag region. macOS keeps its
+ 	// traffic-light inset; Linux is not a product target.
+ 	if (isWindows) nativeChrome.setAttribute('data-qdevbot-window-controls', 'overlay');
++	// The custom workbench hides the stock title bar on macOS too.
++	if (isMacintosh) nativeChrome.setAttribute('data-qdevbot-macos-titlebar', 'true');
+ 	const terminalStyle = document.createElement('style');
+ 	terminalStyle.textContent = `
+ 		[data-qdevbot-native-stop]:focus-visible,
+ 		[data-qdevbot-native-estop]:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
+ 		[data-qdevbot-terminal-context][hidden] { display:none!important; }
++		[data-qdevbot-safety-chrome][data-qdevbot-macos-titlebar] { -webkit-app-region:drag; }
++		[data-qdevbot-safety-chrome][data-qdevbot-macos-titlebar] :is(button, [data-qdevbot-terminal-context]) { -webkit-app-region:no-drag; }
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] { gap:6px!important; padding-right:8px!important; }
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-advanced-terminal],
+ 		[data-qdevbot-safety-chrome][data-qdevbot-compact] [data-qdevbot-terminal-back],
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -150,8 +150,16 @@
+ 		[data-qdevbot-native-estop]:disabled { background:#1f2937!important; color:#94a3b8!important; cursor:not-allowed!important; }
+ 		[data-qdevbot-native-stop]:disabled { border-color:#334155!important; }
+ 		[data-qdevbot-native-estop]:disabled { box-shadow:inset 0 0 0 1px #334155; }
++		[data-qdevbot-safety-hint] { display:none;position:absolute;top:calc(var(--qdevbot-safety-chrome-height, 44px) + 6px);right:16px;max-width:calc(100% - 32px);padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#111827;color:#f8fafc;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;z-index:3;pointer-events:none; }
++		[data-qdevbot-safety-chrome]:has([data-qdevbot-native-stop]:disabled:hover) ~ [data-qdevbot-safety-hint]:not(:empty),
++		[data-qdevbot-safety-chrome]:has([data-qdevbot-native-estop]:disabled:hover) ~ [data-qdevbot-safety-hint]:not(:empty) { display:block; }
+ 	`;
+ 	document.head.appendChild(inactiveStyle);
++	// Disabled buttons do not reliably show native title tooltips. Keep a
++	// visible, read-only hint outside the bar's layout and native drag region.
++	const hint = document.createElement('span');
++	hint.setAttribute('data-qdevbot-safety-hint', 'true');
++	hint.setAttribute('role', 'tooltip');
+ 
+ 	const stopDialog = createConfirmationDialog(
+ 		'data-qdevbot-native-stop-dialog',
+@@ -193,6 +201,7 @@
+ 		// A disabled action says why on hover; the title is also its accessible description, while its
+ 		// accessible name stays "Stop Experiment" / "Emergency Stop".
+ 		const reason = !snapshot.experimentId ? 'No Experiment holds control' : snapshot.state === 'estopping' ? 'Emergency Stop is in progress' : snapshot.state === 'stopping' ? 'The Experiment is stopping' : undefined;
++		hint.textContent = reason ?? '';
+ 		for (const button of [stop, estop]) {
+ 			if (button.disabled && reason) button.title = reason;
+ 			else button.removeAttribute('title');
+@@ -274,7 +283,7 @@
+ 	});
+ 	chrome.append(state, owner, stop, estop);
+ 	root.prepend(chrome);
+-	root.append(stopDialog, estopDialog);
++	root.append(stopDialog, estopDialog, hint);
+ 	safetyChromeByRoot.set(root, {
+ 		refresh,
+ 		notify(message) {

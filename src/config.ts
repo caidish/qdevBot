@@ -11,9 +11,9 @@
  * Auto-migrates from legacy single config.json on first load.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync, unlinkSync, readdirSync, lstatSync, chmodSync } from "fs";
 import { join, resolve, relative, sep as pathSep } from "path";
-import { homedir } from "os";
+import { qdevbotHome } from "./qdevbot-home.js";
 import {
   type CompactionConfig,
   type ToolResultPruningConfig,
@@ -31,6 +31,7 @@ export interface BackgroundConfig {
   enabled: boolean;
   instrMcpTimeoutMs: number;
   bashTimeoutMs: number;
+  delegateTimeoutMs: number;
 }
 
 export type Profile = "measurement" | "coding";
@@ -79,6 +80,10 @@ export interface RecapConfig {
 }
 
 export interface ToolsConfig {
+  bash: {
+    /** Optional bash-compatible shell executable, primarily for Windows. */
+    shellPath?: string;
+  };
   read: {
     maxFileBytes: number;
     maxLines: number;
@@ -133,7 +138,9 @@ export type { CompactionConfig, ToolResultPruningConfig };
 
 export interface ProviderConfig {
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string;
+  /** Name of an environment variable; resolved at use, never saved as a key. */
+  apiKeyEnv?: string;
   api: string;
   /**
    * Optional custom HTTP headers sent with every request to this provider.
@@ -150,6 +157,25 @@ export interface ProviderConfig {
     contextWindow: number;
     maxTokens: number;
   }>;
+}
+
+export function resolveProviderApiKey(
+  providerName: string,
+  config: Pick<ProviderConfig, "apiKey" | "apiKeyEnv">,
+  environment: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (config.apiKeyEnv !== undefined && config.apiKey !== undefined) {
+    throw new Error(`Provider ${providerName} must configure apiKeyEnv or apiKey, not both.`);
+  }
+  if (config.apiKeyEnv !== undefined) {
+    if (typeof config.apiKeyEnv !== "string" || !/^[A-Z_][A-Z0-9_]{0,127}$/.test(config.apiKeyEnv)) {
+      throw new Error(`Provider ${providerName} has an invalid apiKeyEnv name; allowed pattern: ^[A-Z_][A-Z0-9_]{0,127}$.`);
+    }
+    const value = environment[config.apiKeyEnv];
+    if (!value) throw new Error(`Provider ${providerName} requires environment variable ${config.apiKeyEnv}.`);
+    return value;
+  }
+  return config.apiKey || undefined;
 }
 
 export interface MCPServerConfig {
@@ -204,7 +230,7 @@ export interface SettingConfig {
 
 // --- Path constants ---
 
-const QDEVBOT_DIR = join(homedir(), ".qdevbot");
+const QDEVBOT_DIR = qdevbotHome();
 const LEGACY_CONFIG_PATH = join(QDEVBOT_DIR, "config.json");
 const CONFIG_DIR = join(QDEVBOT_DIR, "config");
 const MODEL_CONFIG_PATH = join(CONFIG_DIR, "model.json");
@@ -273,7 +299,9 @@ function loadJsonFile<T>(path: string, fallback: T): T {
 
 function saveJsonFile(path: string, data: unknown): void {
   ensureDir(CONFIG_DIR);
-  writeFileSync(path, JSON.stringify(data, null, 2), "utf-8");
+  chmodSync(CONFIG_DIR, 0o700);
+  writeFileSync(path, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+  chmodSync(path, 0o600);
 }
 
 // --- Individual config load/save ---
@@ -465,6 +493,9 @@ export const DEFAULT_WORKSPACE_PRESERVE_PATHS: readonly string[] = [
   "memory",
   "plans",
   "index.sqlite",
+  "index.sqlite-wal",
+  "index.sqlite-shm",
+  "index.sqlite-journal",
   "compaction/safety.md",
   "compaction/device-state.md",
   "compaction/data-file.md",
@@ -698,9 +729,11 @@ const DEFAULT_BACKGROUND: BackgroundConfig = {
   enabled: true,
   instrMcpTimeoutMs: 60_000,
   bashTimeoutMs: 120_000,
+  delegateTimeoutMs: 60_000,
 };
 
 const DEFAULT_TOOLS: ToolsConfig = {
+  bash: {},
   read: {
     maxFileBytes: 10 * 1024 * 1024,
     maxLines: 2000,
@@ -747,6 +780,7 @@ export function resolveToolsConfig(config: QdevBotConfig): ToolsConfig {
     typeof userValidationEnabled === "boolean" ? userValidationEnabled : profileDefault;
 
   return {
+    bash: { ...DEFAULT_TOOLS.bash, ...config.tools?.bash },
     read: { ...DEFAULT_TOOLS.read, ...config.tools?.read },
     search: { ...DEFAULT_TOOLS.search, ...config.tools?.search },
     findFiles: { ...DEFAULT_TOOLS.findFiles, ...config.tools?.findFiles },
@@ -791,7 +825,7 @@ export { resolveCompactionConfig };
 
 const DEFAULT_SUBAGENT: SubagentConfig = {
   enabled: true,
-  logDir: join(homedir(), ".qdevbot", "subagent-logs"),
+  logDir: join(qdevbotHome(), "subagent-logs"),
   maxLogFiles: 100,
   roles: {},
 };

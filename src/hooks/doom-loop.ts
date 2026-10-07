@@ -34,7 +34,7 @@ function sortKeys(value: unknown): unknown {
   return value;
 }
 
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { hasStructuredError } from "./internal/structured-error.js";
 
 export interface Signature {

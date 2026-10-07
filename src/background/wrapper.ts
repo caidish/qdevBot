@@ -5,7 +5,7 @@
  * while the real execution continues in the BackgroundTaskManager.
  */
 
-import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@mariozechner/pi-agent-core";
+import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { TSchema, Static } from "typebox";
 import type { BackgroundTaskManager } from "./manager.js";
 import type { BackgroundSignal } from "./signal.js";
@@ -91,6 +91,7 @@ async function raceExecution<T>(
   realExecution: Promise<AgentToolResult<T>>,
   opts: WrapOptions,
   disconnectParent?: () => void,
+  detachedController?: AbortController,
 ): Promise<AgentToolResult<T>> {
   // Race: real execution vs timeout vs user signal
   const racers: Promise<RaceOutcome<T>>[] = [
@@ -142,6 +143,11 @@ async function raceExecution<T>(
       toolName,
       args,
       triggerReason: winner.reason,
+      abortExecution: () => detachedController?.abort(new Error("QDevBot graceful stop cancelled the detached background execution.")),
+      executionSettled: realExecution.then(
+        () => undefined,
+        () => undefined,
+      ),
     });
 
     // Let the real execution continue — capture result when done
@@ -190,7 +196,7 @@ export function wrapToolForBackground<TParams extends TSchema = TSchema, TDetail
       }
 
       const realExecution = tool.execute(toolCallId, params, detached.signal, onUpdate);
-      return raceExecution(toolCallId, tool.name, params, realExecution, opts, disconnectParent);
+      return raceExecution(toolCallId, tool.name, params, realExecution, opts, disconnectParent, detached);
     },
   };
 }
@@ -226,7 +232,7 @@ export function wrapToolDefinitionForBackground<TParams extends TSchema = TSchem
       }
 
       const realExecution = tool.execute(toolCallId, params, detached.signal, onUpdate, ctx);
-      return raceExecution(toolCallId, tool.name, params, realExecution, opts, disconnectParent);
+      return raceExecution(toolCallId, tool.name, params, realExecution, opts, disconnectParent, detached);
     },
   };
 }

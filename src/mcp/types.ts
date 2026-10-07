@@ -5,6 +5,8 @@
 export interface IMCPTransport {
   start(): Promise<void>;
   request(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** Send a JSON-RPC notification (no id, no result). */
+  notify(method: string, params?: Record<string, unknown>): Promise<void>;
   stop(): Promise<void>;
   readonly isRunning: boolean;
 }

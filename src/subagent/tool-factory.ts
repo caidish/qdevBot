@@ -4,8 +4,8 @@
  * Handles read-only MCP wrapper, memory_search-only, and submit_result injection.
  */
 
-import type { AgentTool } from "@mariozechner/pi-agent-core";
-import type { ToolDefinition } from "@mariozechner/pi-coding-agent";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { InstrMCPAdapter } from "../mcp/instrmcp-adapter.js";
 import type { MCPServerConfig, ToolsConfig } from "../config.js";
 import type { HooksConfig } from "../hooks/index.js";
@@ -77,7 +77,7 @@ export async function createSubagentTools(
     baseToolsOverride.read = wrap(createReadTool(cwd, toolsConfig.read));
   }
   if (roleConfig.baseTools.includes("bash")) {
-    baseToolsOverride.bash = wrap(createBashTool(cwd));
+    baseToolsOverride.bash = wrap(createBashTool(cwd, toolsConfig.bash.shellPath));
   }
   if (roleConfig.baseTools.includes("write")) {
     baseToolsOverride.write = wrap(createWriteTool(cwd));

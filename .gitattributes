@@ -1,2 +1,19 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Check every text file out with LF on every platform.
+#
+# This is a correctness requirement, not a style preference. Several checked-in
+# files are SHA-256'd as attestation inputs — desktop/shell/product.qdevbot.json,
+# desktop/shell/extensions.allowlist.json, tests/desktop/release-test-registry.json,
+# the release oracle plan, package-lock.json, and the managed-runtime lock and
+# constraints files. A CRLF checkout on Windows hashes those differently from
+# macOS for byte-identical logical content, so the recorded evidence would stop
+# being comparable across platforms. The Code OSS patch queue has the same
+# problem: a CRLF preimage fails the next patch in the series.
+#
+# The repository contains no .bat, .cmd, .ps1 or solution files, which are the
+# formats that would genuinely need CRLF. Add an explicit override here if one
+# is ever introduced.
+* text=auto eol=lf
+
+# Unified-diff payloads necessarily contain context prefixes that look like
+# whitespace errors to an outer git diff; validate them by applying the patch.
+desktop/shell/patches/*.patch -whitespace

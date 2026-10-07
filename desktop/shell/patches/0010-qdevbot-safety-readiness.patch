@@ -1,0 +1,96 @@
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -45,25 +45,27 @@
+ 	return {
+ 		refresh,
+ 		async stop() {
+-			if (!current.projectId || !current.experimentId) return refresh();
++			if (!current.projectId || !current.experimentId) await refresh();
++			if (!current.projectId || !current.experimentId) return current;
++			current = { ...current, state: 'stopping' };
+ 			if (invokeMainSafety) {
+ 				current = await invokeMainSafety('stop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
+ 				return current;
+ 			}
+ 			const target = { projectId: current.projectId, experimentId: current.experimentId };
+-			current = { ...current, state: 'stopping' };
+ 			await request('experiment.stop.preview', target);
+ 			await request('experiment.stop', target);
+ 			return refresh();
+ 		},
+ 		async emergencyStop() {
+-			if (!current.projectId || !current.experimentId) return refresh();
++			if (!current.projectId || !current.experimentId) await refresh();
++			if (!current.projectId || !current.experimentId) return current;
++			current = { ...current, state: 'estopping' };
+ 			if (invokeMainSafety) {
+ 				current = await invokeMainSafety('emergencyStop', { ownerId: current.ownerId, revision: current.revision }) as QdevbotSafetySnapshot;
+ 				return current;
+ 			}
+ 			const target = { projectId: current.projectId, experimentId: current.experimentId, reason: 'native-safety-chrome' };
+-			current = { ...current, state: 'estopping' };
+ 			await request('experiment.emergencyStop', target);
+ 			return refresh();
+ 		},
+@@ -140,17 +142,32 @@
++	let terminalAnnouncement: string | null = null;
+ 	const render = (snapshot: QdevbotSafetySnapshot): void => {
+ 		state.setAttribute('data-qdevbot-safety-state', snapshot.state);
+-		state.textContent = snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state;
++		if (snapshot.experimentId || snapshot.state === 'checking' || snapshot.state === 'degraded') terminalAnnouncement = null;
++		state.textContent = terminalAnnouncement ?? (snapshot.state === 'control' ? 'Control active' : snapshot.state === 'degraded' ? 'Safety state unknown' : snapshot.state);
+ 		owner.setAttribute('data-qdevbot-control-owner', snapshot.experimentId ?? 'none');
+ 		owner.textContent = snapshot.experimentId ? `Control owner: ${snapshot.experimentId}` : 'No active control Experiment';
+ 		stop.disabled = !snapshot.experimentId || snapshot.state === 'stopping' || snapshot.state === 'estopping';
+ 		estop.disabled = !snapshot.experimentId || snapshot.state === 'estopping';
+ 	};
+ 	const completeSafetyAction = (snapshot: QdevbotSafetySnapshot, message: string): void => {
++		terminalAnnouncement = message;
+ 		render(snapshot);
+-		state.textContent = message;
+ 		state.tabIndex = -1;
+-		state.focus();
++		const focusAnnouncement = (): void => {
++			if (terminalAnnouncement === message && state.isConnected) state.focus({ preventScroll: true });
++		};
++		focusAnnouncement();
++		requestAnimationFrame(() => {
++			focusAnnouncement();
++			requestAnimationFrame(focusAnnouncement);
++		});
+ 	};
++	render({ state: 'checking', projectId: null, experimentId: null });
+ 	const refresh = async (): Promise<void> => {
+-		try { render(await client.refresh()); } catch { render({ state: 'degraded', projectId: null, experimentId: null }); }
++		const retryDelays = [0, 250, 1_000];
++		for (const retryDelay of retryDelays) {
++			if (retryDelay > 0) await new Promise(resolve => setTimeout(resolve, retryDelay));
++			try { render(await client.refresh()); return; } catch { /* Retry transient supervisor reconnect failures. */ }
++		}
++		render({ state: 'degraded', projectId: null, experimentId: null });
+ 	};
+@@ -185,20 +200,24 @@
+ 	stopDialog.addEventListener('close', () => {
+ 		activeDialog = null;
+ 		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);
+ 		dialogFocusFrame = 0;
+ 		setWebviewModalState(false);
+ 		stop.focus();
+ 		if (stopDialog.returnValue !== 'confirm') return;
+ 		state.setAttribute('data-qdevbot-safety-state', 'stopping');
++		stop.disabled = true;
++		estop.disabled = true;
+ 		void client.stop().then(snapshot => completeSafetyAction(snapshot, 'Experiment stopped; safety finalization complete.'), () => render({ state: 'degraded', projectId: null, experimentId: null }));
+ 	});
+ 	estopDialog.addEventListener('close', () => {
+ 		activeDialog = null;
+ 		if (dialogFocusFrame) cancelAnimationFrame(dialogFocusFrame);
+ 		dialogFocusFrame = 0;
+ 		setWebviewModalState(false);
+ 		estop.focus();
+ 		if (estopDialog.returnValue !== 'confirm') return;
+ 		state.setAttribute('data-qdevbot-safety-state', 'estopping');
++		stop.disabled = true;
++		estop.disabled = true;
+ 		void client.emergencyStop().then(snapshot => completeSafetyAction(snapshot, 'Emergency Stop complete; safety state reconciled.'), () => render({ state: 'degraded', projectId: null, experimentId: null }));
+ 	});

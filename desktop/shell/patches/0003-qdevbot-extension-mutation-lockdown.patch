@@ -1,0 +1,50 @@
+diff --git a/src/vs/platform/extensionManagement/common/abstractExtensionManagementService.ts b/src/vs/platform/extensionManagement/common/abstractExtensionManagementService.ts
+index 9c0f7da..aac24bb 100644
+--- a/src/vs/platform/extensionManagement/common/abstractExtensionManagementService.ts
++++ b/src/vs/platform/extensionManagement/common/abstractExtensionManagementService.ts
+@@ -180,2 +180,5 @@ export abstract class AbstractExtensionManagementService extends Disposable imp
+ 	async installGalleryExtensions(extensions: InstallExtensionInfo[]): Promise<InstallExtensionResult[]> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 		if (!this.galleryService.isEnabled()) {
+@@ -204,2 +207,5 @@ export abstract class AbstractExtensionManagementService extends Disposable imp
+ 	async uninstall(extension: ILocalExtension, options?: UninstallOptions): Promise<void> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 		this.logService.trace('ExtensionManagementService#uninstall', extension.identifier.id);
+@@ -276,2 +282,5 @@ export abstract class AbstractExtensionManagementService extends Disposable imp
+ 	protected async installExtensions(extensions: InstallableExtension[]): Promise<InstallExtensionResult[]> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 		const installExtensionResultsMap = new Map<string, InstallExtensionResult & { profileLocation: URI }>();
+@@ -713,2 +722,5 @@ export abstract class AbstractExtensionManagementService extends Disposable imp
+ 	async uninstallExtensions(extensions: UninstallExtensionInfo[]): Promise<void> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 
+diff --git a/src/vs/platform/extensionManagement/node/extensionManagementService.ts b/src/vs/platform/extensionManagement/node/extensionManagementService.ts
+index c96831d..d010320 100644
+--- a/src/vs/platform/extensionManagement/node/extensionManagementService.ts
++++ b/src/vs/platform/extensionManagement/node/extensionManagementService.ts
+@@ -143,2 +143,5 @@ export class ExtensionManagementService extends AbstractExtensionManagementServ
+ 	async install(vsix: URI, options: InstallOptions = {}): Promise<ILocalExtension> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 		this.logService.trace('ExtensionManagementService#install', vsix.toString());
+@@ -174,2 +177,5 @@ export class ExtensionManagementService extends AbstractExtensionManagementServ
+ 	async installFromLocation(location: URI, profileLocation: URI): Promise<ILocalExtension> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 		this.logService.trace('ExtensionManagementService#installFromLocation', location.toString());
+@@ -185,2 +191,5 @@ export class ExtensionManagementService extends AbstractExtensionManagementServ
+ 	async installExtensionsFromProfile(extensions: IExtensionIdentifier[], fromProfileLocation: URI, toProfileLocation: URI): Promise<ILocalExtension[]> {
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			throw new ExtensionManagementError('qdevbot-extension-mutation-policy: install/uninstall disabled', ExtensionManagementErrorCode.NotAllowed);
++		}
+ 		this.logService.trace('ExtensionManagementService#installExtensionsFromProfile', extensions, fromProfileLocation.toString(), toProfileLocation.toString());

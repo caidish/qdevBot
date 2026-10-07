@@ -1,0 +1,11 @@
+diff --git a/qdevbot-desktop.md b/qdevbot-desktop.md
+new file mode 100644
+index 0000000..f1c2f3a
+--- /dev/null
++++ b/qdevbot-desktop.md
+@@ -0,0 +1,5 @@
++# QDevBot Desktop
++
++This tree is the pinned Code - OSS base for QDevBot Desktop.
++Pin and reproducible-prepare flow: `desktop/shell/UPSTREAM.json` + `desktop/shell/prepare.mjs`.
++The fork does not track upstream releases; branding comes from `desktop/shell/product.qdevbot.json`.

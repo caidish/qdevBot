@@ -3,7 +3,7 @@
  * Provides a unified handler for streaming, tool use, heartbeats, and turn lifecycle.
  */
 
-import type { AgentSession, AgentSessionEventListener } from "@mariozechner/pi-coding-agent";
+import type { AgentSession, AgentSessionEventListener } from "@earendil-works/pi-coding-agent";
 
 export interface QdevBotEventCallbacks {
   /** Called when a text delta is received during streaming. */
@@ -22,14 +22,14 @@ export interface QdevBotEventCallbacks {
   onToolUpdate?: (toolCallId: string, toolName: string, partialResult: unknown) => void;
   /** Called when a turn starts. */
   onTurnStart?: () => void;
-  /** Called when a turn ends. */
-  onTurnEnd?: () => void;
+  /** Called when a turn ends, with the authoritative final Agent message. */
+  onTurnEnd?: (message: unknown) => void;
   /** Called when a message is complete. */
   onMessageEnd?: (message: unknown) => void;
   /** Called on agent start. */
   onAgentStart?: () => void;
-  /** Called on agent end. */
-  onAgentEnd?: () => void;
+  /** Called when the complete Agent run ends, with every message produced by that run. */
+  onAgentEnd?: (messages: unknown[]) => void;
   /** Called when live token usage is updated during streaming. */
   onUsageUpdate?: (usage: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number }) => void;
   /** Called periodically during tool execution (heartbeat). */
@@ -53,6 +53,7 @@ export function subscribeToSession(
   const heartbeatMs = options.heartbeatIntervalMs ?? 30000;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let activeToolCalls = 0;
+  let streamedThinking = "";
 
   function startHeartbeat(): void {
     if (heartbeatMs > 0 && !heartbeatTimer && callbacks.onHeartbeat) {
@@ -77,7 +78,7 @@ export function subscribeToSession(
 
       case "agent_end":
         stopHeartbeat();
-        callbacks.onAgentEnd?.();
+        callbacks.onAgentEnd?.(event.messages);
         break;
 
       case "turn_start":
@@ -85,7 +86,7 @@ export function subscribeToSession(
         break;
 
       case "turn_end":
-        callbacks.onTurnEnd?.();
+        callbacks.onTurnEnd?.(event.message);
         break;
 
       case "message_update": {
@@ -93,6 +94,7 @@ export function subscribeToSession(
         if (ame.type === "text_delta") {
           callbacks.onTextDelta?.(ame.delta);
         } else if (ame.type === "thinking_delta") {
+          streamedThinking += ame.delta;
           callbacks.onThinkingDelta?.(ame.delta);
         }
         // Forward live usage from partial AssistantMessage
@@ -109,9 +111,25 @@ export function subscribeToSession(
         break;
       }
 
-      case "message_end":
+      case "message_end": {
+        const message = event.message as { role?: unknown; content?: unknown };
+        if (message?.role === "assistant" && Array.isArray(message.content)) {
+          const completedThinking = message.content
+            .filter((part): part is { type: "thinking"; thinking: string } => (
+              Boolean(part) && typeof part === "object" &&
+              (part as { type?: unknown }).type === "thinking" &&
+              typeof (part as { thinking?: unknown }).thinking === "string"
+            ))
+            .map((part) => part.thinking)
+            .join("");
+          if (completedThinking.startsWith(streamedThinking) && completedThinking.length > streamedThinking.length) {
+            callbacks.onThinkingDelta?.(completedThinking.slice(streamedThinking.length));
+          }
+          streamedThinking = "";
+        }
         callbacks.onMessageEnd?.(event.message);
         break;
+      }
 
       case "tool_execution_start":
         activeToolCalls++;

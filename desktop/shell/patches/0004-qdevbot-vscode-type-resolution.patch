@@ -1,0 +1,33 @@
+diff --git a/src/tsconfig.base.json b/src/tsconfig.base.json
+index 69ac960..ee4ba70 100644
+--- a/src/tsconfig.base.json
++++ b/src/tsconfig.base.json
+@@ -14,6 +14,9 @@
+ 		"baseUrl": ".",
+ 		"paths": {
++			"vscode": [
++				"./vscode-dts/vscode.d.ts"
++			],
+ 			"vs/*": [
+ 				"./vs/*"
+ 			]
+ 		},
+diff --git a/extensions/tsconfig.base.json b/extensions/tsconfig.base.json
+--- a/extensions/tsconfig.base.json
++++ b/extensions/tsconfig.base.json
+@@ -27,6 +27,15 @@
+ 			"ES2021.WeakRef"
+ 		],
+ 		"module": "commonjs",
++		"baseUrl": "..",
++		"paths": {
++			"vscode": [
++				"src/vscode-dts/vscode.d.ts"
++			]
++		},
++		"typeRoots": [
++			"../node_modules/@types"
++		],
+ 		"strict": true,
+ 		"exactOptionalPropertyTypes": false,
+ 		"useUnknownInCatchVariables": false,

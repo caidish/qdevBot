@@ -82,7 +82,7 @@ export function runRipgrep(opts: RgOptions): Promise<RgResult> {
 
     args.push(opts.pattern, opts.path);
 
-    const proc = spawn(rgPath, args);
+    const proc = spawn(rgPath, args, { windowsHide: true });
     let buf = "";
     const matches: RgMatch[] = [];
     const seenPaths = new Set<string>();

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "platform": "win32",
+  "arch": "x64",
+  "python": "3.12.12",
+  "constraints": "managed-runtime.constraints.txt",
+  "constraintsSha256": "b527c9994e92bcc24feb80b735d5d85c79052ab6941cd7d81ad4b0669bd8e906",
+  "sources": {
+    "instrmcp": {
+      "version": "2.5.0",
+      "revision": "84c7ece8c21cf7a7a31769a4f43f725393976940"
+    },
+    "qmeasure": {
+      "version": "1.2.7",
+      "revision": "4a7209369cab84a0b5b5b0b7722b03673e954810"
+    }
+  }
+}

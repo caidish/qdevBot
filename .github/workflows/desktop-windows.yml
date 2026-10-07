@@ -1,0 +1,295 @@
+name: Desktop Windows source port
+
+# This runs the Windows source contracts that need no packaged application,
+# credentials or live model calls, so
+# a Windows regression shows up here instead of at release time. Linux runs the
+# same steps as a control: a failure on both is not Windows-specific.
+#
+# Scoped to this branch and manual dispatch on purpose — the repository is
+# private, so Actions minutes are metered and Windows bills at a higher rate.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Windows gate to execute
+        required: true
+        default: source
+        type: choice
+        options: [source, L4, L5, L6, L7]
+  push:
+    branches: [codex/qdevbot-desktop-windows]
+  pull_request:
+    branches: [codex/qdevbot-desktop-windows, qdevbot-desktop, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'source'
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure runner-local Playwright cache
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "PLAYWRIGHT_BROWSERS_PATH=$(Join-Path $env:RUNNER_TEMP 'ms-playwright')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: desktop/runtime/managed-runtime.constraints.txt
+
+      - name: Prepare L3 Python
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          instrmcp_revision=$(node -p "require('./desktop/runtime/managed-runtime.win32-x64.lock.json').sources.instrmcp.revision")
+          python -m pip install --disable-pip-version-check \
+            -c desktop/runtime/managed-runtime.constraints.txt \
+            "instrmcp @ git+https://github.com/caidish/instrMCP.git@${instrmcp_revision}" jupyterlab==4.6.2 qcodes==0.56.0 \
+            qmeasure==1.2.7 ruamel-yaml==0.19.1
+          python_path=$(python -c 'import sys; print(sys.executable)')
+          echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
+          echo "QDEVBOT_DESKTOP_PYTHON=$python_path" >> "$GITHUB_ENV"
+
+      - name: Verify L3 Python server import
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip check
+          python -c "from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
+          python -I -S -c "import os, pathlib, sys, sysconfig; site = pathlib.Path(sysconfig.get_path('purelib')).resolve(strict=True); imports = [site, site / 'win32', site / 'win32' / 'lib', site / 'Pythonwin']; dll = (site / 'pywin32_system32').resolve(strict=True); [path.resolve(strict=True) for path in imports]; sys.path.extend(str(path) for path in imports); qdevbot_dll_handles = [os.add_dll_directory(str(dll))]; from fastmcp import FastMCP; from instrmcp.servers.jupyter_qcodes.mcp_server import JupyterMCPServer; print(FastMCP.__module__, JupyterMCPServer.__module__)"
+
+      - name: Install dependencies
+        env:
+          # @vscode/ripgrep resolves its prebuilt binary through the GitHub API;
+          # authenticate that request so parallel Windows jobs do not share the
+          # low anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
+
+      # First real compile of the Windows port on Windows.
+      - name: Build adapter (tsc)
+        run: npm run build
+
+      - name: Typecheck webview
+        run: npm run desktop:typecheck
+
+      - name: Build built-in extension
+        run: npm run desktop:ext:build
+
+      # Windows named pipe endpoint, Python/venv/Conda layout, native artifacts,
+      # and native ACL enforcement for the stores that hold logs and safety
+      # authorization material.
+      - name: Windows platform and private-storage contract
+        run: >-
+          npx vitest run
+          tests/desktop/test-windows-platform-support.ts
+          tests/desktop/test-windows-capability-sandbox-host.ts
+          tests/desktop/test-windows-handle-filesystem.ts
+          tests/desktop-ui/test-windows-authenticode.ts
+          tests/desktop-ui/test-windows-packaged-release-support.ts
+          tests/desktop/test-station-import-file.ts
+          tests/desktop/test-no-follow-create.ts
+          tests/desktop/test-raw-log-store.ts
+          tests/desktop/test-diagnostics-service.ts
+          tests/desktop/test-station-safety-provider-authorization-service.ts
+
+      - name: Windows installed-package immutable storage contract
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/desktop/test-installed-package-driver-service.ts
+
+      - name: Windows safety-provider package storage contract
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/desktop/test-station-safety-provider-package-loader.ts
+
+      # A lock can name a revision that no longer exists: origin/qdevbot-desktop
+      # has twice pointed instrmcp at a SHA GitHub reports as "No commit found",
+      # which makes desktop:runtime:build impossible on every platform. The
+      # mirroring test keeps both locks equal but cannot see that. Both source
+      # repositories are public, so the default token resolves them.
+      #
+      # Deduplicate before querying and retry each lookup: the locks are mirrored,
+      # so the same pair appears twice, and a single dropped request would
+      # otherwise fail the gate for a revision that is perfectly fine.
+      - name: Managed runtime source revisions exist
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail=0
+          pairs=$(for lock in desktop/runtime/managed-runtime*.lock.json; do
+            for entry in instrmcp:caidish/instrMCP qmeasure:nanophys/MeasureIt; do
+              name=${entry%%:*}
+              echo "${entry#*:} $(node -p "require('./$lock').sources['$name'].revision") $name"
+            done
+          done | sort -u)
+          while read -r repo sha name; do
+            [ -n "$repo" ] || continue
+            ok=0
+            for attempt in 1 2 3; do
+              if gh api "repos/$repo/commits/$sha" --jq .sha >/dev/null 2>&1; then ok=1; break; fi
+              sleep 3
+            done
+            if [ "$ok" = "1" ]; then
+              echo "ok    $name  ${sha:0:12}  $repo"
+            else
+              echo "FAIL  $name  ${sha:0:12}  does not exist in $repo (3 attempts)"
+              fail=1
+            fi
+          done <<< "$pairs"
+          exit $fail
+
+      # Per-platform constraint pins and the mirrored macOS/Windows lock pair.
+      - name: Managed runtime build lock
+        run: npx vitest run tests/desktop/test-managed-runtime-build-lock.ts
+
+      # Exercises prepare.mjs end to end, including the Windows `git apply`
+      # branch and the product-overlay $remove path.
+      - name: Code OSS preparation contract
+        run: npx vitest run tests/desktop-ui/test-shell-prepare.ts
+
+      # Exercises persistent-daemon launch, reconnect and in-place build
+      # replacement. In particular, Windows must survive the named-pipe/PID
+      # attestation handoff while the old process is exiting.
+      - name: Desktop supervisor lifecycle contract
+        run: npx vitest run tests/desktop-ui/test-supervisor-bridge.ts
+
+      # Some L2 source oracles read the patched upstream tree. Prepare only that
+      # source here, then reject L2 failures before the expensive host compile.
+      - name: Prepare patched Code OSS source for L2
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run desktop:prepare
+
+      - name: Desktop L2 release gate before Code OSS build
+        if: runner.os == 'Windows'
+        run: npm run test:desktop:l2
+
+      # The cumulative L3 source and fixture oracles inspect the real patched
+      # Code - OSS tree.
+      # Preparing it here keeps a clean runner from failing at module load and
+      # makes the oracle attest the pinned upstream bytes plus our patch queue.
+      - name: Prepare compiled Code OSS test host for L3
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          npm run desktop:codeoss:test-host
+          npm run desktop:install-extension
+          npm run desktop:attest-compiled
+
+      # This is the project-owned release gate, not a convenient direct Vitest
+      # invocation. The npm wrapper is required by the gate on Windows and also
+      # keeps the Node version pinned by .nvmrc.
+      - name: Desktop L3 release gate
+        if: runner.os == 'Windows'
+        run: npm run test:desktop:l3
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && always()
+        with:
+          name: windows-l3-${{ github.run_id }}
+          path: artifacts/desktop-release/
+          if-no-files-found: warn
+
+  # Run the whole Windows desktop suite so unknown breakage shows up beyond the
+  # strict gate. Ubuntu remains the narrow source-control matrix entry above;
+  # the full runtime survey requires the native macOS or Windows sandbox.
+  # The test step continues only long enough to summarise and upload its JSON;
+  # the summary then gives the job the report's real pass/fail conclusion.
+  survey:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'source'
+    name: survey windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: desktop/runtime/managed-runtime.constraints.txt
+
+      - name: Prepare survey Python
+        shell: bash
+        run: |
+          instrmcp_revision=$(node -p "require('./desktop/runtime/managed-runtime.win32-x64.lock.json').sources.instrmcp.revision")
+          python -m pip install --disable-pip-version-check \
+            -c desktop/runtime/managed-runtime.constraints.txt \
+            "instrmcp @ git+https://github.com/caidish/instrMCP.git@${instrmcp_revision}" jupyterlab==4.6.2 qcodes==0.56.0 \
+            qmeasure==1.2.7 ruamel-yaml==0.19.1
+          python_path=$(python -c 'import sys; print(sys.executable)')
+          echo "QDEVBOT_TEST_PYTHON=$python_path" >> "$GITHUB_ENV"
+          echo "QDEVBOT_DESKTOP_PYTHON=$python_path" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
+
+      - run: npm run build
+
+      - name: Prepare Code OSS source for survey
+        if: runner.os == 'Windows'
+        run: npm run desktop:prepare
+
+      - name: Run the desktop suites
+        continue-on-error: true
+        run: npx vitest run tests/desktop/ tests/desktop-ui/ --reporter=default --reporter=json --outputFile.json=vitest-survey.json
+
+      - name: Summarise
+        if: always()
+        run: node tests/desktop/release/summarize-survey.mjs vitest-survey.json
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: survey-windows-latest
+          path: vitest-survey.json
+          if-no-files-found: warn
+
+  packaged:
+    if: github.event_name == 'workflow_dispatch' && inputs.target != 'source'
+    uses: ./.github/workflows/desktop-windows-packaged.yml
+    with:
+      level: ${{ inputs.target }}
+    secrets: inherit

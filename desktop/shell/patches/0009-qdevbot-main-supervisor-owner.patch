@@ -1,0 +1,183 @@
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -177,7 +177,14 @@
+ 	}
+ 
+ 	private registerQdevbotSafetyAuthority(): void {
+-		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient();
++		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
++			this.environmentMainService.appRoot,
++			'extensions',
++			'qdevbot-desktop',
++			'adapter',
++			'cli.js',
++		));
++		void client.start().catch(error => this.logService.error('QDevBot main-process supervisor startup failed.', error));
+ 		this.qdevbotSafetyAuthority = new QdevbotSafetyAuthority({
+ 			now: () => Date.now(),
+ 			attestSender: senderId => BrowserWindow.getAllWindows().some(window => window.webContents.id === senderId),
+--- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -1,5 +1,6 @@
++import { spawn } from 'node:child_process';
+ import { createHash } from 'node:crypto';
+-import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
++import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+ import { homedir } from 'node:os';
+-import { dirname, isAbsolute, join, resolve } from 'node:path';
++import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+ import { createConnection, Socket } from 'node:net';
+@@ -13,6 +14,14 @@
+ function runtimeDirectory(): string {
+ 	const productHome = process.env.QDEVBOT_HOME ?? join(homedir(), '.qdevbot');
+ 	const candidate = resolve(productHome, 'runtime', 'desktop-supervisor');
+ 	if (!isAbsolute(candidate)) throw new Error('QDevBot supervisor runtime directory must be absolute.');
+-	return candidate;
++	let existing = candidate;
++	const missing: string[] = [];
++	while (!existsSync(existing)) {
++		const parent = dirname(existing);
++		if (parent === existing) throw new Error('QDevBot supervisor runtime directory has no existing ancestor.');
++		missing.unshift(basename(existing));
++		existing = parent;
++	}
++	return join(realpathSync(existing), ...missing);
+ }
+@@ -51,10 +60,57 @@
++	readonly pidPath = join(this.runtimeDirectory, 'qdevbot-desktop.pid');
+ 	private buffer = '';
+ 	private sequence = 0;
+ 	private disposed = false;
++	private lastSupervisorLaunch = 0;
++	private supervisorLaunch: Promise<void> | undefined;
++	private readonly supervisorBuildId: string;
+ 	private reconnectTimer: NodeJS.Timeout | undefined;
+ 	private readonly pending = new Map<string, Pending>();
+ 	private readonly eventListeners = new Set<(event: Record<string, unknown>) => void>();
+ 
++	constructor(private readonly supervisorEntrypoint: string) {
++		const entrypoint = resolve(supervisorEntrypoint);
++		const info = lstatSync(entrypoint);
++		if (!info.isFile() || info.isSymbolicLink() || realpathSync(entrypoint) !== entrypoint) {
++			throw new Error('QDevBot main-process supervisor entrypoint is not a canonical regular file.');
++		}
++		this.supervisorEntrypoint = entrypoint;
++		const manifestPath = resolve(dirname(entrypoint), '..', 'INSTALL-MANIFEST.json');
++		const manifestInfo = lstatSync(manifestPath);
++		if (
++			manifestInfo.isSymbolicLink() || !manifestInfo.isFile() || manifestInfo.size > 8 * 1024 * 1024
++			|| realpathSync(manifestPath) !== manifestPath
++		) {
++			throw new Error('QDevBot install manifest is not a canonical bounded regular file.');
++		}
++		const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { payloadSha256?: unknown };
++		if (typeof manifest.payloadSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.payloadSha256)) {
++			throw new Error('QDevBot install manifest has no valid payload identity.');
++		}
++		this.supervisorBuildId = manifest.payloadSha256;
++	}
++
++	private validateSupervisorProcess(): void {
++		if (!existsSync(this.pidPath)) throw new Error('QDevBot supervisor PID attestation is unavailable.');
++		const info = lstatSync(this.pidPath);
++		if (
++			info.isSymbolicLink() || !info.isFile() || info.size > 32
++			|| (typeof process.getuid === 'function' && info.uid !== process.getuid())
++			|| (process.platform !== 'win32' && (info.mode & 0o077) !== 0)
++		) {
++			throw new Error('QDevBot supervisor PID attestation is not a private current-user file.');
++		}
++		const value = readFileSync(this.pidPath, 'utf8').trim();
++		if (!/^[1-9][0-9]*$/.test(value)) throw new Error('QDevBot supervisor PID attestation is invalid.');
++		const pid = Number(value);
++		if (!Number.isSafeInteger(pid)) throw new Error('QDevBot supervisor PID attestation is invalid.');
++		try { process.kill(pid, 0); } catch { throw new Error('QDevBot supervisor PID attestation is not live.'); }
++	}
++
++	start(): Promise<void> {
++		return this.connectWithDeadline(15_000);
++	}
++
+ 	onEvent(listener: (event: Record<string, unknown>) => void): { dispose(): void } {
+ 		this.eventListeners.add(listener);
+ 		this.scheduleReconnect(0);
+@@ -104,6 +160,7 @@
+ 				return;
+ 			} catch (candidate) {
+ 				error = candidate;
++				await this.ensureSupervisorLaunched();
+ 				await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+ 			}
+ 		} while (Date.now() < deadline);
+@@ -117,15 +174,19 @@
+ 		this.connecting = new Promise<void>((resolvePromise, rejectPromise) => {
+ 			if (process.platform !== 'win32') { try { validateSocket(this.socketPath); } catch (error) { rejectPromise(error); return; } }
+ 			const socket = createConnection(this.socketPath);
+ 			const fail = (error: Error) => { socket.destroy(); rejectPromise(error); };
+ 			socket.once('error', fail);
+ 			socket.once('connect', () => {
++				try { this.validateSupervisorProcess(); } catch (error) {
++					fail(error instanceof Error ? error : new Error('QDevBot supervisor PID attestation failed.'));
++					return;
++				}
+ 				socket.removeListener('error', fail);
+ 				this.socket = socket;
+ 				this.buffer = '';
+ 				socket.on('data', data => this.consume(data.toString('utf8')));
+ 				socket.on('error', () => socket.destroy());
+ 				socket.on('close', () => this.onClose(socket));
+ 				resolvePromise();
+ 			});
+ 		}).finally(() => this.connecting = undefined);
+@@ -132,6 +193,42 @@
+ 		return this.connecting;
+ 	}
+ 
++	private ensureSupervisorLaunched(): Promise<void> {
++		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
++		if (this.supervisorLaunch) return this.supervisorLaunch;
++		if (Date.now() - this.lastSupervisorLaunch < 15_000) return Promise.resolve();
++		this.lastSupervisorLaunch = Date.now();
++		this.supervisorLaunch = new Promise<void>((resolvePromise, rejectPromise) => {
++			mkdirSync(this.runtimeDirectory, { recursive: true, mode: 0o700 });
++			const runtime = lstatSync(this.runtimeDirectory);
++			if (!runtime.isDirectory() || runtime.isSymbolicLink() || realpathSync(this.runtimeDirectory) !== this.runtimeDirectory) {
++				rejectPromise(new Error('QDevBot main-process supervisor runtime directory is not canonical.'));
++				return;
++			}
++			if (typeof process.getuid === 'function' && runtime.uid !== process.getuid()) {
++				rejectPromise(new Error('QDevBot main-process supervisor runtime directory has the wrong owner.'));
++				return;
++			}
++			if (process.platform !== 'win32') chmodSync(this.runtimeDirectory, 0o700);
++			const child = spawn(process.execPath, [this.supervisorEntrypoint, '--mode', 'desktop-supervisor'], {
++				detached: true,
++				stdio: 'ignore',
++				env: {
++					...process.env,
++					ELECTRON_RUN_AS_NODE: '1',
++					QDEVBOT_DESKTOP_RUNTIME_DIRECTORY: this.runtimeDirectory,
++					QDEVBOT_DESKTOP_BUILD_ID: this.supervisorBuildId,
++				},
++			});
++			child.once('spawn', () => {
++				child.unref();
++				resolvePromise();
++			});
++			child.once('error', rejectPromise);
++		}).finally(() => this.supervisorLaunch = undefined);
++		return this.supervisorLaunch;
++	}
++
+ 	private consume(chunk: string): void {
+ 		this.buffer += chunk;
+ 		for (;;) {
+@@ -171,7 +268,7 @@
+ 		if (this.disposed || this.reconnectTimer || this.eventListeners.size === 0) return;
+ 		this.reconnectTimer = setTimeout(() => {
+ 			this.reconnectTimer = undefined;
+-			void this.ensureConnected().catch(() => this.scheduleReconnect(250));
++			void this.connectWithDeadline(15_000).catch(() => this.scheduleReconnect(250));
+ 		}, delay);
+ 		this.reconnectTimer.unref();
+ 	}

@@ -1,0 +1,65 @@
+/**
+ * QDevBot Desktop — 简约 Neo design tokens.
+ *
+ * The single source of visual truth for the webview. Restrained, professional,
+ * legible: flat surfaces, hairline borders, one accent, semantic color only
+ * for status. No gradients, no glow, no glass. Component CSS may reference
+ * these variables only; hard-coded values belong here.
+ */
+
+:root {
+  /* Surfaces (light, neutral) */
+  --qdb-bg: #ffffff;
+  --qdb-bg-subtle: #f7f7f4;
+  --qdb-bg-muted: #efeee9;
+  --qdb-bg-inset: #fbfbfa;
+
+  /* Hairlines */
+  --qdb-border: #e4e3de;
+  --qdb-border-strong: #cfcec5;
+
+  /* Ink */
+  --qdb-text: #1d1d1a;
+  --qdb-text-secondary: #5c5c56;
+  --qdb-text-tertiary: #707068;
+
+  /* Single accent: restrained laboratory blue */
+  --qdb-accent: #2b59c3;
+  --qdb-accent-ink: #1d3f8f;
+  --qdb-accent-subtle: #e9effa;
+  --qdb-focus-ring: 0 0 0 2px rgba(43, 89, 195, 0.28);
+
+  /* Semantic status (dots, text, bars only) */
+  --qdb-ok: #276b44;
+  --qdb-ok-subtle: #e6f2ea;
+  --qdb-warn: #97620a;
+  --qdb-warn-subtle: #f7efdd;
+  --qdb-danger: #b3352c;
+  --qdb-danger-subtle: #f9e9e7;
+
+  /* Elevation: menus and toasts only, never cards */
+  --qdb-shadow-pop: 0 4px 16px rgba(24, 24, 20, 0.12);
+
+  /* Type */
+  --qdb-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --qdb-font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  --qdb-font-size: 13px;
+  --qdb-font-size-sm: 12px;
+  --qdb-font-size-xs: 11px;
+  --qdb-line-height: 1.5;
+
+  /* Geometry */
+  --qdb-radius: 4px;
+  --qdb-radius-lg: 6px;
+  --qdb-space-1: 4px;
+  --qdb-space-2: 8px;
+  --qdb-space-3: 12px;
+  --qdb-space-4: 16px;
+  --qdb-space-5: 20px;
+  --qdb-space-6: 24px;
+  --qdb-topbar-height: 40px;
+  --qdb-sidebar-width: 236px;
+  --qdb-sidebar-collapsed: 40px;
+
+  color-scheme: light;
+}

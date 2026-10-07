@@ -6,8 +6,8 @@
 
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
-import type { UserMessage } from "@mariozechner/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { UserMessage } from "@earendil-works/pi-ai";
 
 /** State files to load, with their section labels. */
 const STATE_FILES: Array<{ file: string; label: string }> = [

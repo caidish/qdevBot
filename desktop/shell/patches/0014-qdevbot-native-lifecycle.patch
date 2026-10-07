@@ -1,0 +1,487 @@
+diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
+index 44ae612..a564150 100644
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { app, BrowserWindow, Notification, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
++import { app, BrowserWindow, dialog, Notification, protocol, session, Session, systemPreferences, WebFrameMain } from 'electron';
+ import { lstatSync, realpathSync } from 'node:fs';
+ import { isAbsolute } from 'node:path';
+ import { addUNCHostToAllowlist, disableUNCAccessRestrictions } from '../../base/node/unc.js';
+@@ -156,6 +156,7 @@ export class CodeApplication extends Disposable {
+ 	private readonly qdevbotSafetyTargets = new Map<string, QdevbotSafetyTarget>();
+ 	private readonly qdevbotSafetyOperations = new Map<string, Promise<QdevbotSafetySnapshot>>();
+ 	private readonly qdevbotNativeNotifications = new Map<string, Notification>();
++	private qdevbotQuitInFlight = false;
+ 
+ 	constructor(
+ 		private readonly mainProcessNodeIpcServer: NodeIPCServer,
+@@ -172,12 +173,29 @@ export class CodeApplication extends Disposable {
+ 		@IUserDataProfilesMainService private readonly userDataProfilesMainService: IUserDataProfilesMainService
+ 	) {
+ 		super();
+-		if (this.productService.applicationName === 'qdevbot-desktop') this.registerQdevbotSafetyAuthority();
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			this.registerQdevbotSafetyAuthority();
++			this.registerQdevbotQuitLifecycle();
++			this.removeLegacyQdevbotJupyterCookies();
++		}
+ 
+ 		this.configureSession();
+ 		this.registerListeners();
+ 	}
+ 
++	private removeLegacyQdevbotJupyterCookies(): void {
++		const cookies = session.defaultSession.cookies;
++		void cookies.get({ domain: 'localhost' }).then(async candidates => {
++			const legacy = candidates.filter(cookie => {
++				const match = /^username-localhost-(\d{1,5})$/.exec(cookie.name);
++				const port = match ? Number(match[1]) : 0;
++				return cookie.domain === 'localhost' && cookie.path === '/' && cookie.httpOnly && port > 0 && port <= 65535;
++			});
++			await Promise.all(legacy.map(cookie => cookies.remove(`${cookie.secure ? 'https' : 'http'}://localhost/`, cookie.name)));
++			if (legacy.length > 0) this.logService.info(`QDevBot removed ${legacy.length} legacy port-scoped Jupyter login cookies.`);
++		}).catch(error => this.logService.error('QDevBot legacy Jupyter cookie migration failed.', error));
++	}
++
+ 	private registerQdevbotSafetyAuthority(): void {
+ 		const client = this.qdevbotSupervisorClient = new QdevbotMainSupervisorClient(join(
+ 			this.environmentMainService.appRoot,
+@@ -276,6 +294,123 @@ export class CodeApplication extends Disposable {
+ 		return await this.refreshQdevbotSafety();
+ 	}
+ 
++	private registerQdevbotQuitLifecycle(): void {
++		const onQuitRequested = (): void => { void this.requestQdevbotQuit(); };
++		const emitter = app as NodeJS.EventEmitter;
++		emitter.on('qdevbot-quit-requested', onQuitRequested);
++		this._register({ dispose: () => emitter.removeListener('qdevbot-quit-requested', onQuitRequested) });
++	}
++
++	private async shutdownQdevbotSupervisor(): Promise<void> {
++		const client = this.qdevbotSupervisorClient;
++		if (!client) throw new Error('QDevBot supervisor client is unavailable.');
++		// The shutdown response only means the request was accepted; the
++		// supervisor still disposes the Project server and removes its endpoint
++		// files, and closes this connection only when that is done. shutdown()
++		// waits for that acknowledgement (bounded) and, if it does not come,
++		// leaves the client connected so the user can try again. The client is
++		// disposed only once the close is confirmed, right before quitting.
++		await client.shutdown(30_000);
++		client.dispose();
++	}
++
++	private async requestQdevbotQuit(): Promise<void> {
++		if (this.qdevbotQuitInFlight) return;
++		this.qdevbotQuitInFlight = true;
++		try {
++			let snapshot: QdevbotSafetySnapshot;
++			try {
++				snapshot = await this.refreshQdevbotSafety();
++			} catch (error) {
++				this.logService.error('QDevBot could not verify the active Experiment before quitting.', error);
++				const fallback = await dialog.showMessageBox({
++					type: 'warning',
++					title: 'Unable to verify Experiment state',
++					message: 'QDevBot could not verify whether an Experiment is still running.',
++					detail: 'Cancel and restore the runtime connection, or explicitly leave the supervisor running in the background.',
++					buttons: ['Cancel', 'Leave Running'],
++					defaultId: 0,
++					cancelId: 0,
++					noLink: true,
++				});
++				if (fallback.response === 1) app.quit();
++				return;
++			}
++			if (!snapshot.ownerId) {
++				await this.shutdownQdevbotSupervisor();
++				app.quit();
++				return;
++			}
++
++			const window = BrowserWindow.getFocusedWindow()
++				?? BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed() && candidate.isVisible());
++			const options = {
++				type: 'warning' as const,
++				title: 'Experiment is still running',
++				message: 'An Experiment still owns instrument control.',
++				detail: 'Stop then Quit waits for safety finalization. Leave Running closes QDevBot Desktop but keeps the Experiment supervised in the background.',
++				buttons: ['Cancel', 'Stop then Quit', 'Leave Running'],
++				defaultId: 0,
++				cancelId: 0,
++				noLink: true,
++			};
++			const choice = window
++				? await dialog.showMessageBox(window, options)
++				: await dialog.showMessageBox(options);
++			if (choice.response === 0) {
++				if (window && !window.isDestroyed()) {
++					if (!window.isVisible()) window.show();
++					window.focus();
++				}
++				return;
++			}
++			if (choice.response === 2) {
++				app.quit();
++				return;
++			}
++			if (choice.response === 1) {
++				const current = await this.refreshQdevbotSafety();
++				if (!current.ownerId) {
++					await this.shutdownQdevbotSupervisor();
++					app.quit();
++					return;
++				}
++				const owner = this.qdevbotSafetyOwner;
++				if (!owner || current.ownerId !== snapshot.ownerId || current.revision !== snapshot.revision) {
++					throw new Error('The active Experiment control owner changed before shutdown.');
++				}
++				await this.dispatchQdevbotSafety({ method: 'experiment.stop', ownerId: owner.ownerId });
++			}
++			await this.shutdownQdevbotSupervisor();
++			app.quit();
++		} catch (error) {
++			// Two different failures end here: the Experiment could not be stopped
++			// safely, or the Experiment is stopped (or there was none) and only the
++			// background service's closing went unconfirmed. The second keeps its
++			// client, so Quit can simply be tried again.
++			const closeUnconfirmed = error instanceof Error && error.name === 'QdevbotSupervisorCloseUnconfirmed';
++			this.logService.error(closeUnconfirmed
++				? 'QDevBot did not quit because its background service did not confirm closing.'
++				: 'QDevBot did not quit because safety finalization failed.', error);
++			await dialog.showMessageBox({
++				type: 'error',
++				title: 'QDevBot did not quit',
++				message: closeUnconfirmed
++					? 'QDevBot could not confirm that its background service finished closing.'
++					: 'The Experiment could not be stopped safely.',
++				detail: closeUnconfirmed
++					? `${toErrorMessage(error)}\n\nQDevBot remains open and keeps its connection to the background service. Try Quit again in a moment. Closing the window instead leaves the service running in the background, as it always does.`
++					: `${toErrorMessage(error)}\n\nQDevBot remains open. Resolve the runtime problem or choose Leave Running.`,
++				buttons: ['OK'],
++				defaultId: 0,
++				cancelId: 0,
++				noLink: true,
++			});
++		} finally {
++			this.qdevbotQuitInFlight = false;
++		}
++	}
++
+ 	private async dispatchQdevbotSafety(input: Record<string, unknown>): Promise<unknown> {
+ 		const target = this.qdevbotSafetyTargets.get(String(input.ownerId ?? ''));
+ 		if (!target) throw new Error('STALE_SAFETY_OWNER');
+@@ -572,11 +707,17 @@ export class CodeApplication extends Disposable {
+ 
+ 			if (this.productService.applicationName === 'qdevbot-desktop' && isMacintosh) {
+ 				contents.on('before-input-event', (event, input) => {
+-					if (input.type !== 'keyDown' || input.key.toLowerCase() !== 'w' || !input.meta || input.control || input.alt || input.shift || input.isAutoRepeat) return;
++					if (input.type !== 'keyDown' || !input.meta || input.control || input.alt || input.shift || input.isAutoRepeat) return;
++					const key = input.key.toLowerCase();
++					if (key !== 'q' && key !== 'w') return;
++					event.preventDefault();
++					if (key === 'q') {
++						void app.emit('qdevbot-quit-requested');
++						return;
++					}
+ 					const owner = BrowserWindow.fromWebContents(contents)
+ 						?? BrowserWindow.fromWebContents(contents.hostWebContents);
+ 					if (!owner) return;
+-					event.preventDefault();
+ 					owner.close();
+ 				});
+ 			}
+@@ -1190,6 +1331,13 @@ export class CodeApplication extends Disposable {
+ 
+ 	private async handleProtocolUrl(windowsMainService: IWindowsMainService, dialogMainService: IDialogMainService, urlService: IURLService, uri: URI, options?: IOpenURLOptions): Promise<boolean> {
+ 		this.logService.trace('app#handleProtocolUrl():', uri.toString(true), options);
++		if (this.productService.applicationName === 'qdevbot-desktop') {
++			const window = BrowserWindow.getAllWindows().find(candidate => !candidate.isDestroyed());
++			if (window && !window.isVisible()) {
++				window.show();
++				window.focus();
++			}
++		}
+ 		if (this.productService.applicationName === 'qdevbot-desktop' && !isQdevbotDesktopURL(uri)) {
+ 			this.logService.warn('QDevBot rejected an invalid or unauthorized protocol URL.');
+ 			if (windowsMainService.getWindowCount() === 0) {
+diff --git a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+index b4963a1..ba6b74e 100644
+--- a/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
++++ b/src/vs/code/electron-main/qdevbotMainSupervisorClient.ts
+@@ -196,6 +196,7 @@ export class QdevbotMainSupervisorClient {
+ 	private ensureSupervisorLaunched(): Promise<void> {
+ 		if (this.disposed) return Promise.reject(new Error('QDevBot main supervisor client is disposed.'));
+ 		if (this.supervisorLaunch) return this.supervisorLaunch;
++		if (this.shutdownInProgress) return Promise.reject(new Error('QDevBot supervisor is shutting down; no new supervisor is launched.'));
+ 		if (Date.now() - this.lastSupervisorLaunch < 15_000) return Promise.resolve();
+ 		this.lastSupervisorLaunch = Date.now();
+ 		this.supervisorLaunch = new Promise<void>((resolvePromise, rejectPromise) => {
+@@ -261,7 +262,9 @@ export class QdevbotMainSupervisorClient {
+ 			pending.reject(error);
+ 		}
+ 		this.pending.clear();
+-		this.scheduleReconnect(250);
++		// A connection the supervisor closes because it is shutting down on our
++		// request is the acknowledgement shutdown() waits for, not a loss.
++		if (!this.shutdownInProgress) this.scheduleReconnect(250);
+ 	}
+ 
+ 	private scheduleReconnect(delay: number): void {
+@@ -272,4 +275,107 @@ export class QdevbotMainSupervisorClient {
+ 		}, delay);
+ 		this.reconnectTimer.unref();
+ 	}
++
++	/**
++	 * Ask the supervisor to shut down and wait until it has. The supervisor
++	 * answers as soon as it accepts, then disposes its Project server and
++	 * removes its endpoint files, and only then closes the peer connections.
++	 * This connection closing is therefore the acknowledgement; no process
++	 * liveness probe is involved, so a reused PID cannot block Quit. The files
++	 * are checked afterwards only for the supervisor that was asked (the PID it
++	 * attested before the request); another process's stale files are not
++	 * waited for. While the wait runs no new supervisor is launched.
++	 *
++	 * Rejects with name 'QdevbotSupervisorCloseUnconfirmed' when the deadline
++	 * passes, leaving this client connected and usable for a retry; any other
++	 * rejection carries the supervisor's own refusal.
++	 */
++	async shutdown(timeoutMs: number): Promise<void> {
++		const deadline = Date.now() + timeoutMs;
++		const pid = readQdevbotSupervisorPid(this.pidPath);
++		const response = await this.request('desktop.supervisor.shutdown', {}, timeoutMs);
++		if (response.ok !== true) {
++			const error = response.error as { message?: unknown } | undefined;
++			throw new Error(typeof error?.message === 'string' ? error.message : 'QDevBot supervisor rejected the shutdown request.');
++		}
++		// Set before any further event can run: the response resumed this
++		// function on a microtask, the connection close is a later macrotask.
++		this.shutdownInProgress = true;
++		try {
++			const socket = this.socket;
++			if (socket && !socket.destroyed) {
++				const closed = await new Promise<boolean>(resolvePromise => {
++					const timer = setTimeout(() => { socket.removeListener('close', onClose); resolvePromise(false); }, Math.max(0, deadline - Date.now()));
++					const onClose = (): void => { clearTimeout(timer); resolvePromise(true); };
++					socket.once('close', onClose);
++				});
++				if (!closed) throw closeUnconfirmed(`the background service accepted the request but has not closed its connection within ${Math.round(timeoutMs / 1000)} s`);
++			}
++			for (;;) {
++				const left = qdevbotSupervisorResidue(this, pid);
++				if (left.length === 0) return;
++				if (Date.now() >= deadline) throw closeUnconfirmed(`still present after the service closed: ${left.join(', ')}`);
++				await new Promise<void>(resolvePromise => setTimeout(resolvePromise, 50));
++			}
++		} finally {
++			this.shutdownInProgress = false;
++		}
++	}
++
++	private shutdownInProgress = false;
++}
++
++function closeUnconfirmed(detail: string): Error {
++	const error = new Error(`QDevBot could not confirm that its background service finished closing: ${detail}.`);
++	error.name = 'QdevbotSupervisorCloseUnconfirmed';
++	return error;
++}
++
++export function readQdevbotSupervisorPid(pidPath: string): number | undefined {
++	try {
++		const info = lstatSync(pidPath);
++		if (info.isSymbolicLink() || !info.isFile() || info.size > 32) return undefined;
++		const pid = Number(readFileSync(pidPath, 'utf8').trim());
++		return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
++	} catch {
++		return undefined;
++	}
++}
++
++/**
++ * The endpoint files the supervisor with PID `pid` has written and not yet
++ * removed: the PID attestation, the build identity and, on Windows, the pipe
++ * key, each naming its writer. Files that name another process are not this
++ * supervisor's and are never waited for. A Unix socket names no writer; the
++ * closed connection already proved that listener gone. With no PID known,
++ * nothing can be attributed, so nothing is listed.
++ */
++export function qdevbotSupervisorResidue(
++	endpoint: Pick<QdevbotMainSupervisorClient, 'runtimeDirectory' | 'socketPath' | 'pidPath'>,
++	pid: number | undefined,
++): string[] {
++	const left: string[] = [];
++	if (pid === undefined) return left;
++	const regularFile = (path: string): boolean => {
++		try {
++			const info = lstatSync(path);
++			return info.isFile() && !info.isSymbolicLink() && info.size <= 4096;
++		} catch {
++			return false;
++		}
++	};
++	if (readQdevbotSupervisorPid(endpoint.pidPath) === pid) left.push('PID attestation');
++	const buildPath = join(endpoint.runtimeDirectory, 'qdevbot-desktop-build.json');
++	if (regularFile(buildPath)) {
++		try {
++			if ((JSON.parse(readFileSync(buildPath, 'utf8')) as { pid?: unknown }).pid === pid) left.push('build identity');
++		} catch {
++			// Unreadable: not evidence that this supervisor wrote it.
++		}
++	}
++	if (process.platform === 'win32') {
++		const keyPath = join(endpoint.runtimeDirectory, 'qdevbot-desktop-pipe.key');
++		if (regularFile(keyPath) && readFileSync(keyPath, 'utf8').split('\n', 3)[1] === String(pid)) left.push('pipe key');
++	}
++	return left;
+ }
+diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/menubar/electron-main/menubar.ts
+index 42d9f84..717714b 100644
+--- a/src/vs/platform/menubar/electron-main/menubar.ts
++++ b/src/vs/platform/menubar/electron-main/menubar.ts
+@@ -389,24 +389,34 @@ export class Menubar extends Disposable {
+ 	private installQdevbotMenu(): void {
+ 		const menubar = new Menu();
+ 		const invoke = (commandId: string) => () => this.runActionInRenderer({ type: 'commandId', commandId });
++		const settingsItem = new MenuItem({ id: 'qdevbot.settings', label: 'Settings', accelerator: 'CommandOrControl+,', click: invoke('qdevbot.action.settings') });
++		const closeItem = new MenuItem({ id: 'qdevbot.closeWindow', label: 'Close Window', accelerator: 'CommandOrControl+W', click: () => this.closeQdevbotWindow() });
++		const quitItem = new MenuItem({ id: 'qdevbot.quit', label: 'Quit QDevBot Desktop', accelerator: 'CommandOrControl+Q', click: () => { void app.emit('qdevbot-quit-requested'); } });
+ 		if (isMacintosh) {
+ 			const applicationMenu = new Menu();
+ 			applicationMenu.append(new MenuItem({ id: 'qdevbot.about', label: 'About QDevBot Desktop', click: invoke('workbench.action.showAboutDialog') }));
+ 			applicationMenu.append(__separator__());
+-			applicationMenu.append(new MenuItem({ id: 'qdevbot.settings', label: 'Settings', accelerator: 'Command+,', click: invoke('qdevbot.action.settings') }));
++			applicationMenu.append(settingsItem);
+ 			applicationMenu.append(__separator__());
+-			applicationMenu.append(new MenuItem({ id: 'qdevbot.closeWindow', label: 'Close Window', accelerator: 'Command+W', click: () => this.closeQdevbotWindow() }));
++			applicationMenu.append(closeItem);
+ 			applicationMenu.append(__separator__());
+ 			applicationMenu.append(new MenuItem({ label: 'Hide QDevBot Desktop', accelerator: 'Command+H', role: 'hide' }));
+ 			applicationMenu.append(new MenuItem({ label: 'Hide Others', accelerator: 'Command+Alt+H', role: 'hideOthers' }));
+ 			applicationMenu.append(new MenuItem({ label: 'Show All', role: 'unhide' }));
+ 			applicationMenu.append(__separator__());
+-			applicationMenu.append(new MenuItem({ label: 'Quit QDevBot Desktop', accelerator: 'Command+Q', role: 'quit' }));
++			applicationMenu.append(quitItem);
+ 			menubar.append(new MenuItem({ label: 'QDevBot Desktop', submenu: applicationMenu }));
+ 			if (!this.appMenuInstalled) {
+ 				this.appMenuInstalled = true;
+ 				app.dock.setMenu(new Menu());
+ 			}
++		} else {
++			const fileMenu = new Menu();
++			fileMenu.append(settingsItem);
++			fileMenu.append(closeItem);
++			fileMenu.append(__separator__());
++			fileMenu.append(quitItem);
++			menubar.append(new MenuItem({ label: 'File', submenu: fileMenu }));
+ 		}
+ 
+ 		const navigate = new Menu();
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+index 2ad3a42..c4d0c9f 100644
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotSafetyClient.ts
+@@ -87,6 +87,7 @@ function createConfirmationDialog(
+ ): HTMLDialogElement {
+ 	const dialog = document.createElement('dialog');
+ 	dialog.setAttribute(attribute, 'true');
++	dialog.setAttribute('aria-modal', 'true');
+ 	const form = document.createElement('form');
+ 	form.method = 'dialog';
+ 	const heading = document.createElement('h3');
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+index 341f68c..ea71cfd 100644
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchHost.ts
+@@ -288,7 +288,7 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 				root.setAttribute('data-qdevbot-state', 'skeleton');
+ 				fatal.remove();
+ 				void rotate('webview-crash').then(() => {
+-					webview.recoverFromCrash();
++					webview.recoverFromCrash(slot);
+ 					startRendererStartupTimeout();
+ 				}).catch(error => {
+ 					hostReloadAlreadyRotated = false;
+@@ -329,6 +329,10 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 		const pid = initial.pid!;
+ 		rendererMonitor = window.setInterval(() => {
+ 			if (rendererMonitor === undefined || rendererAttestationPending) return;
++			if (!slot.querySelector(':scope > iframe.webview')) {
++				showFatalError('QDevBot WebApp frame was removed unexpectedly.');
++				return;
++			}
+ 			rendererAttestationPending = true;
+ 			void services.attestWebviewRenderer({ url, pid }).then(result => {
+ 				if (!result.alive) showFatalError(`Renderer process ${pid} exited unexpectedly.`);
+@@ -456,7 +460,13 @@ async function startQdevbotWorkbench(): Promise<void> {
+ 			showFatalError(String((error as Error).message ?? error));
+ 		}
+ 	});
++	window.addEventListener('keydown', event => {
++		if (event.key !== 'F6' || root.getAttribute('data-qdevbot-state') !== 'terminal') return;
++		event.preventDefault();
++		terminalBack.focus();
++	});
+ 	webview.mountTo(slot, services.targetWindow);
++	slot.querySelector<HTMLIFrameElement>('iframe.webview')?.setAttribute('title', 'QDevBot Desktop application');
+ 	startRendererStartupTimeout();
+ 	await safetyChrome.refresh();
+ }
+diff --git a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+index 9d6408c..45824f4 100644
+--- a/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
++++ b/src/vs/workbench/contrib/qdevbot/electron-sandbox/qdevbotWorkbenchServices.ts
+@@ -15,7 +15,7 @@ export interface QdevbotWebviewElement {
+ 	onFatalError(listener: (event: { message: string }) => void): { dispose(): void };
+ 	postMessage(message: unknown): Promise<boolean>;
+ 	reload(): void;
+-	recoverFromCrash(): void;
++	recoverFromCrash(parent: HTMLElement): void;
+ }
+ 
+ export interface QdevbotWorkbenchServices {
+@@ -68,9 +68,10 @@ export async function launchQdevbotAdvancedTerminal(
+ 	if (!launch.ok) throw new Error(launch.code);
+ 	const instance = await terminalService.createTerminal({
+ 		config: {
++			name: `${input.activeProjectPath.replace(/\\/g, '/').split('/').filter(Boolean).at(-1) ?? 'QDevBot'} Project Terminal`,
+ 			cwd: launch.value.cwd,
+ 			env: launch.value.env,
+-			executable: launch.value.env.SHELL,
++			executable: launch.value.env.ComSpec ?? launch.value.env.SHELL,
+ 			strictEnv: true,
+ 			useShellEnvironment: false,
+ 			ignoreConfigurationCwd: true,
+diff --git a/src/vs/workbench/contrib/webview/browser/webviewElement.ts b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+index 9757c52..dd7cebe 100644
+--- a/src/vs/workbench/contrib/webview/browser/webviewElement.ts
++++ b/src/vs/workbench/contrib/webview/browser/webviewElement.ts
+@@ -691,11 +691,11 @@ export class WebviewElement extends Disposable implements IWebview, WebviewFindD
+ 		});
+ 	}
+ 
+-	public recoverFromCrash(): void {
++	public recoverFromCrash(recoveryParent: HTMLElement): void {
+ 		const previous = this.element;
+-		const parent = previous?.parentElement;
++		const parent = previous?.parentElement ?? recoveryParent;
+ 		const targetWindow = this.window;
+-		if (!previous || !parent || !targetWindow || !this._encodedWebviewOrigin || this._disposed) {
++		if (!previous || !targetWindow || !this._encodedWebviewOrigin || this._disposed) {
+ 			throw new Error('Cannot recover an unmounted webview renderer.');
+ 		}
+ 
+@@ -704,7 +704,8 @@ export class WebviewElement extends Disposable implements IWebview, WebviewFindD
+ 		this._state = new WebviewState.Initializing([]);
+ 		const replacement = this._createElement(this._options, this._content.options);
+ 		replacement.id = this.id;
+-		parent.replaceChild(replacement, previous);
++		if (previous.parentElement === parent) parent.replaceChild(replacement, previous);
++		else parent.appendChild(replacement);
+ 		this._element = replacement;
+ 		this._registerMessageHandler(targetWindow);
+ 

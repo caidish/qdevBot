@@ -1,83 +1,65 @@
 # Tool Usage Reference
 
-## instrMCP Tool Categories
+The tools exposed in the current Session are the source of truth. instrMCP versions and Station adapters differ, so never assume a tool exists because an older example named it.
 
-### Instrument Control (qcodes_*)
-| Tool | Purpose | Example |
-|------|---------|---------|
-| `qcodes_list_instruments` | List loaded instruments | Check what's connected |
-| `qcodes_get_instrument_info` | Get parameter details | Find voltage ranges |
-| `qcodes_get_parameter` | Read a value | Read gate voltage |
-| `qcodes_set_parameter` | Set a value | Set bias voltage |
-| `qcodes_snapshot` | Full station state | Save configuration |
+## Instrument access
 
-### Jupyter Control (notebook_*)
-| Tool | Purpose | Example |
-|------|---------|---------|
-| `notebook_execute_cell` | Run Python code | Data processing, plotting |
-| `notebook_get_variables` | List kernel variables | Check loaded data |
-| `notebook_get_variable_value` | Inspect a variable | View array shape |
+1. Call `instrmcp({ status: true })` once to see the current categories.
+2. Use the preloaded tool schemas in the system prompt. Search or describe only when a needed tool is not already described.
+3. Use `qcodes_get_parameter_values` for supported read-only multi-reads.
+4. If no direct write tool is listed, do not keep searching for `qcodes_set_parameter`. Add a visible notebook cell and write through the Station-bound QCoDeS parameter:
 
-### Measurements (measureit_*)
-| Tool | Purpose | Example |
-|------|---------|---------|
-| `measureit_sweep1d` | 1D parameter sweep | Gate characterization |
-| `measureit_sweep2d` | 2D nested sweep | Stability diagram |
-| `measureit_sweep0d` | Point measurement | Timed monitoring |
+```python
+# Use the instrument names already bound in this Experiment kernel.
+dac.ch01.voltage.set(0.05)  # parameter(0.05) is also valid for QCoDeS parameters
+measured = dac.ch01.voltage()
+```
 
-### Data Management (database_*)
-| Tool | Purpose | Example |
-|------|---------|---------|
-| `database_initialize` | Create/open database | Start measurement session |
-| `database_get_runs` | List measurements | Review past data |
-| `database_get_run_data` | Retrieve data | Load for analysis |
+Notebook execution remains subject to the visible Jupyter consent prompt and Desktop safety policy.
 
-## Common Patterns
+## Desktop Measurement Dashboard
 
-### Start a measurement session
-1. `database_initialize` with a database path
-2. `qcodes_list_instruments` to see available instruments
-3. `qcodes_get_instrument_info` for each instrument's parameters
-4. `safety_check` with planned sweep parameters
-5. Execute measurement with `measureit_*` tools
+Desktop control kernels preload `qdevbot_publish_observability(payload)`. Its exact outer shape is `qdevbot_publish_observability({"measurements": [measurement], "outputs": outputs})`; never pass the measurement object directly or nest outputs inside it. Publish the current accumulated measurement snapshot from the visible notebook cell after the first point, periodically during acquisition, and at completion. Use a stable measurement ID and finite values; include a complete row-major `map` for a finished rectangular 2D scan.
 
-### Analyze results
-1. `database_get_runs` to find the run
-2. `database_get_run_data` to retrieve data
-3. `notebook_execute_cell` for Python analysis and plotting
+This is Agent-owned plumbing. Never ask the user to provide measurement IDs, source IDs, or channel strings. Measurement status must be one of `queued`, `running`, `completed`, `failed`, or `aborted`; never use `error`.
 
-## Workspace Search
+Only publish an output after it exists under the current Experiment's managed data directory. In a control Notebook, use `experiment_data_dir = Path(qdevbot_database_path).resolve().parent`, derive `project_root = Path(qdevbot_database_path).resolve().parents[2]`, and pass `output_path.relative_to(project_root).as_posix()` as `relativePath`. The preloaded variable is `qdevbot_database_path`; do not invent project/Experiment globals. Valid `sourceKind` values are `measureit`, `qdevbot`, and `instrmcp`; use `qdevbot` for files written directly by the Notebook. A publication error does not erase valid Notebook or saved data, but it must be reported honestly.
 
-### `sem_search`
+## Visible notebook work
 
-Workspace knowledge search via FTS5 over markdown sections of `~/.qdevbot/workspace/`.
+- Add complete measurement or analysis code with `notebook_add_cell` at the end.
+- Execute that cell with `notebook_execute_active_cell`.
+- Use `notebook_execute_code` only after two matching notebook-bridge failures. It does not create a visible record by itself.
+- Do not use `time.sleep()` to pace measurements. Use MeasureIt delays and sweep lifecycle controls.
 
-**Args:** `query: string`, `limit?: int (default 5, max 20)`.
-**Returns:** `{results: [{path, line, heading, snippet, matched_terms}], total}`.
+## MeasureIt sweeps
 
-Use for: "how do I X" / "where is Y documented" / "what is the procedure for Z" — anything you'd ask of the SOUL/AGENTS/WORKFLOW/SAFETY/INSTRUMENTS docs or the agent role files.
+Read the matching MeasureIt resource template before the first sweep. The server may provide a template rather than a callable `measureit_sweep1d` or `measureit_sweep2d` tool.
 
-Distinct from:
-- `fs_search` — regex over your project at cwd.
-- `find_files` — glob over cwd.
-- `memory_search` — past memories you saved (separate index).
+In the same visible cell that starts a sweep:
 
-## Planning & Todos
+```python
+from measureit.tools import ensure_qt
+ensure_qt()
+```
 
-### `todo_write`
+Use `inter_delay` and `outer_delay` for settling. Monitor with bounded `measureit_get_status` calls when that tool is present. If progress stays at zero after two checks while setpoints moved, stop, restore the declared safe state, and report the failure.
 
-Insert, update, or remove items in the session todo list.
+## QCoDeS data analysis
 
-**Args:** `todos: Array<{content, status}>` where status is `pending | in_progress | completed | cancelled`.
+Use the current Experiment database and run IDs:
 
-Content acts as a unique key — re-use to update; status `cancelled` removes.
+```python
+from qcodes.dataset import load_by_id
+dataset = load_by_id(run_id)
+parameter_data = dataset.get_parameter_data()
+print(parameter_data.keys())
+```
 
-Use frequently. Pending items trigger an automatic reminder at the start of subsequent turns.
+Do not pass a `path` keyword to `load_by_id` in the packaged runtime. Inspect the actual keys before indexing; setpoints are commonly nested under the dependent parameter.
 
-### `todo_read`
+## Workspace tools
 
-Returns the current todo list. Use after compaction or after a subagent call to re-orient.
-
-### `delegate(tasks=[{role, task, context?}], maxConcurrency?)`
-
-Spawn one or more subagents in parallel. `tasks` is always an array; pass a one-element array for a single delegation. Each entry has `role` (e.g., `"planner"`, `"qdev-research"`), `task` (the work), and optional `context`. Read-only roles run in parallel up to `maxConcurrency` (default 4, max 8); writer roles (`mcpAccess: own-readwrite`) run strictly sequentially. Returns an array of per-child summaries in input order. Available roles are defined in `workspace/agents/*.md`. See WORKFLOW.md.
+- `sem_search`: search the workspace instructions and physics notes.
+- `todo_write` / `todo_read`: track a genuinely multi-step task.
+- `delegate`: use only when an independent specialist is needed. A short bounded measurement should be executed directly.
