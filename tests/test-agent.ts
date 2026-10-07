@@ -263,6 +263,16 @@ describe("context", () => {
 });
 
 describe("prompts", () => {
+  it("does not advertise station onboarding in the full system prompt", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "write", "patch", "instrmcp", "safety_check", "memory_save", "memory_search"],
+      mcpToolNames: ["qcodes_instrument_info", "notebook_add_cell"],
+    });
+    expect(prompt).not.toContain("station_onboard");
+  });
+
   it("builds a standalone prompt without full-agent or Desktop capabilities", () => {
     const prompt = buildStandaloneSystemPrompt({
       mode: PromptMode.Sub,
