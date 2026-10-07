@@ -18,9 +18,10 @@ import {
 } from "../src/context.js";
 import {
   buildQdevBotSystemPrompt,
+  buildStandaloneSystemPrompt,
   PromptMode,
 } from "../src/prompts/index.js";
-import { createBaseToolsOverride, createCustomTools, SnapshotMap } from "../src/tools/index.js";
+import { createBaseToolsOverride, createCustomTools, createStandaloneTools, SnapshotMap } from "../src/tools/index.js";
 import { resolveToolsConfig } from "../src/config.js";
 import { DEFAULT_HOOKS } from "../src/hooks/index.js";
 import { MemoryManager } from "../src/memory/index.js";
@@ -262,6 +263,32 @@ describe("context", () => {
 });
 
 describe("prompts", () => {
+  it("does not advertise station onboarding in the full system prompt", () => {
+    const prompt = buildQdevBotSystemPrompt({
+      mode: PromptMode.Full,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["read", "bash", "write", "patch", "instrmcp", "safety_check", "memory_save", "memory_search"],
+      mcpToolNames: ["qcodes_instrument_info", "notebook_add_cell"],
+    });
+    expect(prompt).not.toContain("station_onboard");
+  });
+
+  it("builds a standalone prompt without full-agent or Desktop capabilities", () => {
+    const prompt = buildStandaloneSystemPrompt({
+      mode: PromptMode.Sub,
+      workspaceDir: WORKSPACE_DIR,
+      activeTools: ["instrmcp", "station_onboard", "safety_check"],
+      mcpToolNames: ["qcodes_instrument_info", "notebook_add_cell"],
+    });
+
+    expect(prompt).toContain("# qdevBot Main");
+    expect(prompt).toContain("standalone qdevBot laboratory agent");
+    expect(prompt).toContain("one visible Notebook cell");
+    expect(prompt).not.toContain("Live Measurement Dashboard");
+    expect(prompt).not.toContain("memory_save");
+    expect(prompt).not.toContain("delegate");
+  });
+
   it("should build Full mode system prompt with all sections", () => {
     const prompt = buildQdevBotSystemPrompt({
       mode: PromptMode.Full,
@@ -618,6 +645,15 @@ describe("tools", () => {
     expect(names).toContain("measurement_plan");
     expect(names).toContain("memory_save");
     expect(names).toContain("memory_search");
+    expect(names).not.toContain("station_onboard");
+  });
+
+  it("creates exactly the three standalone tools", () => {
+    expect(createStandaloneTools(null).map((tool) => tool.name)).toEqual([
+      "instrmcp",
+      "station_onboard",
+      "safety_check",
+    ]);
   });
 
   it("moves a long-running delegate to the background", async () => {

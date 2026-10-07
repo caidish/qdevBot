@@ -34,6 +34,7 @@ export async function startRPCServer(opts: {
   cwd?: string;
   model?: string;
   thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+  surface?: "standalone" | "full";
   /** Input stream (default process.stdin) — injectable for in-process tests. */
   input?: NodeJS.ReadableStream;
   /** Output stream (default process.stdout) — injectable for in-process tests. */
@@ -131,12 +132,16 @@ export async function startRPCServer(opts: {
             thinkingLevel:
               (req.params?.thinkingLevel as any) || opts.thinkingLevel,
             ephemeral: true,
+            surface: opts.surface ?? "full",
           });
           // Forward goal.recap.updated for the lifetime of the session.
           botSession.goalController.onRecapUpdated((e) =>
             sendEvent("goal.recap.updated", { recap: e.recap, goalId: e.goalId }),
           );
-          sendResult(req.id, { status: "initialized" });
+          sendResult(req.id, {
+            status: "initialized",
+            tools: botSession.session.getAllTools().map((tool) => tool.name),
+          });
           break;
         }
 

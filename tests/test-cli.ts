@@ -35,6 +35,12 @@ describe("CLI --profile flag", () => {
     const r = spawnSync("node", [CLI, "--help"], { encoding: "utf-8" });
     expect(r.stdout).toMatch(/--profile.*Agent profile.*measurement.*coding/);
   });
+
+  it("documents the explicit standalone switch", () => {
+    const r = spawnSync("node", [CLI, "--help"], { encoding: "utf-8" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("--standalone");
+  });
 });
 
 describe("CLI fail-closed argument parsing", () => {
@@ -58,6 +64,40 @@ describe("CLI fail-closed argument parsing", () => {
     expect(r.status).toBe(2);
     expect(r.stderr).toContain("unknown thinking level: maximum");
     expect(r.stderr).toContain("off, minimal, low, medium, high, xhigh");
+  });
+
+  it("rejects standalone with Desktop modes", () => {
+    for (const mode of ["desktop", "desktop-supervisor"]) {
+      const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-standalone-desktop-home-"));
+      tempDirs.push(homeDir);
+      const r = spawnSync("node", [CLI, "--standalone", "--mode", mode], {
+        env: testHomeEnvironment(homeDir),
+        encoding: "utf-8",
+        timeout: 30_000,
+      });
+      expect(r.error).toBeUndefined();
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("--standalone cannot be combined with Desktop modes");
+    }
+  });
+
+  it("rejects standalone with setup, onboard, and uninstall commands", () => {
+    const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-standalone-home-"));
+    const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-standalone-run-"));
+    tempDirs.push(homeDir, runDir);
+    // A disposable home: if the refusal ever regressed, onboard/uninstall must
+    // still never reach the real ~/.qdevbot.
+    const env = testHomeEnvironment(homeDir);
+    for (const args of [["setup", runDir], ["onboard"], ["uninstall"]]) {
+      const r = spawnSync("node", [CLI, "--standalone", ...args], {
+        env,
+        encoding: "utf-8",
+        timeout: 30_000,
+      });
+      expect(r.error).toBeUndefined();
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(`--standalone cannot be combined with the ${args[0]} command`);
+    }
   });
 
   it("rejects a missing setup run directory", () => {

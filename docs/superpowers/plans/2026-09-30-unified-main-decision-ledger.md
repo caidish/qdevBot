@@ -119,12 +119,12 @@
 | S01 | adapter L3613 | 零消息会话缺历史文件时，按可恢复处理还是按失败处理 | 待解释 | |
 | S13 | agent.ts（main #62） | 会话恢复只保留 Desktop 的实现，并补上 #62 的 ID 前缀/路径支持；需先确认是否按 cwd 过滤 | 待解释 | |
 
-## F. PR #68（步骤 6，在新 main 上重做时裁定）
+## F. PR #68（步骤 6，在新 main 上重做时裁定；项目经理 2026-10-07 决定由编排者接手重做）
 
 | ID | 问题 | 推荐（初步） | 裁定 |
 |---|---|---|---|
-| S14 | standalone 作为默认 CLI 模式，还是作为显式开关 | 显式开关。按现状，默认 CLI 和 Docker E2E 只剩 3 个工具 | |
-| S15 | `station_onboard` 是否对 Desktop 模式开放 | 只在 standalone 下开放，避免绕过 Desktop 的 Station 审阅、授权与沙箱探测 | |
+| S14 | standalone 作为默认 CLI 模式，还是作为显式开关 | 显式开关。按现状，默认 CLI 和 Docker E2E 只剩 3 个工具 | **项目经理 2026-10-07：显式开关。** 加 `--standalone` 才进入独立模式；不加时命令行、RPC、Docker 基准测试保持完整工具 |
+| S15 | `station_onboard` 是否对 Desktop 模式开放 | 只在 standalone 下开放，避免绕过 Desktop 的 Station 审阅、授权与沙箱探测 | **项目经理 2026-10-07：只在独立模式。** 完整命令行与 Desktop 都不提供 |
 
 ## 由施工代理直接定、不送审的
 

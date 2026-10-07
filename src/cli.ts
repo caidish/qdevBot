@@ -10,8 +10,6 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createQdevBotSession } from "./agent.js";
 import { initializeUserDir, isInitialized, getQdevBotDir, removeUserDir, getWorkspaceDir, type Profile } from "./config.js";
 import { startRPCServer } from "./rpc.js";
-import { startDesktopAdapterServer } from "./desktop/server.js";
-import { startDesktopSupervisorServer } from "./desktop/supervisor-server.js";
 import { subscribeToSession } from "./events.js";
 import { TraceEmitter } from "./telemetry/trace.js";
 import { isToolError } from "./hooks/reflection.js";
@@ -64,6 +62,7 @@ interface CLIArgs {
   setupRunDir?: string;
   sessionId?: string;
   plain?: boolean;
+  standalone: boolean;
   profile?: Profile;
   indexAction?: "rebuild" | "status";
 }
@@ -74,6 +73,7 @@ function parseArgs(argv: string[]): CLIArgs {
     cwd: process.cwd(),
     cwdExplicit: false,
     command: "run",
+    standalone: false,
   };
 
   const positionals: string[] = [];
@@ -127,6 +127,9 @@ function parseArgs(argv: string[]): CLIArgs {
       case "--plain":
         args.plain = true;
         break;
+      case "--standalone":
+        args.standalone = true;
+        break;
       case "--profile": {
         const v = optionValue(arg, i);
         if (v !== "measurement" && v !== "coding") {
@@ -174,6 +177,15 @@ function parseArgs(argv: string[]): CLIArgs {
   }
   if (args.command === "index" && args.indexAction === undefined) args.indexAction = "rebuild";
 
+  if (args.standalone) {
+    if (args.mode === "desktop" || args.mode === "desktop-supervisor") {
+      usageError("--standalone cannot be combined with Desktop modes");
+    }
+    if (args.command === "onboard" || args.command === "setup" || args.command === "uninstall") {
+      usageError(`--standalone cannot be combined with the ${args.command} command`);
+    }
+  }
+
   return args;
 }
 
@@ -202,6 +214,7 @@ Options:
   --cwd <path>        Working directory
   --session <id>      Resume session by ID
   --plain             Use plain readline mode (no TUI)
+  --standalone        Use only instrMCP, Station onboarding, and safety tools
   --profile <p>       Agent profile: measurement (default), coding
   -h, --help          Show this help
 
@@ -335,6 +348,7 @@ async function runInteractive(args: CLIArgs): Promise<void> {
     model: args.model,
     thinkingLevel: args.thinkingLevel,
     profile: args.profile,
+    surface: args.standalone ? "standalone" : "full",
   });
 
   if (useTUI) {
@@ -414,6 +428,7 @@ async function runJSON(args: CLIArgs): Promise<void> {
     sessionId: args.sessionId,
     cwdOverride: args.cwdExplicit,
     trace,
+    surface: args.standalone ? "standalone" : "full",
     // Not ephemeral — memory_save needs the user's workspace to persist data
   });
 
@@ -598,14 +613,15 @@ async function main(): Promise<void> {
             cwd: args.cwd,
             model: args.model,
             thinkingLevel: args.thinkingLevel,
+            surface: args.standalone ? "standalone" : "full",
           });
           break;
         case "desktop":
-          await startDesktopAdapterServer();
+          await (await import("./desktop/server.js")).startDesktopAdapterServer();
           break;
         case "desktop-supervisor":
           {
-            const supervisor = await startDesktopSupervisorServer({
+            const supervisor = await (await import("./desktop/supervisor-server.js")).startDesktopSupervisorServer({
               runtimeDirectory: process.env.QDEVBOT_DESKTOP_RUNTIME_DIRECTORY,
               buildId: desktopSupervisorBuildId(),
             });
