@@ -1,5 +1,7 @@
 # Desktop 稳定性、可迁移性与长期 Session 问题清单
 
+> **Migration notice (2026-10-07):** Every still-open item in this file was migrated to GitHub issues: #93–#118, plus earlier issues for items that already had one. This file is now a historical record; new work goes to issues. The migration map is in the unified-main integration plan, section 9k.
+
 更新时间：2026-08-30
 
 这份文件是当前唯一的遗留问题清单。`TODO.md`、`manual_test.md` 和历史测试报告可以提供证据，但不能单独把问题标记为完成。

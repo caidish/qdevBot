@@ -475,6 +475,41 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - **项目经理裁定"保持原样、登记 issue"**：`confirm` 是 agent 自己填的参数、"激活"会改写共享的 instrMCP 配置 → #89（连同撤销激活、路径用 realpath、IDN 校验等评审后续）。
 - **新登记**：#90（独立模式下 `/loop`、`/goal`、`/compact` 和 RPC `goal.*` 仍可用；没有工具结果裁剪）、#91（核心 CLI 测试在 Windows 上有 16 项失败，CI 不覆盖；本次改动前后同样 16 项）。
 
+## 9k. 步骤 7：开放待办迁移与文档收口（2026-10-07）
+
+项目经理裁定：开放待办迁移到 GitHub issues；`TODO.md` 与 `docs/desktop-reliability-portability-backlog.md` 从此只保留历史记录。精确的来源与 issue 对照如下：
+
+| issue | migrated item |
+|---:|---|
+| #93 | Make the imported station.yaml control-ready: authorize its exact driver revisions and run the isolated driver check |
+| #94 | Release journey: local MockDAC Project/Experiment with a real credential, then stop and reopen |
+| #95 | Release journey: authorize and probe the QDB driver revision, then run a QDB benchmark journey through Desktop Use |
+| #96 | Build one final distributable and repeat the simulation, MockDAC and QDB journeys on that artifact |
+| #97 | Clean-Mac acceptance of the packaged app |
+| #98 | Human acceptance on real hardware, plus VoiceOver/manual UX (lab handbook) |
+| #99 | REL-02: restore third-party driver dependencies after the external Conda/venv is deleted or overwritten |
+| #100 | REL-03: 20 consecutive start/stop/recover cycles without a consent-frontend timeout; bounded cookie count |
+| #101 | REL-04: verify the 127.0.0.1 Jupyter entry in the final app (minor) |
+| #102 | REL-05: process-tree acceptance for the crash and upgrade paths |
+| #103 | Two Projects running at the same time: acceptance (backlog contradicts itself) |
+| #104 | PKG-01: fresh-clone dependency install leaves .git/hooks unchanged |
+| #105 | PKG-02/03/04: accept prepare/package rollback and the single build lock in a real packaging run |
+| #106 | LONG-01: real 7–8 day packaged run plus fault injection |
+| #107 | LONG-02: full cross-version flow for installed-package drivers and a month-old Session |
+| #108 | LONG-03: safety mechanism can lock itself out after implementation updates |
+| #109 | Windows: packaged L4–L7 evidence on the interactive GUI runner for one exact SHA (release NO-GO umbrella) |
+| #110 | Windows: verify on a clean native Windows x64 machine (dependencies, ConPTY, junctions, pipe ACL, relocation, launch) |
+| #111 | Windows: symlink no-follow guarantee is never exercised (Developer Mode off) |
+| #112 | Windows: migrate remaining chmodSync/fchmodSync call sites to native ACLs |
+| #113 | Windows: build a purpose-specific Jupyter test host; lifecycle cases are skipped on Windows today |
+| #114 | Windows: release evidence for named-pipe DACL, server identity and restart/takeover |
+| #115 | Windows: move 8 inline platform guards onto isGroupOrWorldAccessible |
+| #116 | Optional: signed-distribution evidence with a real release certificate (not a release gate) |
+| #117 | Native Windows CLI and benchmark |
+| #118 | Benchmark performance after the unified-main integration is untested |
+
+Earlier issues #64–#91 remain the issue references for work that already had one. Rows that were deliberately not created are recorded in the migration source notes.
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
