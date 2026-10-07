@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { basename, join } from "node:path";
@@ -312,7 +312,11 @@ describe.sequential("DesktopStationDriverCapabilityService", () => {
     // looks like on disk), fingerprinted afresh.
     const input = installedPackageInspection();
     const original = suiteEnvironment();
-    const copyRoot = join(tempRoot("qdevbot-relocated-runtime-"), basename(original.path));
+    // The copy lives at a canonical long path, the form a folder picker
+    // returns. A temp directory reached through an 8.3 short name (the GitHub
+    // Windows runner's TEMP is C:\Users\RUNNER~1\...) is reported by Python in
+    // its long form, which the fingerprint check does not reconcile today.
+    const copyRoot = join(realpathSync.native(tempRoot("qdevbot-relocated-runtime-")), basename(original.path));
     cpSync(original.path, copyRoot, { recursive: true, verbatimSymlinks: true });
     if (original.kind === "venv") {
       // An ordinary venv may link to a base interpreter outside its root.
