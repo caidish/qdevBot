@@ -228,7 +228,9 @@ describe("Windows packaged release evidence helpers", () => {
     expect(packaged).toContain("workflow_call:");
     expect(registered).toContain("uses: ./.github/workflows/desktop-windows-packaged.yml");
     expect(registered).toContain("secrets: inherit");
-    expect(registered).toContain("push:\n    branches: [codex/qdevbot-desktop-windows]");
+    expect(registered).not.toMatch(/^\s+push:/m);
+    expect(registered).toMatch(/^  pull_request:\n    branches: \[main\]$/m);
+    expect(registered).toMatch(/^  workflow_dispatch:/m);
     expect(registered).not.toContain("branches: [codex/windows-release-hardening");
 
     const jobEnvironment = packaged.slice(packaged.indexOf("    env:"), packaged.indexOf("    steps:"));

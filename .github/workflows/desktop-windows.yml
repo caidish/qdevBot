@@ -5,8 +5,9 @@ name: Desktop Windows source port
 # a Windows regression shows up here instead of at release time. Linux runs the
 # same steps as a control: a failure on both is not Windows-specific.
 #
-# Scoped to this branch and manual dispatch on purpose — the repository is
-# private, so Actions minutes are metered and Windows bills at a higher rate.
+# Runs on pull requests into main and on manual dispatch. There is deliberately
+# no push trigger: the pull-request run already tests the merge result, and
+# every run is metered because Windows bills at a higher rate.
 on:
   workflow_dispatch:
     inputs:
@@ -16,10 +17,8 @@ on:
         default: source
         type: choice
         options: [source, L4, L5, L6, L7]
-  push:
-    branches: [codex/qdevbot-desktop-windows]
   pull_request:
-    branches: [codex/qdevbot-desktop-windows, qdevbot-desktop, main]
+    branches: [main]
 
 permissions:
   contents: read
@@ -229,7 +228,9 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.target == 'source'
     name: survey windows-latest
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The suites alone take 48-54 min on a hosted runner (Oct 2026); with setup
+    # that is at the old 60 min limit, and PR #92's run was cancelled by it.
+    timeout-minutes: 90
 
     steps:
       - uses: actions/checkout@v7

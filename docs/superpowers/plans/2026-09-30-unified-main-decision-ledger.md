@@ -148,3 +148,16 @@
 2026-10-05 追加：Mac + conda 下"指定指纹 Python 的 Station 校验"失败（本轮 `ec3d81a` 引入的回归），项目经理裁定为阻塞合并、合并 main 前修复；修复在 qdevBot #81 由 Mac 侧完成，分析见 #85。
 
 Mac 验收直接在 qdevBot #81 回报，不再由项目经理手工复制消息。2026-10-03/04 的 Mac 结果暂不能作为合并通过：L2 contracts、L3 integration、native-driver-probe-macos、real-runtime 四个 suite 仍失败；codeoss-unit、codeoss-fixture、MCP、F1/F3 等已通过。Mac agent 应在 #81 继续回归，并保留原始失败证据。
+
+## 2026-10-07 裁定（项目经理）
+
+| 事项 | 裁定 | 落点 |
+|---|---|---|
+| `unified-main-v0` tag | 先不打 | — |
+| PR #68 | 由编排者接手在新 main 上重做，合入 main | PR #92 |
+| S14、S15 | 显式开关 `--standalone`；`station_onboard` 只在独立模式 | 本台账 F 节 |
+| SG384 前面板 BNC 输出 | 现在就修：任何写入和打开 Type-N 前要求两路输出都关，写入失败时两路都关 | PR #92 |
+| `station_onboard` 的 confirm 与激活 | 保持 #68 原样，登记 issue | qdevBot #89 |
+| CI 触发 | 只保留 PR 进 main 的触发，不加 main 的 push 触发 | `desktop-windows.yml` |
+| 旧分支 | 计划里的 4 个加 Mac 验收分支，一起打归档 tag 后删除 | 计划 9k |
+| 签名发布证据 | 开 issue，标为可选 | qdevBot #116 |

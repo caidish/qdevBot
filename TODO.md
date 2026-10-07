@@ -1,5 +1,7 @@
 # qdevBot TODO
 
+> **Migration notice (2026-10-07):** Every still-open item in this file was migrated to GitHub issues: #93–#118, plus earlier issues for items that already had one. This file is now a historical record; new work goes to issues. The migration map is in the unified-main integration plan, section 9k.
+
 ## Open release work (authoritative)
 - [x] Restore macOS fingerprinted Station validation for Conda and shared uv Python: link only relative libpython dylibs named by the verified Mach-O executable, preserving the prefix validator and executable identity checks. Regression coverage uses `QDEVBOT_TEST_CONDA_PYTHON` and exercises both interpreter families and their venvs; validation and the integration handoff are tracked in [#81](https://github.com/caidish/qdevBot/issues/81).
 - [x] Complete the Mac native-chrome follow-up from #81: restore the hidden title bar's drag region, keep safety actions non-draggable, and show a visible disabled-action reason. Candidate `8b2938d` passes the complete L0–L3 Gate (1614 tests and 4 commands), the 26-patch behavior suite (13/13), full package build and ad-hoc signature verification; the user confirmed actual dragging and both hover tooltips in the new window. Evidence and the integration handoff are recorded in #81.
