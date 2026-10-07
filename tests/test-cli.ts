@@ -1,15 +1,23 @@
 import { afterEach, describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { testHomeEnvironment } from "./support/test-home.js";
 
 const CLI = "dist/cli.js"; // built JS path
+const TEST_ROOT = join(process.cwd(), ".cli-test-tmp");
 const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  mkdirSync(TEST_ROOT, { recursive: true });
+  const directory = mkdtempSync(join(TEST_ROOT, prefix));
+  tempDirs.push(directory);
+  return directory;
+}
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 describe("CLI --profile flag", () => {
@@ -34,6 +42,12 @@ describe("CLI --profile flag", () => {
   it("help text includes --profile description", () => {
     const r = spawnSync("node", [CLI, "--help"], { encoding: "utf-8" });
     expect(r.stdout).toMatch(/--profile.*Agent profile.*measurement.*coding/);
+  });
+
+  it("documents the explicit standalone switch", () => {
+    const r = spawnSync("node", [CLI, "--help"], { encoding: "utf-8" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("--standalone");
   });
 });
 
@@ -60,6 +74,23 @@ describe("CLI fail-closed argument parsing", () => {
     expect(r.stderr).toContain("off, minimal, low, medium, high, xhigh");
   });
 
+  it("rejects standalone with Desktop modes", () => {
+    for (const mode of ["desktop", "desktop-supervisor"]) {
+      const r = spawnSync("node", [CLI, "--standalone", "--mode", mode], { encoding: "utf-8" });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain("--standalone cannot be combined with Desktop modes");
+    }
+  });
+
+  it("rejects standalone with setup, onboard, and uninstall commands", () => {
+    const runDir = makeTempDir("standalone-run-");
+    for (const args of [["setup", runDir], ["onboard"], ["uninstall"]]) {
+      const r = spawnSync("node", [CLI, "--standalone", ...args], { encoding: "utf-8" });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(`--standalone cannot be combined with the ${args[0]} command`);
+    }
+  });
+
   it("rejects a missing setup run directory", () => {
     const r = spawnSync("node", [CLI, "setup"], { encoding: "utf-8" });
     expect(r.status).toBe(2);
@@ -67,9 +98,8 @@ describe("CLI fail-closed argument parsing", () => {
   });
 
   it("preserves and uses the setup run-directory positional", () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-home-"));
-    const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-run-"));
-    tempDirs.push(homeDir, runDir);
+    const homeDir = makeTempDir("home-");
+    const runDir = makeTempDir("run-");
 
     const r = spawnSync("node", [resolve(CLI), "setup", runDir], {
       cwd: "/",
@@ -82,9 +112,8 @@ describe("CLI fail-closed argument parsing", () => {
   });
 
   it("forwards --session to persistent Session lookup", () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-session-home-"));
-    const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-session-run-"));
-    tempDirs.push(homeDir, runDir);
+    const homeDir = makeTempDir("session-home-");
+    const runDir = makeTempDir("session-run-");
     const env = testHomeEnvironment(homeDir);
     const cli = resolve(CLI);
     expect(spawnSync("node", [cli, "setup", runDir], { env, encoding: "utf-8" }).status).toBe(0);
