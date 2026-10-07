@@ -77,12 +77,9 @@ function writeSafeSg384Source(sourceFile: string): void {
     "    def ReadRFOutput(self):",
     "        self.sg_write(\"ENBR?\")",
     "",
-    "    def ReadBNCOutput(self):",
-    "        self.sg_write(\"ENBL?\")",
-    "",
-    "    def OFF_BNCOutput(self):",
-    "        self.sg_write(\"ENBL 0\")",
-    "",
+    // No ENBL commands on purpose: the front BNC interlock is part of the
+    // fixed safety template, so a lab source that never touches BNC must
+    // still install.
   ].join("\n"));
 }
 

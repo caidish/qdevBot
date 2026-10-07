@@ -1155,9 +1155,6 @@ export function createStationOnboardingTool(options: StationOnboardingOptions = 
             if (missingCommands.length > 0) {
               throw new Error(`Reviewed SG384 source is missing required read commands: ${missingCommands.join(", ")}.`);
             }
-            if (input.operation === "install_sg384_safe_controls" && !/["']ENBL\?["']/.test(sourceText)) {
-              throw new Error("Reviewed SG384 source is missing required front BNC read command: ENBL?.");
-            }
             if (identityParts(expectedIdentity).model.toUpperCase() !== "SG384") {
               throw new Error("SG384 control installation requires an SG384 expected identity.");
             }
