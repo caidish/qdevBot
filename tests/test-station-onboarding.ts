@@ -1,14 +1,13 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStationOnboardingTool } from "../src/tools/station-onboarding.js";
 
-const testRoot = join(process.cwd(), ".station-onboarding-test-tmp");
 const tempRoots: string[] = [];
 
 afterEach(() => {
   for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true });
-  rmSync(testRoot, { recursive: true, force: true });
 });
 
 function parseResult(value: Awaited<ReturnType<any>>): any {
@@ -26,8 +25,7 @@ function fixture(options: Parameters<typeof createStationOnboardingTool>[0] = {}
   sourceFile: string;
   tool: ReturnType<typeof createStationOnboardingTool>;
 } {
-  mkdirSync(testRoot, { recursive: true });
-  const root = mkdtempSync(join(testRoot, "station-onboarding-"));
+  const root = mkdtempSync(join(tmpdir(), "qdevbot-station-onboarding-"));
   tempRoots.push(root);
   const storageRoot = join(root, "station-agent");
   const profilesRoot = join(root, "profiles");
@@ -78,6 +76,12 @@ function writeSafeSg384Source(sourceFile: string): void {
     "",
     "    def ReadRFOutput(self):",
     "        self.sg_write(\"ENBR?\")",
+    "",
+    "    def ReadBNCOutput(self):",
+    "        self.sg_write(\"ENBL?\")",
+    "",
+    "    def OFF_BNCOutput(self):",
+    "        self.sg_write(\"ENBL 0\")",
     "",
   ].join("\n"));
 }
@@ -262,7 +266,7 @@ describe("station_onboard", () => {
     expect(adapter).toContain("Numbers(RF_POWER_MIN_DBM, RF_POWER_MAX_DBM)");
     expect(adapter).toContain("RF_POWER_MAX_DBM = 6.99");
     expect(adapter).toContain("SAFE_RF_OUTPUT_ENABLED = False");
-    expect(adapter).toContain("self._require_output_off()");
+    expect(adapter).toContain("self._require_outputs_off()");
     expect(adapter).toContain('resource.query("LERR?")');
     expect(adapter).toContain('resource.write_termination = "\\n"');
     expect(adapter).toContain("stale_errors = self._drain_errors(resource)");
@@ -271,6 +275,10 @@ describe("station_onboard", () => {
     expect(adapter).toContain("RF power readback mismatch");
     expect(adapter).toContain("RF output readback mismatch");
     expect(adapter).toContain('resource.write("ENBR 0")');
+    expect(adapter).toContain('resource.write("ENBL 0")');
+    expect(adapter).toContain('resource.query("ENBL?")');
+    expect(adapter).toContain("Both Type-N RF and front BNC RF outputs must be OFF");
+    expect(adapter).toContain("Type-N RF and front BNC RF outputs OFF");
     expect(adapter).toContain("snapshot_get=False");
   });
 
@@ -473,6 +481,28 @@ describe("station_onboard", () => {
     expect(installed.status).toBe("error");
     expect(installed.message).toMatch(/changed after inspection/i);
     expect(() => readFileSync(join(storageRoot, "manifest.json"))).toThrow();
+  });
+
+  it("rejects names that collide with Windows, Python, startup, or existing names", async () => {
+    const { tool, sourceFile } = fixture();
+    const inspected = await call(tool, { operation: "inspect_source", source_file: sourceFile });
+    const base = {
+      operation: "install_readonly_visa_identity",
+      address: "TCPIP0::192.168.2.17::inst0::INSTR",
+      expected_identity: "Stanford Research Systems,SG384,s/n003862,ver1.25.26",
+      source_file: sourceFile,
+      source_sha256: inspected.sha256,
+    };
+    for (const name of ["CON", "com1", "class", "station"]) {
+      const rejected = await call(tool, { ...base, instrument_name: name });
+      expect(rejected.status).toBe("error");
+      expect(rejected.message).toMatch(/must not|shadow/i);
+    }
+    const installed = await call(tool, { ...base, instrument_name: "sg384" });
+    expect(installed.status).toBe("installed");
+    const collision = await call(tool, { ...base, instrument_name: "SG384" });
+    expect(collision.status).toBe("error");
+    expect(collision.message).toMatch(/case-insensitively/i);
   });
 
   it("activates only an explicitly confirmed profile inside the configured profile root", async () => {

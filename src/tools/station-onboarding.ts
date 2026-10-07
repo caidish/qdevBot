@@ -30,6 +30,22 @@ const MAX_PROFILE_BYTES = 256 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const INSTRUMENT_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const KINESIS_SERIAL_PATTERN = /^\d{8}$/;
+const WINDOWS_RESERVED_NAMES = new Set([
+  "con", "prn", "aux", "nul",
+  ...Array.from({ length: 9 }, (_, index) => `com${index + 1}`),
+  ...Array.from({ length: 9 }, (_, index) => `lpt${index + 1}`),
+]);
+const PYTHON_KEYWORDS = new Set([
+  "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def", "del",
+  "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is",
+  "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with",
+  "yield", "False", "None", "True",
+]);
+const STARTUP_GLOBAL_NAMES = new Set([
+  "station", "_qdevbot_instruments", "qdevbot_station_failures", "manifest_path", "_load_managed_station",
+  "manifest", "loaded_station", "instruments", "failures", "index", "entry", "name", "adapter_path",
+  "module_name", "spec", "instrument", "exc",
+]);
 const MANIFEST_SCHEMA = "qdevbot.managed-station/1" as const;
 const SG384_FREQUENCY_MIN_HZ = 950_000;
 const SG384_FREQUENCY_MAX_HZ = 4_050_000_000;
@@ -175,6 +191,29 @@ function requiredKinesisSerial(value: string | undefined): string {
     throw new Error("device_serial must be exactly eight decimal digits.");
   }
   return serial;
+}
+
+function validateInstrumentName(name: string): void {
+  if (!INSTRUMENT_NAME_PATTERN.test(name)) {
+    throw new Error("instrument_name must be a valid Python/QCoDeS identifier up to 64 characters.");
+  }
+  const normalized = name.toLowerCase();
+  if (WINDOWS_RESERVED_NAMES.has(normalized)) {
+    throw new Error("instrument_name must not be a Windows reserved name.");
+  }
+  if (PYTHON_KEYWORDS.has(name) || PYTHON_KEYWORDS.has(normalized)) {
+    throw new Error("instrument_name must not be a Python keyword.");
+  }
+  if (STARTUP_GLOBAL_NAMES.has(name) || STARTUP_GLOBAL_NAMES.has(normalized)) {
+    throw new Error("instrument_name would shadow a generated Station startup global.");
+  }
+}
+
+function assertUniqueInstrumentName(manifest: ManagedStationManifest, name: string): void {
+  const normalized = name.toLowerCase();
+  if (manifest.instruments.some((entry) => entry.name.toLowerCase() === normalized && entry.name !== name)) {
+    throw new Error("instrument_name collides case-insensitively with an existing managed instrument.");
+  }
 }
 
 function decodePythonSource(bytes: Buffer): string {
@@ -691,7 +730,7 @@ SAFE_RF_OUTPUT_ENABLED = False
 
 
 class SafeSg384Instrument(Instrument):
-    """SG384 Type-N controls with validation, interlocks, and readback."""
+    """SG384 controls with Type-N and front BNC outputs interlocked off."""
 
     def __init__(self, name: str, address: str) -> None:
         self.address = address
@@ -708,8 +747,8 @@ class SafeSg384Instrument(Instrument):
             "configured_connection": address,
             "availability": "configured",
             "probe_mode": "lazy-safe-control",
-            "safe_state": "RF output OFF",
-            "write_policy": "output must be OFF before frequency or power changes; every write is read back",
+            "safe_state": "Type-N RF and front BNC RF outputs OFF",
+            "write_policy": "both outputs must be OFF before frequency or power changes; every write is read back",
         }
         for parameter_name, value in inventory.items():
             self.add_parameter(
@@ -824,21 +863,30 @@ class SafeSg384Instrument(Instrument):
             raise RuntimeError(f"Invalid RF output response: {response!r}")
         return response == "1"
 
-    def _require_output_off(self) -> None:
-        if self._read_rf_output_enabled():
-            raise RuntimeError("RF output must be OFF before changing frequency or RF power")
+    def _read_bnc_output_enabled(self) -> bool:
+        response = self._query("ENBL?")
+        if response not in {"0", "1"}:
+            raise RuntimeError(f"Invalid front BNC output response: {response!r}")
+        return response == "1"
+
+    def _require_outputs_off(self) -> None:
+        if self._read_rf_output_enabled() or self._read_bnc_output_enabled():
+            raise RuntimeError("Both Type-N RF and front BNC RF outputs must be OFF before changing frequency or RF power or enabling Type-N RF")
 
     def _force_rf_off(self) -> None:
         try:
             resource_manager, resource = self._open_resource()
             try:
                 self._drain_errors(resource)
+                resource.write("ENBL 0")
+                bnc_write_errors = self._drain_errors(resource)
                 resource.write("ENBR 0")
-                write_errors = self._drain_errors(resource)
+                rf_write_errors = self._drain_errors(resource)
+                bnc_response = resource.query("ENBL?").strip()
                 response = resource.query("ENBR?").strip()
                 readback_errors = self._drain_errors(resource)
-                if write_errors or readback_errors or response != "0":
-                    raise RuntimeError("Emergency RF OFF could not be verified")
+                if bnc_write_errors or rf_write_errors or readback_errors or bnc_response != "0" or response != "0":
+                    raise RuntimeError("Emergency Type-N and front BNC RF OFF could not be verified")
             finally:
                 resource.close()
                 resource_manager.close()
@@ -847,7 +895,7 @@ class SafeSg384Instrument(Instrument):
 
     def _set_frequency(self, value: float) -> None:
         requested = float(value)
-        self._require_output_off()
+        self._require_outputs_off()
         try:
             response = self._write_and_read(f"FREQ {requested:.12g} Hz", "FREQ?")
             actual = float(response)
@@ -862,7 +910,7 @@ class SafeSg384Instrument(Instrument):
         rounded = round(requested, 2)
         if not math.isclose(requested, rounded, rel_tol=0.0, abs_tol=1e-12):
             raise ValueError("RF power must use the SG384 0.01 dBm resolution")
-        self._require_output_off()
+        self._require_outputs_off()
         try:
             response = self._write_and_read(f"AMPR {rounded:.2f} dBm", "AMPR?")
             actual = float(response)
@@ -875,6 +923,7 @@ class SafeSg384Instrument(Instrument):
     def _set_rf_output_enabled(self, enabled: bool) -> None:
         requested = bool(enabled)
         if requested:
+            self._require_outputs_off()
             frequency = self._read_float("FREQ?", "frequency")
             power = self._read_float("AMPR?", "RF power")
             if not FREQUENCY_MIN_HZ <= frequency <= FREQUENCY_MAX_HZ:
@@ -1059,9 +1108,9 @@ export function createStationOnboardingTool(options: StationOnboardingOptions = 
           const expectedIdentity = requiredString(input.expected_identity, "expected_identity");
           const sourceFile = requiredString(input.source_file, "source_file");
           const sourceDigest = requiredString(input.source_sha256, "source_sha256");
-          if (!INSTRUMENT_NAME_PATTERN.test(instrumentName)) {
-            throw new Error("instrument_name must be a valid Python/QCoDeS identifier up to 64 characters.");
-          }
+          const existingManifest = loadManifest(manifestPath);
+          assertUniqueInstrumentName(existingManifest, instrumentName);
+          validateInstrumentName(instrumentName);
           if (!SHA256_PATTERN.test(sourceDigest)) throw new Error("source_sha256 must be a lowercase SHA-256 digest.");
           if (!isKinesis && (address.length > 512 || /[\r\n\0]/.test(address))) {
             throw new Error("VISA address is invalid.");
@@ -1106,6 +1155,9 @@ export function createStationOnboardingTool(options: StationOnboardingOptions = 
             if (missingCommands.length > 0) {
               throw new Error(`Reviewed SG384 source is missing required read commands: ${missingCommands.join(", ")}.`);
             }
+            if (input.operation === "install_sg384_safe_controls" && !/["']ENBL\?["']/.test(sourceText)) {
+              throw new Error("Reviewed SG384 source is missing required front BNC read command: ENBL?.");
+            }
             if (identityParts(expectedIdentity).model.toUpperCase() !== "SG384") {
               throw new Error("SG384 control installation requires an SG384 expected identity.");
             }
@@ -1140,7 +1192,7 @@ export function createStationOnboardingTool(options: StationOnboardingOptions = 
               || input.safe_rf_output_enabled !== false
             ) {
               throw new Error(
-                "SG384 safety policy must be 950 kHz to 4.05 GHz, -110 dBm to strictly below 7 dBm, with RF output OFF as the safe state.",
+                "SG384 safety policy must be 950 kHz to 4.05 GHz, -110 dBm to strictly below 7 dBm, with Type-N RF and front BNC RF outputs OFF as the safe state.",
               );
             }
             safetyPolicy = {
