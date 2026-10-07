@@ -464,6 +464,17 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 
 下一步：步骤 6（harleyru 在新 main 上重做 PR #68）、步骤 7 收口，然后阶段二集中修 issue。
 
+## 9j. 步骤 6：PR #68 由编排者接手重做（2026-10-07）
+
+项目经理裁定（2026-10-07）：`unified-main-v0` tag 先不打；PR #68 由我们接手，在新 main 上重做后合入 main；之后进入步骤 7。
+
+- **S14、S15 裁定**（已写入台账 F 节）：独立模式用显式开关 `--standalone`，不加时命令行、`-m`、RPC 和 Docker 基准测试保持完整工具；`station_onboard` 只在独立模式出现，完整命令行和 Desktop 都不提供。
+- **做法**：从 main `346b51c` 开分支 `feat/standalone-station-onboarding`，逐文件比对 #68（`549b5f3`，基于旧 main `8af81d3`）。#68 的大部分差异是 main 里已有新版的旧代码（Pi 0.74 API、去掉 Windows shellPath、去掉 CLI 同意门禁、删掉"不执行扩展、不建 auth.json"安全测试等），这些一律保留 main。真正移植的是：`station_onboard` 工具（SG384 只读/安全控制、Kinesis 只读 worker、受管 Station 启动文件）、独立模式提示词、`createStandaloneTools`、agent 的独立分支、`--standalone` 开关与 RPC 透传、CLI 对 Desktop 模块的延迟导入、相关测试、#68 的硬件测试记录（移到 `docs/manual-tests/station-onboarding-hardware.md`，`manual_test.md` 保持 main 不动）。移植代码的提交都带 `Co-authored-by: RuSH`。
+- **评审**：独立 oracle 评审结论"改后可合"。已按评审修：测试草稿目录挪出仓库、SG384 前面板 BNC 输出纳入互锁（项目经理裁定"现在就修"）、独立模式提示词不再声称"不接触硬件"、删掉钉死 Pi 版本的测试、CLI 拒绝测试加一次性 home 和超时、仪器名拒绝 Windows 保留名/大小写冲突/会覆盖启动脚本全局变量的名字、硬件记录补全为 #68 原文五条、补 S15 提示词断言和 RPC 真实会话测试。另外发现 BNC 修复要求研究员旧驱动源码里必须出现 `ENBL?`，会让不碰 BNC 的正常源码装不上，已撤回这条要求（互锁属于生成模板本身）。
+- **SG384 互锁行为验证**（无硬件）：用门禁 Python + 真 qcodes + 假仪器驱动生成的适配器：BNC 开着时改频率、改功率、开 RF 全部拒绝且一条写命令都没发；两路都关时改频率正常写入并回读；写入被仪器拒绝时同时发出 `ENBL 0` 与 `ENBR 0`，两路都回到关。证据：`.opencode/artifacts/pr68/sg384-check/result.json`。
+- **项目经理裁定"保持原样、登记 issue"**：`confirm` 是 agent 自己填的参数、"激活"会改写共享的 instrMCP 配置 → #89（连同撤销激活、路径用 realpath、IDN 校验等评审后续）。
+- **新登记**：#90（独立模式下 `/loop`、`/goal`、`/compact` 和 RPC `goal.*` 仍可用；没有工具结果裁剪）、#91（核心 CLI 测试在 Windows 上有 16 项失败，CI 不覆盖；本次改动前后同样 16 项）。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
