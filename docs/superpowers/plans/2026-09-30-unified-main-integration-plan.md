@@ -508,7 +508,21 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 | #117 | Native Windows CLI and benchmark |
 | #118 | Benchmark performance after the unified-main integration is untested |
 
-Earlier issues #64–#91 remain the issue references for work that already had one. Rows that were deliberately not created are recorded in the migration source notes.
+已有 issue 覆盖的条目不重复开：`status()` 每次重算整个 runtime 哈希 → #70；核心 CLI 测试在 Windows 上的 16 项失败 → #91。没有开 issue 的：stage-adapter 标记契约（TODO.md:1013，已有测试覆盖 schemaVersion、平台与架构）；托管 runtime 源码位置（TODO.md:1016，已写进 `AGENTS.md`）；Windows 历史上的几条 NO-GO（TODO.md:1086、:1100、:1116，已被后来的全绿门禁取代，留作历史）。计划原文"instrMCP 后续两项"没有点名具体条目，对应的 instrMCP 后续工作已在 instrMCP 仓库 #50–#53 跟踪。#113 的正文按 CI 证据补了一条更正评论（本地运行时驱动那条在 Windows L3 里其实是跑的）。
+
+同一天完成的步骤 7 其他各项：
+- **CI 触发**（项目经理裁定：只保留 PR 触发）：`desktop-windows.yml` 删掉旧功能分支的 push 触发，不加 main 的 push 触发；`pull_request` 只剩 `[main]`；手动触发保留。理由：PR 阶段的 CI 跑的就是合并后的结果，再在 main 上 push 触发等于每次合并多花约 285 计费分钟。对应的契约测试同步改成检查"没有 push 触发、PR 只针对 main、保留手动触发"。
+- **PR #63** 已关闭，评论说明内容随 #86 进入 main。
+- **旧分支归档**（项目经理裁定：连 Mac 验收分支一起）：先打 tag、核对 tag 与分支末端一致，再删分支。
+  - `qdevbot-desktop` → `archive/qdevbot-desktop-20260930`（c26bf24）
+  - `codex/qdevbot-desktop-windows` → `archive/codex/qdevbot-desktop-windows-20260930`（a9a4886）
+  - `codex/windows-release-hardening` → `archive/codex/windows-release-hardening-20260930`（006b0a4）
+  - `Windows_Release` → `archive/Windows_Release-20260930`（3468bfa；唯一一个有 1 个提交不在 main 里的，原生 Windows CLI 的参考实现，#117 引用这个 tag）
+  - `codex/macos-unified-main-acceptance` → `archive/codex/macos-unified-main-acceptance-20261007`（ac1f2fb）
+  - 保留：`main`、`integration/unified-main`、#68 的分支（#92 合并后关闭 #68 但不删它的分支）、15 个 `evolve/*`（09-30 裁定不动）。
+- **PRD**：加"修订记录"一节，并在三处原文标注修订：Windows x64 纳入产品范围（不含 ARM64、WSL）；当前 Windows 安装包仍为 NO-GO（#109）；Windows 10 是门禁支持的主机（按 10-04 裁定，通知检查仍需 Win10 路径，#76）；代码签名可选、不是门禁（#116）。文件名不变（发布登记表按路径引用它）。
+- **AGENTS.md**：改正"通过 `createAgentSession()` 嵌入 Pi"（实际直接构造 `Agent` 与 `AgentSession`）和 `.Codex/agents/`（实际在 `.claude/agents/`）；补上三种运行面（完整命令行、`--standalone`、Desktop）、Desktop 目录结构、发布门禁命令、Windows 本地门禁、托管 runtime 源码位置、Docker 的 `apiKeyEnv`；"更新 TODO.md"改为"待办以 GitHub issues 为准"。
+- **`TODO.md` 与 backlog** 顶部各加一行迁移说明，历史条目不改。
 
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
