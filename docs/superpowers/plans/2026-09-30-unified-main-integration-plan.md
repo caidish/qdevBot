@@ -436,6 +436,34 @@ Windows 线会被动升级：合并后 `package.json` 自动变为 Pi `@earendil
 - qdevbench #22 冒烟已通过（2026-10-06，项目经理修好 Docker 并把存储移到 D 盘后）：`--no-cache` 全新构建 sidecar 成功（instrmcp 2.5.0 / fastmcp 4.0.11 / mcp 2.3.0，比 qdevBot 钉的 4.0.10/2.2.0 新，但在 instrMCP 声明范围内，且 mcp 2.3.0 仍接受协议 `2024-11-05`）；第一次冒烟发现 qdevbench 在 Windows 检出时把 `healthcheck.sh` 转成 CRLF（本机 Git `core.autocrlf=true`），健康检查永远不过、agent 不启动——在 qdevbench `.gitattributes` 加 `*.sh` 与 `docker/**` 用 LF 检出后重建，sidecar healthy，QDB_11I1RKMGG 端到端 reward=1（deepseek-flash，473 秒，2 个数据库 2 张图），途中 CLI 同意门禁 0 次拒绝、工具 0 报错、输出文件不含密钥。修复在 qdevbench PR #23（两个提交，`Closes #22`），等项目经理合并后 #22 自动关闭。qdevBot 自己的仓库已声明全部 LF 检出，不受影响。
 - 合入 main 前剩余：项目经理合并 qdevbench PR #23（以及不阻塞的 instrMCP PR #54）；然后问项目经理合入 main 与 CI 计费分钟（维护者动作；Windows 与 Mac 的 RC2 验收结果都已在 instrMCP #48）→ qdevBot 改钉 tag、qdevbench#22 升级 → 问项目经理合入 main 及 CI 计费分钟的处理。
 
+## 9i. PR #86 的 CI 修复与合入 main（2026-10-06 至 10-07）
+
+项目经理授权：PR #86（`integration/unified-main` → main）CI 全绿后由编排者合并，不绿就继续修。第一轮 CI（run 37539909126，head `36aa159`）三条腿全红；之后推了五批修复，每批一个原因、一个提交，第六轮全绿后合并。只有第一条动了产品代码，而且只影响产品不发布的 Linux；其余都是测试或测试环境问题。
+
+| 轮次 | run | head | 结果 | 原因 | 修复提交 |
+|---|---|---|---|---|---|
+| 1 | 37539909126 | `36aa159` | Ubuntu、Windows L2、survey 全红 | ① Code OSS 原生模块清单只覆盖 win32/darwin，Linux 上清点出空列表也判通过；② Windows 上测试复制 venv 时用基础解释器覆盖了 venv 启动器，sys.prefix 指到 venv 外；③ 测试写死 venv 的 `Scripts` 布局，而 CI 的解释器是独立 CPython | `e5dc734`（产品：清单未覆盖的平台明确拒绝）、`afeec47`、`62be168` |
+| 2 | 37551153051 | `e5dc734` | Ubuntu 绿；Windows L2 569/570，survey 1 项红 | GitHub Windows runner 的 TEMP 是 8.3 短名 `C:\Users\RUNNER~1\...`；Python 报长路径，产品指纹用 Node `realpathSync` 保留短名，逐字比较不等 | `4461a30`（测试副本放到长路径下）；产品侧登记 #87 |
+| 3 | 37556480407 | `4461a30` | Ubuntu、survey 绿；L3 仅 1 项超时 | 真实沙箱探针测试在 CI 上本来就要 41–50 秒，60 秒上限太紧 | `e6221b9`（探针测试改用全局 180 秒默认；运行时副本测试 120→240 秒） |
+| 4 | 37562588163 | `e6221b9` | Ubuntu 绿；L3 Code OSS 1 项、survey 1 项红（各自在另一个 job 里是绿的） | 慢 runner 上的两处首次等待：Code OSS 冷启动用了 30 秒默认；JupyterLab「文件已更改→还原」后只等 15 秒 | `68ea591`（分别放宽到 90 秒、60 秒）；还原后的机制登记 #88 |
+| 5 | 37570652606 | `68ea591` | Ubuntu、Windows L3 全绿；survey 1 项红 | 产品把 JupyterLab 自动保存设成每秒一次，instrMCP 和产品又会直接写控制 notebook 的磁盘文件，二者交错时 JupyterLab 弹「文件已更改」。fence 夹具第二次 `notebook_add_cell` 没处理这个弹窗（第一次有处理）；辅助函数「还原」后读到的磁盘副本已经含标记单元，单元数永远回不到原值 | `c31cc9b`（两处 MCP 写入都把「还原」处理保持到同意点击之后，并断言写入成功；辅助函数改为等页面稳定、删掉被带回的标记、只在原始单元数且无标记时退出）。独立 oracle 评审后按其三条意见修改 |
+| 6 | 37579126463 | `c31cc9b` | **全绿** | — | — |
+
+第六轮证据：L3 门禁 11 个 suite 全过（contracts 570、integration 661、驱动能力 2、驱动探测 44、codeoss-unit 19、实机 runtime 262、自定义安全提供方 1、硬件写入防护 5、codeoss-fixture 13）；survey 1671 过、0 失败、39 跳过（与此前各轮同一批，其中 30 个是 macOS 专用沙箱测试）；Ubuntu contract 全过。下载到 `D:\qdevSystems\.opencode\artifacts\unified-main\ci-86\run6`。
+
+**合并**：2026-10-07 07:54 UTC，`gh pr merge 86 --merge --match-head-commit c31cc9b`。main = `346b51c`（merge commit，父提交为旧 main `8af81d3` 与 `c31cc9b`，文件树与 `c31cc9b` 完全一致）。合并没有触发新的 CI。整合分支保留。计划第 4 节步骤 5 的 `unified-main-v0` tag 尚未打，等项目经理确认。
+
+本地复现与本地环境：
+- Linux 腿：`node:22-bookworm` 容器（`qdb-ci86-` 前缀），contract 8 过 2 跳过。容器和失败 lane 留下的 runner 容器、镜像已全部删除。supervisor-bridge 在容器里因 root 用户环境失败，CI 上一直是绿的，不算缺陷。
+- Windows：按 CI 形状构建的独立 CPython（`lanes\scratch-ci86\ci-python`）和本地门禁 venv 两种解释器各跑一遍；完整 L2 570/570。
+- TEMP 路径过深会让 shell-prepare 夹具的 `git apply` 撞上 Windows 260 字符上限（18 项假失败），本地跑门禁用 `.opencode\artifacts\gt`。
+- 工作区搬家遗漏：本地门禁 venv（`win-local-gate-cache\python-qcodes\.venv`）的 `jupyter-lab.exe`、`jupyter.exe`、`pip.exe` 写死了旧路径 `D:\qdevBot\...` 的解释器，搬家后一启动就退出，所以 10-06 以来本地凡是要起 JupyterLab 的测试都跑不了。已用门禁脚本自带的 `-RefreshPython` 重建，`jupyter-lab` 4.6.2 正常。同样带旧路径的还有 e2e venv 和四个旧 lane 草稿目录里的 venv（`scratch-im25`、`scratch-rc2`、`scratch-rr`、`t-tb3`），未处理。
+- 强制复现 #88：在控制启动后临时改写磁盘上的 notebook（保留标记、改动内容），新辅助函数记录到「文件已更改→还原」和卡死状态 `2/1`，随后删掉标记并通过；临时注入和调试行已撤回，未提交。
+
+新登记 issue：#87（8.3 短名路径下运行时指纹被拒，阶段二）、#88（机制已定、已修，保持开放观察几轮 CI）。研究员侧同一个弹窗（agent 写控制 notebook 时 JupyterLab 弹「文件已更改」）就是 #82（F1 方案 A），阶段二处理。
+
+下一步：步骤 6（harleyru 在新 main 上重做 PR #68）、步骤 7 收口，然后阶段二集中修 issue。
+
 ## 9. 交接：当前进度与下一步（2026-09-30 上下文压缩前）
 
 写给接手施工的代理（同一会话压缩后，或另开的并行会话）。
