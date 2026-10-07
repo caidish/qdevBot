@@ -1,23 +1,15 @@
 import { afterEach, describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { testHomeEnvironment } from "./support/test-home.js";
 
 const CLI = "dist/cli.js"; // built JS path
-const TEST_ROOT = join(process.cwd(), ".cli-test-tmp");
 const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-  mkdirSync(TEST_ROOT, { recursive: true });
-  const directory = mkdtempSync(join(TEST_ROOT, prefix));
-  tempDirs.push(directory);
-  return directory;
-}
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-  rmSync(TEST_ROOT, { recursive: true, force: true });
 });
 
 describe("CLI --profile flag", () => {
@@ -83,9 +75,14 @@ describe("CLI fail-closed argument parsing", () => {
   });
 
   it("rejects standalone with setup, onboard, and uninstall commands", () => {
-    const runDir = makeTempDir("standalone-run-");
+    const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-standalone-home-"));
+    const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-standalone-run-"));
+    tempDirs.push(homeDir, runDir);
+    // A disposable home: if the refusal ever regressed, onboard/uninstall must
+    // still never reach the real ~/.qdevbot.
+    const env = testHomeEnvironment(homeDir);
     for (const args of [["setup", runDir], ["onboard"], ["uninstall"]]) {
-      const r = spawnSync("node", [CLI, "--standalone", ...args], { encoding: "utf-8" });
+      const r = spawnSync("node", [CLI, "--standalone", ...args], { env, encoding: "utf-8" });
       expect(r.status).toBe(2);
       expect(r.stderr).toContain(`--standalone cannot be combined with the ${args[0]} command`);
     }
@@ -98,8 +95,9 @@ describe("CLI fail-closed argument parsing", () => {
   });
 
   it("preserves and uses the setup run-directory positional", () => {
-    const homeDir = makeTempDir("home-");
-    const runDir = makeTempDir("run-");
+    const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-home-"));
+    const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-run-"));
+    tempDirs.push(homeDir, runDir);
 
     const r = spawnSync("node", [resolve(CLI), "setup", runDir], {
       cwd: "/",
@@ -112,8 +110,9 @@ describe("CLI fail-closed argument parsing", () => {
   });
 
   it("forwards --session to persistent Session lookup", () => {
-    const homeDir = makeTempDir("session-home-");
-    const runDir = makeTempDir("session-run-");
+    const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-session-home-"));
+    const runDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-session-run-"));
+    tempDirs.push(homeDir, runDir);
     const env = testHomeEnvironment(homeDir);
     const cli = resolve(CLI);
     expect(spawnSync("node", [cli, "setup", runDir], { env, encoding: "utf-8" }).status).toBe(0);
