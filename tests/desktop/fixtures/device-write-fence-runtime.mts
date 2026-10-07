@@ -151,6 +151,27 @@ function mcpTextJson(result: { content: Array<{ type: string; text?: string }> }
   return JSON.parse(block.text);
 }
 
+/**
+ * notebook_add_cell through the real instrMCP bridge. JupyterLab autosaves the
+ * control notebook every second, so the bridge's durable save can find the
+ * file changed between its two hash reads. It then rolls the inserted cell
+ * back and answers "retry the operation" (instrMCP notebook-save-policy.ts).
+ * Retry only that answer, a bounded number of times; any other refusal fails.
+ */
+async function addCellRetryingAutosaveRace(
+  call: () => Promise<{ content: Array<{ type: string; text?: string }> }>,
+  label: string,
+): Promise<{ success?: boolean; error?: string }> {
+  let last: { success?: boolean; error?: string } = {};
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    last = mcpTextJson(await bounded(call(), label, 15_000), label) as { success?: boolean; error?: string };
+    if (last.success === true) return last;
+    if (!/changed on disk while preparing to save; retry the operation/.test(last.error ?? "")) break;
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+  }
+  return last;
+}
+
 function pythonPathLiteral(path: string): string {
   return JSON.stringify(path.replaceAll("\\", "/"));
 }
@@ -602,11 +623,11 @@ async function run(): Promise<void> {
       "except Exception as error:",
       `    pathlib.Path(${pythonPathLiteral(activeResultPath)}).write_text('rejected:' + str(error))`,
     ].join("\n");
-    const activeCellAdded = mcpTextJson(await bounded(toolClient.callUnfiltered("notebook_add_cell", {
+    const activeCellAdded = await addCellRetryingAutosaveRace(() => toolClient.callUnfiltered("notebook_add_cell", {
       cell_type: "code",
       position: "end",
       content: activeCellCode,
-    }), "active-cell creation", 15_000), "active-cell creation") as { success?: boolean };
+    }), "active-cell creation");
     assert.equal(activeCellAdded.success, true, `notebook_add_cell must save the active-cell writer: ${JSON.stringify(activeCellAdded)}`);
     const addedCell = page.locator(".jp-Notebook .jp-CodeCell").last();
     const fileChangedDialog = page.getByRole("dialog", { name: /^File Changed / });
@@ -848,11 +869,11 @@ async function run(): Promise<void> {
       "except Exception as error:",
       `    pathlib.Path(${pythonPathLiteral(postRevokeActiveResultPath)}).write_text('rejected:' + str(error))`,
     ].join("\n");
-    const postRevokeCellAdded = mcpTextJson(await bounded(toolClient.callUnfiltered("notebook_add_cell", {
+    const postRevokeCellAdded = await addCellRetryingAutosaveRace(() => toolClient.callUnfiltered("notebook_add_cell", {
       cell_type: "code",
       position: "end",
       content: postRevokeActiveCode,
-    }), "post-revoke active-cell creation", 15_000), "post-revoke active-cell creation") as { success?: boolean };
+    }), "post-revoke active-cell creation");
     assert.equal(postRevokeCellAdded.success, true, `notebook_add_cell must save the post-revoke writer: ${JSON.stringify(postRevokeCellAdded)}`);
     const postRevokeCell = page.locator(".jp-Notebook .jp-CodeCell").last();
     // Same race as the first active-cell write: the MCP disk write can race the
