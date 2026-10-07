@@ -68,7 +68,14 @@ describe("CLI fail-closed argument parsing", () => {
 
   it("rejects standalone with Desktop modes", () => {
     for (const mode of ["desktop", "desktop-supervisor"]) {
-      const r = spawnSync("node", [CLI, "--standalone", "--mode", mode], { encoding: "utf-8" });
+      const homeDir = mkdtempSync(join(tmpdir(), "qdevbot-cli-standalone-desktop-home-"));
+      tempDirs.push(homeDir);
+      const r = spawnSync("node", [CLI, "--standalone", "--mode", mode], {
+        env: testHomeEnvironment(homeDir),
+        encoding: "utf-8",
+        timeout: 30_000,
+      });
+      expect(r.error).toBeUndefined();
       expect(r.status).toBe(2);
       expect(r.stderr).toContain("--standalone cannot be combined with Desktop modes");
     }
@@ -82,7 +89,12 @@ describe("CLI fail-closed argument parsing", () => {
     // still never reach the real ~/.qdevbot.
     const env = testHomeEnvironment(homeDir);
     for (const args of [["setup", runDir], ["onboard"], ["uninstall"]]) {
-      const r = spawnSync("node", [CLI, "--standalone", ...args], { env, encoding: "utf-8" });
+      const r = spawnSync("node", [CLI, "--standalone", ...args], {
+        env,
+        encoding: "utf-8",
+        timeout: 30_000,
+      });
+      expect(r.error).toBeUndefined();
       expect(r.status).toBe(2);
       expect(r.stderr).toContain(`--standalone cannot be combined with the ${args[0]} command`);
     }

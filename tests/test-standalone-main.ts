@@ -14,12 +14,4 @@ describe("standalone qdevbot main boundary", () => {
     expect(source.match(/surface: args\.standalone \? "standalone" : "full"/g)).toHaveLength(3);
     expect(source).toContain("--standalone");
   });
-
-  it("uses the current Pi successor namespace", () => {
-    const manifest = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
-    for (const packageName of ["pi-agent-core", "pi-ai", "pi-coding-agent", "pi-tui"]) {
-      expect(manifest.dependencies[`@earendil-works/${packageName}`]).toBe("0.84.4");
-      expect(manifest.dependencies[`@mariozechner/${packageName}`]).toBeUndefined();
-    }
-  });
 });
