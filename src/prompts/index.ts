@@ -15,6 +15,8 @@ import { buildContextSection } from "./sections/context.js";
 import { buildSilentSection } from "./sections/silent.js";
 import { buildCodingProfileSection } from "./sections/coding-profile.js";
 
+export { buildStandaloneSystemPrompt } from "./standalone.js";
+
 /**
  * Build the complete qdevBot system prompt.
  *

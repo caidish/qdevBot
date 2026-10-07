@@ -32,6 +32,7 @@ import { createSemSearchTool } from "./sem-search.js";
 import type { WorkspaceIndexer } from "../retrieval/index.js";
 import { createCheckBackgroundTool } from "./check-background.js";
 import { createDelegateTool } from "./delegate.js";
+import { createStationOnboardingTool } from "./station-onboarding.js";
 import type { DelegateOrchestrator } from "../subagent/orchestrator.js";
 import type { RoleConfig } from "../subagent/types.js";
 import type { ToolsConfig } from "../config.js";
@@ -150,11 +151,21 @@ export function createCustomTools(
   return tools;
 }
 
+/** Minimal standalone qdevBot surface: instrMCP, Station onboarding, and safety. */
+export function createStandaloneTools(adapter: InstrMCPAdapter | null): ToolDefinition[] {
+  return [
+    createInstrMCPProxyTool(adapter),
+    createStationOnboardingTool(),
+    createSafetyCheckTool(),
+  ];
+}
+
 export { createReadTool } from "./read.js";
 export { createBashTool } from "./bash.js";
 export { createWriteTool } from "./write.js";
 export { createPatchTool, createMultiPatchTool } from "./patch.js";
 export { createFsSearchTool, createFindFilesTool } from "./search.js";
+export { createStationOnboardingTool } from "./station-onboarding.js";
 export {
   createInstrMCPProxyTool,
   createSafetyCheckTool,
