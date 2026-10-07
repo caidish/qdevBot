@@ -266,7 +266,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
     expect(station.controlReadiness).toBe("driver-unverified");
     expect(station.health).toBe("unknown");
     expect(station.drivers).toEqual([expect.objectContaining({ probeStatus: "observed" })]);
-  }, 60_000);
+  });
 
   it("observes two exact reviewed drivers but leaves execution trust unresolved", async () => {
     const first = driverFixture();
@@ -293,7 +293,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
       expect.objectContaining({ probeStatus: "observed" }),
       expect.objectContaining({ probeStatus: "observed" }),
     ]);
-  }, 60_000);
+  });
 
   it("probes every exact driver but keeps the Station blocked when any real import fails", async () => {
     const invalid = driverFixture("class NotAnInstrument:\n    pass\n", "invalid_driver", "NotAnInstrument");
@@ -316,7 +316,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
       expect.objectContaining({ probeStatus: "observed" }),
       expect.objectContaining({ probeStatus: "failed" }),
     ]);
-  }, 60_000);
+  });
 
   it.each([
     "sandbox-unavailable",
@@ -367,7 +367,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
       userDriverCodeExecuted: false,
       trustedImportCompletion: false,
     })]);
-  }, 60_000);
+  });
 
   it("rejects malformed, extra-field, and cross-lineage requests before touching the sandbox", async () => {
     const sandboxProvider = failingSandbox("sandbox-unavailable");
@@ -454,7 +454,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
       status: "observed",
       runtimeFingerprintHash: currentRuntime.fingerprintHash,
     });
-  }, 60_000);
+  });
 
   it("invalidates a real clean-exit observation when the selected runtime changes before evidence persistence", async () => {
     let fingerprintCalls = 0;
@@ -484,7 +484,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
     expect(probe.drivers).toEqual([expect.objectContaining({ status: "observed", userDriverCodeExecuted: true })]);
     expect(station.controlReadiness).toBe("driver-unverified");
     expect(station.drivers).toEqual([expect.objectContaining({ probeStatus: "stale" })]);
-  }, 60_000);
+  });
 
   it("invalidates a real clean-exit observation when immutable revision authority changes during the probe", async () => {
     const original = verifiedBundle();
@@ -514,7 +514,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
     expect(probe.drivers).toEqual([expect.objectContaining({ status: "observed", userDriverCodeExecuted: true })]);
     expect(station.controlReadiness).toBe("driver-unverified");
     expect(station.drivers).toEqual([expect.objectContaining({ probeStatus: "stale" })]);
-  }, 60_000);
+  });
 
   it("invalidates a clean-exit observation when revision source and binding hashes change during the probe", async () => {
     const original = verifiedBundle();
@@ -540,7 +540,7 @@ describe.sequential("DesktopStationDriverProbeService", () => {
     expect(probe).toMatchObject({ status: "failed", failureCode: "revision-mismatch", userDriverCodeExecuted: true });
     expect(station.controlReadiness).toBe("driver-unverified");
     expect(station.drivers).toEqual([expect.objectContaining({ probeStatus: "stale" })]);
-  }, 60_000);
+  });
 
   it("refuses a promoted Library/revision hash mismatch without persisting partial evidence", async () => {
     const fixture = setup();

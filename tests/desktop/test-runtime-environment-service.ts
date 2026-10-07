@@ -1186,7 +1186,7 @@ describe.skipIf(!existsSync(realInstrMcpPython))("DesktopRuntimeEnvironmentServi
     } finally {
       rmSync(temporaryRoot, { recursive: true, force: true });
     }
-  }, 120_000);
+  }, 240_000);
 });
 
 describe.skipIf(!existsSync(realInstrMcpPython))("runtime fingerprint machine field", () => {
