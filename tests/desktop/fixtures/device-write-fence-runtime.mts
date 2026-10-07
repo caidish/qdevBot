@@ -602,31 +602,35 @@ async function run(): Promise<void> {
       "except Exception as error:",
       `    pathlib.Path(${pythonPathLiteral(activeResultPath)}).write_text('rejected:' + str(error))`,
     ].join("\n");
-    await bounded(toolClient.callUnfiltered("notebook_add_cell", {
+    const activeCellAdded = mcpTextJson(await bounded(toolClient.callUnfiltered("notebook_add_cell", {
       cell_type: "code",
       position: "end",
       content: activeCellCode,
-    }), "active-cell creation", 15_000);
+    }), "active-cell creation", 15_000), "active-cell creation") as { success?: boolean };
+    assert.equal(activeCellAdded.success, true, `notebook_add_cell must save the active-cell writer: ${JSON.stringify(activeCellAdded)}`);
     const addedCell = page.locator(".jp-Notebook .jp-CodeCell").last();
     const fileChangedDialog = page.getByRole("dialog", { name: /^File Changed / });
     // The MCP disk write can race the frontend's autosave. Load the written cell.
+    // Keep the handler through the consent click: the conflict can surface
+    // about a second after the cell click and would cover the Allow button.
     await page.addLocatorHandler(fileChangedDialog, async (dialog) => {
       await dialog.getByRole("button", { name: "Revert", exact: true }).click();
     });
+    let activeExecution: Promise<{ status: "fulfilled"; value: Awaited<ReturnType<typeof toolClient.callUnfiltered>> } | { status: "rejected"; error: string }>;
     try {
       await addedCell.waitFor({ state: "visible", timeout: 30_000 });
       await addedCell.filter({ hasText: "active-cell-started" }).click();
       assert.match(await addedCell.textContent() ?? "", /active-cell-started/, "the selected cell must contain the actual active-cell writer");
+      phase = "active-cell selection and consent";
+      activeExecution = toolClient.callUnfiltered("notebook_execute_active_cell", {}).then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+      );
+      await allow.waitFor({ state: "visible", timeout: 30_000 });
+      await allow.click();
     } finally {
       await page.removeLocatorHandler(fileChangedDialog);
     }
-    phase = "active-cell selection and consent";
-    const activeExecution = toolClient.callUnfiltered("notebook_execute_active_cell", {}).then(
-      (value) => ({ status: "fulfilled" as const, value }),
-      (error) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
-    );
-    await allow.waitFor({ state: "visible", timeout: 30_000 });
-    await allow.click();
     await waitForFile(activeStartedPath, "queued active-cell start marker");
     assert.equal(existsSync(activeResultPath), false, "active-cell writer must remain armed behind the unreleased gate");
 
@@ -844,22 +848,35 @@ async function run(): Promise<void> {
       "except Exception as error:",
       `    pathlib.Path(${pythonPathLiteral(postRevokeActiveResultPath)}).write_text('rejected:' + str(error))`,
     ].join("\n");
-    await bounded(toolClient.callUnfiltered("notebook_add_cell", {
+    const postRevokeCellAdded = mcpTextJson(await bounded(toolClient.callUnfiltered("notebook_add_cell", {
       cell_type: "code",
       position: "end",
       content: postRevokeActiveCode,
-    }), "post-revoke active-cell creation", 15_000);
+    }), "post-revoke active-cell creation", 15_000), "post-revoke active-cell creation") as { success?: boolean };
+    assert.equal(postRevokeCellAdded.success, true, `notebook_add_cell must save the post-revoke writer: ${JSON.stringify(postRevokeCellAdded)}`);
     const postRevokeCell = page.locator(".jp-Notebook .jp-CodeCell").last();
-    await postRevokeCell.waitFor({ state: "visible", timeout: 15_000 });
-    await postRevokeCell.click();
-    const postRevokeActiveOutcomePromise = toolClient.callUnfiltered("notebook_execute_active_cell", {}).then(
-      (value) => ({ status: "fulfilled" as const, value }),
-      (error) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
-    );
-    await Promise.race([
-      allow.waitFor({ state: "visible", timeout: 3_000 }).then(() => allow.click()),
-      postRevokeActiveOutcomePromise.then(() => undefined),
-    ]).catch(() => undefined);
+    // Same race as the first active-cell write: the MCP disk write can race the
+    // frontend's autosave. Load the written cell, and keep the handler through
+    // the consent click.
+    await page.addLocatorHandler(fileChangedDialog, async (dialog) => {
+      await dialog.getByRole("button", { name: "Revert", exact: true }).click();
+    });
+    let postRevokeActiveOutcomePromise: Promise<{ status: "fulfilled"; value: Awaited<ReturnType<typeof toolClient.callUnfiltered>> } | { status: "rejected"; error: string }>;
+    try {
+      await postRevokeCell.waitFor({ state: "visible", timeout: 15_000 });
+      await postRevokeCell.filter({ hasText: "dac1(0.85)" }).click();
+      assert.match(await postRevokeCell.textContent() ?? "", /dac1\(0\.85\)/, "the selected cell must contain the actual post-revoke writer");
+      postRevokeActiveOutcomePromise = toolClient.callUnfiltered("notebook_execute_active_cell", {}).then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error) => ({ status: "rejected" as const, error: error instanceof Error ? error.message : String(error) }),
+      );
+      await Promise.race([
+        allow.waitFor({ state: "visible", timeout: 3_000 }).then(() => allow.click()),
+        postRevokeActiveOutcomePromise.then(() => undefined),
+      ]).catch(() => undefined);
+    } finally {
+      await page.removeLocatorHandler(fileChangedDialog);
+    }
     const postRevokeActiveOutcome = await bounded(postRevokeActiveOutcomePromise, "new post-revoke active-cell rejection", 15_000);
     if (postRevokeActiveOutcome.status === "rejected") {
       assert.match(postRevokeActiveOutcome.error, /revok|fenc|emergency|normal.*write/i);

@@ -36,14 +36,44 @@ export async function selectControlNotebookCell(page: Page): Promise<() => Promi
       await dialog.getByRole("button", { name: "Revert", exact: true }).click();
       reverted = true;
     });
+    const markerCell = cells.filter({ hasText: marker });
     const restoreOriginalSelection = async (): Promise<void> => {
-      // After a Revert the notebook reloads from disk; on a slow runner that
-      // reload can outlast 15 s. If this still times out, see issue #88.
-      await page.waitForFunction(
-        (expected) => document.querySelectorAll(".jp-Notebook .jp-Cell").length === expected,
-        originalCellCount,
-        { timeout: 60_000 },
-      );
+      // After a Revert the notebook shows the disk copy, and JupyterLab
+      // autosaves every second, so that copy can already hold the marker
+      // (#88). A Revert reload can also still be in flight, and deleting the
+      // marker can raise another File Changed dialog. Act only on a page that
+      // has stopped changing; hover so the dialog handler runs (waitForFunction
+      // never runs it); exit only when the original cells remain and the
+      // marker is gone, so a wrong-cell delete fails loudly.
+      const deadline = Date.now() + 60_000;
+      let last = "";
+      for (;;) {
+        await cells.first().hover({ timeout: 15_000 });
+        const state = `${await cells.count()}/${await markerCell.count()}`;
+        assert.ok(Date.now() < deadline, `control notebook did not settle to ${originalCellCount}/0 (cells/markers): ${state}`);
+        if (state !== last) {
+          last = state;
+          await page.waitForTimeout(1_000);
+          continue;
+        }
+        if (state === `${originalCellCount}/0`) break;
+        if (state === `${originalCellCount + 1}/1`) {
+          await markerCell.click({ timeout: 15_000 });
+          await page.keyboard.press("Escape");
+          await page.waitForFunction(
+            (text) => Array.from(document.querySelectorAll(".jp-Notebook .jp-Cell")).some((cell) =>
+              Boolean(cell.textContent?.includes(text)) &&
+              (cell.classList.contains("jp-mod-active") || cell.classList.contains("jp-mod-selected"))),
+            marker,
+            { timeout: 15_000 },
+          );
+          await page.keyboard.press("d");
+          await page.keyboard.press("d");
+          last = "";
+        } else {
+          await page.waitForTimeout(1_000);
+        }
+      }
       await cells.first().click();
     };
     try {
