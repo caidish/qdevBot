@@ -159,7 +159,7 @@ interface CompletionCandidate {
 
 function Composer() {
   const store = useDesktopStore();
-  const { turnActive, abortInFlight, agentUnavailable, sessionViewUnavailable, selection, project, viewBySession } = useDesktopState();
+  const { turnActive, abortInFlight, agentUnavailable, sessionViewUnavailable, selection, project, viewBySession, harness, busy, runtime, safety } = useDesktopState();
   const [value, setValue] = useState("");
   const [candidates, setCandidates] = useState<CompletionCandidate[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -170,7 +170,8 @@ function Composer() {
     .find((experiment) => experiment.experimentId === selection.experimentId)
     ?.sessions.find((session) => session.sessionId === selection.sessionId);
   const selectedView = selection.sessionId ? viewBySession[selection.sessionId] : undefined;
-  const composerDisabled = Boolean(
+  const needsAgent = !selection.sessionId && !harness;
+  const composerDisabled = needsAgent || Boolean(
     selection.sessionId &&
       (selectedSession?.status !== "running" || sessionViewUnavailable || selectedView?.hydrating),
   );
@@ -274,7 +275,15 @@ function Composer() {
         </div>
       )}
       <div className="qdb-composer-inner">
-        {agentUnavailable && (
+        {needsAgent && (
+          <div className="qdb-composer-status" role="status">
+            {runtime?.controlExperimentId || runtime?.safetyLock || safety?.safetyLock ? "Select the active Session to chat." : (
+              <button className="qdb-button" disabled={busy} onClick={() => void store.startProjectAgent()}
+                data-testid="start-project-agent">Start Project Agent</button>
+            )}
+          </div>
+        )}
+        {!needsAgent && agentUnavailable && (
           <p className="qdb-composer-degraded" role="status" data-testid="composer-degraded">
             The Agent reported an error — prompts remain available; notebook, files, audit, and data browsing are
             unaffected.
@@ -295,7 +304,7 @@ function Composer() {
             value={value}
             onChange={(event) => onChange(event.target.value, event.target.selectionStart)}
             onKeyDown={onKeyDown}
-            placeholder="Describe the next experiment or type / for commands"
+            placeholder={needsAgent ? "Agent not connected" : "Describe the next experiment or type / for commands"}
             aria-label="Agent prompt"
             data-testid="composer-input"
             disabled={composerDisabled}

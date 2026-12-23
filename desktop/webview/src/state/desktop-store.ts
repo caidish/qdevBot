@@ -2654,8 +2654,8 @@ export class DesktopStore {
         experiments: [...project.experiments, experiment],
       };
       this.client.setSessionContext(null);
-      this.restoreViewForCurrentContext();
       this.set({
+        ...this.viewFor(null),
         project: updated,
         selection: { experimentId: experiment.experimentId, sessionId: null },
         notebookTab: "notebook",
@@ -3890,6 +3890,17 @@ export class DesktopStore {
     this.client.setSessionContext(null);
     try {
       const result = await this.client.call("initialize", { projectPath: project.path });
+      // Some transports deliver harness.state after the initialize response.
+      // Confirm the binding before displaying an interactive Project composer.
+      if (!this.state.viewBySession["__project__"]?.harness) {
+        // If this read fails, keep the workspace available. Only a confirmed
+        // binding or a subsequent harness.state event enables the composer.
+        const active = await this.client.call("desktop.state.get", {}).catch(() => null);
+        if (active?.project?.projectId === project.projectId && !active.selection.sessionId &&
+            active.harness && !this.state.viewBySession["__project__"]?.harness) {
+          this.mergeBucket("__project__", "harness.state", active.harness);
+        }
+      }
       const firstExperiment = result.project.experiments[0];
       this.set({
         project: result.project,
@@ -3905,7 +3916,7 @@ export class DesktopStore {
         agentSessionId: null,
       });
       this.hydrateControlFrontend(result.runtime);
-      this.restoreViewForCurrentContext();
+      this.set(this.viewFor(null));
       void this.loadSettings();
       if (firstExperiment) {
         void this.loadDashboardLayout(firstExperiment.experimentId);
@@ -6036,8 +6047,8 @@ export class DesktopStore {
     this.externalDataSequence += 1;
     this.provenanceLoadSequence += 1;
     this.client.setSessionContext(null);
-    this.restoreViewForCurrentContext();
     this.set({
+      ...this.viewFor(null),
       selection: { experimentId: experiment.experimentId, sessionId: null },
       notebookTab: "notebook",
       agentSessionId: null,
@@ -6054,13 +6065,13 @@ export class DesktopStore {
     // User selection is a routing-context change; the Session's view is
     // hydrated from the backend (epoch-guarded against late responses).
     this.client.setSessionContext(session.sessionId);
-    this.restoreViewForCurrentContext();
     const experimentChanged = this.state.selection.experimentId !== experiment.experimentId;
     if (experimentChanged) {
       this.externalDataSequence += 1;
       this.provenanceLoadSequence += 1;
     }
     this.set({
+      ...this.viewFor(session.sessionId),
       selection: { experimentId: experiment.experimentId, sessionId: session.sessionId },
       notebookTab: "notebook",
       agentSessionId: session.sessionId,
@@ -6083,8 +6094,7 @@ export class DesktopStore {
   /** Select the standalone Project Agent view (no Session). */
   selectProjectAgent = (): void => {
     this.client.setSessionContext(null);
-    this.restoreViewForCurrentContext();
-    this.set({ selection: { experimentId: this.state.selection.experimentId, sessionId: null }, agentSessionId: null });
+    this.set({ ...this.viewFor(null), selection: { experimentId: this.state.selection.experimentId, sessionId: null }, agentSessionId: null });
   };
 
   resumeSession = async (
@@ -6178,10 +6188,10 @@ export class DesktopStore {
     }
   };
 
-  /** Restore the visible view from the bucket of the current context key. */
-  private restoreViewForCurrentContext(): void {
-    const view = this.state.viewBySession[this.contextKey()];
-    this.set({
+  /** Switch the conversation and its routing context in the same state update. */
+  private viewFor(sessionId: string | null): Partial<DesktopState> {
+    const view = this.state.viewBySession[this.eventKey(sessionId)];
+    return {
       stream: view?.stream ?? [],
       turnActive: view?.turnActive ?? false,
       harness: view?.harness ?? null,
@@ -6189,8 +6199,8 @@ export class DesktopStore {
       agentError: view?.agentError ?? null,
       agentUnavailable: view?.agentUnavailable ?? false,
       sessionViewUnavailable:
-        this.contextKey() !== "__project__" && Boolean(view?.hydrateError || (view && !view.hydrating && !view.hydrated)),
-    });
+        sessionId !== null && Boolean(view?.hydrateError || (view && !view.hydrating && !view.hydrated)),
+    };
   }
 
   /**
@@ -6315,9 +6325,41 @@ export class DesktopStore {
 
   // ---------- agent interaction ----------
 
+  startProjectAgent = async (): Promise<void> => {
+    const { project, selection, busy, harness } = this.state;
+    if (!project || busy || selection.sessionId || harness || this.state.safety?.safetyLock ||
+        this.state.runtime?.controlExperimentId || this.state.runtime?.safetyLock) return;
+    const stillSelected = () => this.state.screen === "workspace" &&
+      this.state.project?.projectId === project.projectId && !this.state.selection.sessionId;
+    this.set({ busy: true });
+    try {
+      const current = await this.client.call("desktop.state.get", {});
+      if (!stillSelected() || this.state.harness) return;
+      if (current.project?.projectId !== project.projectId || current.selection.sessionId ||
+          current.runtime.controlExperimentId || current.runtime.safetyLock || current.safety?.safetyLock) {
+        this.pushToast("warning", "Project changed", "Check the active Project and Session before starting the Agent.");
+        return;
+      }
+      if (current.harness) {
+        this.set({ harness: current.harness, turnActive: current.harness.execution.agentTurnRunning,
+          approval: current.harness.approval, agentError: null, agentUnavailable: false });
+        this.syncCurrentBucket();
+        return;
+      }
+      this.client.setSessionContext(null);
+      this.set({ agentError: null });
+      const result = await this.client.call("initialize", { projectPath: project.path });
+      if (stillSelected()) this.set({ runtime: result.runtime });
+    } catch (error) {
+      if (stillSelected()) this.set({ agentError: describeError(error) });
+    } finally {
+      this.set({ busy: false });
+    }
+  };
+
   sendPrompt = async (text: string): Promise<boolean> => {
     const trimmed = text.trim();
-    if (!trimmed) return false;
+    if (!trimmed || (!this.state.selection.sessionId && !this.state.harness)) return false;
     const selectedExperiment = this.state.project?.experiments.find(
       (experiment) => experiment.experimentId === this.state.selection.experimentId,
     );

@@ -10,7 +10,7 @@ import { App } from "../../desktop/webview/src/app/App";
 import { DesktopStore, StoreProvider } from "../../desktop/webview/src/state/desktop-store";
 import { createMemoryPrefsStore } from "../../desktop/webview/src/state/persistence";
 import { DesktopClient } from "../../desktop/webview/src/transport/client";
-import { fixtureProject } from "../../desktop/webview/src/transport/fixtures";
+import { fixtureHarnessState, fixtureProject } from "../../desktop/webview/src/transport/fixtures";
 import { MockTransport } from "../../desktop/webview/src/transport/mock";
 
 afterEach(() => cleanup());
@@ -30,6 +30,78 @@ async function renderWorkspace(latency = 0) {
 }
 
 describe("Workspace", () => {
+  it("does not submit a Project prompt without an Agent and lets the user connect once", async () => {
+    const project = fixtureProject();
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({ project, harness: null });
+    const requests = vi.spyOn(transport, "request");
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    render(<StoreProvider value={store}><App /></StoreProvider>);
+    await screen.findByTestId("agent-pane");
+    const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    expect(input.disabled).toBe(true);
+    expect(await store.sendPrompt("help")).toBe(false);
+    expect(screen.queryAllByTestId("msg-user")).toHaveLength(0);
+    const connect = screen.getByTestId("start-project-agent");
+    fireEvent.click(connect);
+    fireEvent.click(connect);
+    await waitFor(() => expect(input.disabled).toBe(false));
+    const methods = requests.mock.calls.map(([req]) => req.method);
+    expect(methods.filter((name) => name === "initialize")).toHaveLength(1);
+    expect(methods).not.toContain("experiment.start");
+    expect(methods).not.toContain("prompt");
+  });
+
+  it("rechecks control and reuses a late Project Agent without initializing again", async () => {
+    const project = fixtureProject();
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({ project, harness: null });
+    const requests = vi.spyOn(transport, "request");
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    await store.bootstrap();
+    transport.setAuthoritativeState({ safety: { safetyLock: true } });
+    await store.startProjectAgent();
+    expect(store.getState().harness).toBeNull();
+    transport.setAuthoritativeState({ safety: { safetyLock: false }, harness: fixtureHarnessState() });
+    await store.startProjectAgent();
+    expect(store.getState().harness).toBeTruthy();
+    expect(requests.mock.calls.map(([req]) => req.method)).not.toContain("initialize");
+  });
+
+  it("keeps the selected Session when a Project Agent check finishes late", async () => {
+    const project = fixtureProject();
+    const transport = new MockTransport({ latency: 0 });
+    transport.setAuthoritativeState({ project, harness: null });
+    const requests = vi.spyOn(transport, "request");
+    const store = new DesktopStore(new DesktopClient(transport), { prefs: createMemoryPrefsStore() });
+    await store.bootstrap();
+    const connecting = store.startProjectAgent();
+    const experiment = project.experiments[0]!;
+    const session = experiment.sessions[0]!;
+    store.selectSession(experiment, session);
+    await connecting;
+    expect(store.getState().selection.sessionId).toBe(session.sessionId);
+    expect(requests.mock.calls.map(([req]) => req.method)).not.toContain("initialize");
+  });
+
+  it("restores the Project conversation when leaving a historical Session", async () => {
+    const { store } = await renderWorkspace();
+    await waitFor(() => expect(store.getState().harness).toBeTruthy());
+    const experiment = store.getState().project!.experiments[0]!;
+    fireEvent.change(screen.getByTestId("composer-input"), { target: { value: "project message" } });
+    fireEvent.click(screen.getByTestId("send-button"));
+    await waitFor(() => expect(store.getState().turnActive).toBe(false));
+    expect(store.getState().stream.length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByTestId("session-desk-session-07"));
+    await waitFor(() => expect(store.getState().viewBySession["desk-session-07"]?.hydrating).toBe(false));
+    store.selectExperiment(experiment);
+    const state = store.getState();
+    expect(state.selection.sessionId).toBeNull();
+    expect(state.sessionViewUnavailable).toBe(false);
+    expect(state.harness).toEqual(state.viewBySession["__project__"]?.harness);
+    expect(state.stream).toEqual(state.viewBySession["__project__"]?.stream ?? []);
+  });
+
   it("renders the Project → Experiment → Session tree with status and selection", async () => {
     await renderWorkspace();
     expect(screen.getByTestId("project-name").textContent).toBe("Auto Tip Measurement");
